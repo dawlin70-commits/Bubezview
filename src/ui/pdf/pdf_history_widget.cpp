@@ -8,7 +8,10 @@
 #include <QMouseEvent>
 #include <QKeyEvent>
 #include <QDateTime>
-#include <QGraphicsDropShadowEffect>
+#include <QFontMetrics>
+#include <QScrollBar>
+#include <QGuiApplication>
+#include <QScreen>
 #include "core/services/theme_manager.h"
 
 PdfHistoryCard::PdfHistoryCard(const PdfHistoryStep &step, QWidget *parent)
@@ -16,46 +19,43 @@ PdfHistoryCard::PdfHistoryCard(const PdfHistoryStep &step, QWidget *parent)
     , m_stepIndex(step.index)
     , m_isCurrent(step.isCurrent)
 {
-    // The active/selected slide is noticeably larger so it stands out distinctly
-    if (m_isCurrent) {
-        setFixedSize(220, 275);
-    } else {
-        setFixedSize(160, 230);
-    }
-
+    // Uniform compact card size so rows align cleanly in the grid
+    setFixedSize(150, 182);
     setCursor(Qt::PointingHandCursor);
     setObjectName(QStringLiteral("PdfHistoryCard"));
 
     updateStyle(false);
 
-    auto *cardLayout = new QVBoxLayout(this);
-    cardLayout->setContentsMargins(m_isCurrent ? 10 : 6, m_isCurrent ? 8 : 6, m_isCurrent ? 10 : 6, m_isCurrent ? 8 : 6);
-    cardLayout->setSpacing(m_isCurrent ? 6 : 4);
+    const bool isLight = !ThemeManager::isDarkTheme();
 
-    // 1. Badge or step number header
+    auto *cardLayout = new QVBoxLayout(this);
+    cardLayout->setContentsMargins(6, 6, 6, 6);
+    cardLayout->setSpacing(4);
+
+    // 1. Active badge or step number header
     m_lblBadge = new QLabel(this);
     m_lblBadge->setAlignment(Qt::AlignCenter);
-    m_lblBadge->setFixedHeight(m_isCurrent ? 18 : 14);
+    m_lblBadge->setFixedHeight(16);
     if (m_isCurrent) {
-        m_lblBadge->setText(tr("● Active Selection"));
-        m_lblBadge->setStyleSheet(QStringLiteral("font-size: 11px; font-weight: bold; color: #0A84FF;"));
+        m_lblBadge->setText(tr("● Active"));
+        m_lblBadge->setStyleSheet(isLight
+            ? QStringLiteral("font-size: 10px; font-weight: bold; color: #0284C7;")
+            : QStringLiteral("font-size: 10px; font-weight: bold; color: #38BDF8;"));
     } else {
         m_lblBadge->setText(tr("Step %1").arg(step.index + 1));
-        bool isLight = (ThemeManager::currentPreset() == ThemePreset::ModernLight);
         m_lblBadge->setStyleSheet(isLight
             ? QStringLiteral("font-size: 10px; color: rgba(0, 0, 0, 0.55); font-weight: 500;")
             : QStringLiteral("font-size: 10px; color: rgba(255, 255, 255, 0.55); font-weight: 500;"));
     }
     cardLayout->addWidget(m_lblBadge);
 
-    // 2. Generous Thumbnail Preview
+    // 2. Compact Thumbnail Preview
     m_lblThumbnail = new QLabel(this);
-    int thumbW = m_isCurrent ? 200 : 148;
-    int thumbH = m_isCurrent ? 185 : 146;
-    m_lblThumbnail->setFixedSize(thumbW, thumbH);
+    constexpr int kThumbW = 134;
+    constexpr int kThumbH = 106;
+    m_lblThumbnail->setFixedSize(kThumbW, kThumbH);
     m_lblThumbnail->setAlignment(Qt::AlignCenter);
 
-    bool isLight = (ThemeManager::currentPreset() == ThemePreset::ModernLight);
     m_lblThumbnail->setStyleSheet(QString(
         "background-color: %1;"
         "border: 1px solid %2;"
@@ -64,24 +64,27 @@ PdfHistoryCard::PdfHistoryCard(const PdfHistoryStep &step, QWidget *parent)
           isLight ? QStringLiteral("rgba(0, 0, 0, 0.12)") : QStringLiteral("rgba(255, 255, 255, 0.12)")));
 
     if (!step.thumbnail.isNull()) {
-        m_lblThumbnail->setPixmap(step.thumbnail.scaled(thumbW - 4, thumbH - 4, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        m_lblThumbnail->setPixmap(
+            step.thumbnail.scaled(kThumbW - 4, kThumbH - 4, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     } else {
         m_lblThumbnail->setText(tr("📄"));
-        m_lblThumbnail->setStyleSheet(m_lblThumbnail->styleSheet() + QStringLiteral("font-size: 32px;"));
+        m_lblThumbnail->setStyleSheet(m_lblThumbnail->styleSheet() + QStringLiteral("font-size: 28px;"));
     }
     cardLayout->addWidget(m_lblThumbnail, 0, Qt::AlignCenter);
 
-    // 3. Action Description
-    m_lblTitle = new QLabel(step.description, this);
+    // 3. Action Description (elided to fit card width)
+    m_lblTitle = new QLabel(this);
     m_lblTitle->setAlignment(Qt::AlignCenter);
-    m_lblTitle->setFixedHeight(m_isCurrent ? 22 : 18);
+    m_lblTitle->setFixedHeight(18);
     QFont f = m_lblTitle->font();
-    f.setPointSize(m_isCurrent ? 10 : 9);
+    f.setPointSize(9);
     f.setBold(m_isCurrent);
     m_lblTitle->setFont(f);
+    QFontMetrics fm(f);
+    m_lblTitle->setText(fm.elidedText(step.description, Qt::ElideRight, 134));
     m_lblTitle->setToolTip(step.description);
     m_lblTitle->setStyleSheet(isLight
-        ? (m_isCurrent ? QStringLiteral("color: #0A84FF; font-weight: bold;") : QStringLiteral("color: #1F2937;"))
+        ? (m_isCurrent ? QStringLiteral("color: #0284C7; font-weight: bold;") : QStringLiteral("color: #1F2937;"))
         : (m_isCurrent ? QStringLiteral("color: #38BDF8; font-weight: bold;") : QStringLiteral("color: #F3F4F6;")));
     cardLayout->addWidget(m_lblTitle);
 
@@ -120,9 +123,9 @@ void PdfHistoryCard::updateStyle(bool hovered)
         "QFrame#PdfHistoryCard {"
         "   background: %1;"
         "   border: %2px solid %3;"
-        "   border-radius: %4px;"
+        "   border-radius: 10px;"
         "}"
-    ).arg(bgColor, QString::number(borderWidth), borderColor, QString::number(m_isCurrent ? 14 : 12)));
+    ).arg(bgColor, QString::number(borderWidth), borderColor));
 }
 
 void PdfHistoryCard::mousePressEvent(QMouseEvent *event)
@@ -155,35 +158,32 @@ PdfHistoryWidget::PdfHistoryWidget(QWidget *parent)
     : FramelessDialog(parent)
 {
     setWindowTitle(tr("🎞️ Visual History & Document Timeline"));
-    setMinimumWidth(880);
-    setFixedHeight(410);
+    // Wide enough for 5 compact cards + spacing + vertical scrollbar
+    setMinimumWidth(840);
+    resize(852, 460);
 
     auto *mainLayout = contentLayout();
-    mainLayout->setContentsMargins(4, 4, 4, 4);
-    mainLayout->setSpacing(8);
+    mainLayout->setContentsMargins(4, 2, 4, 4);
+    mainLayout->setSpacing(4);
 
-    m_lblSubtitle = new QLabel(tr("Click any snapshot to jump to that document state"), this);
-    m_lblSubtitle->setStyleSheet(QStringLiteral("font-size: 11px; opacity: 0.7; margin-bottom: 2px;"));
-    mainLayout->addWidget(m_lblSubtitle);
-
-    // 2. Horizontal Scroll Area for Snapshot Cards
+    // Vertical Scroll Area hosting the multi-row snapshot grid
     m_scrollArea = new QScrollArea(this);
     m_scrollArea->setFrameShape(QFrame::NoFrame);
-    m_scrollArea->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_scrollArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_scrollArea->setWidgetResizable(true);
-    m_scrollArea->setFixedHeight(315);
 
     m_cardContainer = new QWidget(m_scrollArea);
     m_cardContainer->setObjectName(QStringLiteral("PdfHistoryCardContainer"));
-    m_cardLayout = new QHBoxLayout(m_cardContainer);
-    m_cardLayout->setContentsMargins(6, 6, 6, 6);
-    m_cardLayout->setSpacing(14);
-    m_cardLayout->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    m_cardLayout = new QGridLayout(m_cardContainer);
+    m_cardLayout->setContentsMargins(4, 4, 4, 4);
+    m_cardLayout->setHorizontalSpacing(10);
+    m_cardLayout->setVerticalSpacing(10);
+    m_cardLayout->setAlignment(Qt::AlignTop | Qt::AlignLeft);
 
     m_lblEmpty = new QLabel(tr("No modification history available yet."), m_cardContainer);
     m_lblEmpty->setAlignment(Qt::AlignCenter);
-    m_cardLayout->addWidget(m_lblEmpty);
+    m_cardLayout->addWidget(m_lblEmpty, 0, 0);
 
     m_scrollArea->setWidget(m_cardContainer);
     mainLayout->addWidget(m_scrollArea, 1);
@@ -193,12 +193,10 @@ PdfHistoryWidget::PdfHistoryWidget(QWidget *parent)
 
 void PdfHistoryWidget::updateTheme()
 {
-    bool isLight = !ThemeManager::isDarkTheme();
-    QString bg = isLight
-        ? QStringLiteral("qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #f8fafc, stop:0.5 #f1f5f9, stop:1 #e2e8f0)")
-        : QStringLiteral("qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #1e2538, stop:0.5 #151a28, stop:1 #0f1420)");
-    QString textCol = isLight ? QStringLiteral("#0f172a") : QStringLiteral("#f8fafc");
-    QString borderCol = isLight ? QStringLiteral("rgba(15, 23, 42, 0.14)") : QStringLiteral("rgba(255, 255, 255, 0.16)");
+    const bool isLight = !ThemeManager::isDarkTheme();
+    const QString textCol = isLight ? QStringLiteral("#0f172a") : QStringLiteral("#f8fafc");
+    const QString borderCol = isLight ? QStringLiteral("rgba(15, 23, 42, 0.14)") : QStringLiteral("rgba(255, 255, 255, 0.16)");
+    const QString scrollHandle = isLight ? QStringLiteral("rgba(100, 116, 139, 0.42)") : QStringLiteral("rgba(148, 163, 184, 0.38)");
 
     setStyleSheet(QString(
         "QScrollArea, QWidget#qt_scrollarea_viewport, QWidget#PdfHistoryCardContainer {"
@@ -221,18 +219,20 @@ void PdfHistoryWidget::updateTheme()
         "   background-color: rgba(239, 68, 68, 0.25);"
         "   border-color: rgba(248, 113, 113, 0.55);"
         "}"
-        "QScrollBar:horizontal {"
-        "   height: 8px;"
+        "QScrollBar:vertical {"
+        "   width: 8px;"
         "   background: transparent;"
-        "   margin: 0px 4px 0px 4px;"
+        "   margin: 4px 0px 4px 0px;"
         "}"
-        "QScrollBar::handle:horizontal {"
+        "QScrollBar::handle:vertical {"
         "   background: %3;"
-        "   min-width: 24px;"
+        "   min-height: 24px;"
         "   border-radius: 4px;"
         "}"
-    ).arg(borderCol, textCol,
-          isLight ? QStringLiteral("rgba(100, 116, 139, 0.42)") : QStringLiteral("rgba(148, 163, 184, 0.38)")));
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {"
+        "   height: 0px;"
+        "}"
+    ).arg(borderCol, textCol, scrollHandle));
 }
 
 void PdfHistoryWidget::keyPressEvent(QKeyEvent *event)
@@ -248,8 +248,7 @@ void PdfHistoryWidget::keyPressEvent(QKeyEvent *event)
 void PdfHistoryWidget::setHistorySteps(const QList<PdfHistoryStep> &steps)
 {
     // Clear previous cards immediately so no ghost cards overlap
-    QLayoutItem *item;
-    while ((item = m_cardLayout->takeAt(0)) != nullptr) {
+    while (QLayoutItem *item = m_cardLayout->takeAt(0)) {
         if (QWidget *w = item->widget()) {
             w->hide();
             w->setParent(nullptr);
@@ -261,20 +260,38 @@ void PdfHistoryWidget::setHistorySteps(const QList<PdfHistoryStep> &steps)
     if (steps.isEmpty()) {
         m_lblEmpty = new QLabel(tr("No modification history available yet."), m_cardContainer);
         m_lblEmpty->setAlignment(Qt::AlignCenter);
-        m_cardLayout->addWidget(m_lblEmpty);
+        m_cardLayout->addWidget(m_lblEmpty, 0, 0);
         setWindowTitle(tr("🎞️ Visual History & Document Timeline"));
+        resize(852, 240);
         return;
     }
 
     setWindowTitle(tr("🎞️ Visual History & Document Timeline (%1 steps)").arg(steps.size()));
 
-    for (const auto &step : steps) {
-        auto *card = new PdfHistoryCard(step, m_cardContainer);
+    // Populate grid newest-first (most recent edit at top-left, going backwards in time)
+    int pos = 0;
+    for (int i = steps.size() - 1; i >= 0; --i, ++pos) {
+        auto *card = new PdfHistoryCard(steps[i], m_cardContainer);
         connect(card, &PdfHistoryCard::clicked, this, [this](int idx) {
             emit stepSelected(idx);
             accept();
         });
-        m_cardLayout->addWidget(card);
+        const int row = pos / kGridColumns;
+        const int col = pos % kGridColumns;
+        m_cardLayout->addWidget(card, row, col);
     }
-    m_cardLayout->addStretch(1);
+
+    // Fit height cleanly to the number of rows (up to 3 rows visible at once, then wheel-scroll)
+    const int rows = (steps.size() + kGridColumns - 1) / kGridColumns;
+    const int visibleRows = qMin(rows, 3);
+    int targetHeight = 84 + visibleRows * 182 + qMax(0, visibleRows - 1) * 10;
+    if (QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen()) {
+        targetHeight = qMin(targetHeight, static_cast<int>(scr->availableGeometry().height() * 0.80));
+    }
+    resize(852, targetHeight);
+
+    // Always start scrolled at the top (newest modifications)
+    if (QScrollBar *vbar = m_scrollArea->verticalScrollBar()) {
+        vbar->setValue(0);
+    }
 }

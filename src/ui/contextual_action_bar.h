@@ -35,7 +35,8 @@ enum class ContextBarMode {
     Highlight,  ///< Dedicated Highlighter options (colors, opacity slider, text vs spotlight)
     Shapes,     ///< Geometric shapes (rect, arrow, circle, line, stroke, fill)
     Redact,     ///< Redaction & blackout (visual overlay vs sanitize)
-    Stamp       ///< Rubber stamp bar (preset texts, colors, rotation, drag placement)
+    Stamp,      ///< Rubber stamp bar (preset texts, colors, rotation, drag placement)
+    Image       ///< Inserted image / signature placement bar (scale, fit page, smart fit, OCR)
 };
 
 /**
@@ -118,6 +119,13 @@ public:
     int redactStyle() const; // 0=Blackout, 1=Whiteout
     void setRedactStyle(int style);
 
+    // --- Image Mode Getters & Setters ---
+    /**
+     * @brief Synchronizes the Image size slider and percentage readout without re-emitting signals.
+     * @param percent Scale percentage (clamped to 20..200).
+     */
+    void setImageScalePercent(int percent);
+
     bool isRedactPermanent() const;
     void setRedactPermanent(bool permanent);
 
@@ -196,6 +204,32 @@ signals:
     void stampPropertiesCommitted();
 
     /**
+     * @brief Emitted when the user adjusts the inserted image size slider.
+     * @param percent Scale percentage relative to initial image box size (20..200).
+     */
+    void imageScaleChanged(int percent);
+
+    /**
+     * @brief Emitted when the user clicks Fit Page on the Image contextual bar.
+     */
+    void imageFitPageRequested();
+
+    /**
+     * @brief Emitted when the user clicks Smart Fit (free space) on the Image contextual bar.
+     */
+    void imageSmartFitRequested();
+
+    /**
+     * @brief Emitted when the user clicks OCR on the Image contextual bar.
+     */
+    void imageOcrRequested();
+
+    /**
+     * @brief Emitted when the user clicks Done on the Image contextual bar.
+     */
+    void imageDoneRequested();
+
+    /**
      * @brief Legacy compatibility signal for drawing property changes.
      */
     void drawingPropertiesChanged(int toolId, int strokeWidth, const QColor &strokeColor, const QColor &fillColor);
@@ -215,6 +249,7 @@ private:
     void setupShapesPage();
     void setupRedactPage();
     void setupStampPage();
+    void setupImagePage();
 
     void updateThemeStyles();
     void updateColorSwatchButton(QToolButton *btn, const QColor &color);
@@ -293,4 +328,14 @@ private:
     QToolButton *m_btnResetSize = nullptr;
     QToolButton *m_btnCloseStamp = nullptr;
     QColor m_stampColor = QColor(QStringLiteral("#dc2626")); // Classic stamp red
+
+    // --- 6. Inserted Image Page Controls ---
+    QWidget *m_imagePage = nullptr;
+    QSlider *m_sliderImageSize = nullptr;
+    QLabel *m_lblImageSize = nullptr;
+    QToolButton *m_btnResetImageSize = nullptr;
+    QToolButton *m_btnImageFitPage = nullptr;
+    QToolButton *m_btnImageSmartFit = nullptr;
+    QToolButton *m_btnImageOcr = nullptr;
+    QToolButton *m_btnCloseImage = nullptr;
 };

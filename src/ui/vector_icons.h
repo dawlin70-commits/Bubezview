@@ -499,7 +499,10 @@ enum class UiIcon {
     EditorSign,
     EditorPages,
     EditorSave,
-    EditorExport
+    EditorExport,
+    Hand,
+    ZoomReset,
+    Lock
 };
 
 /**
@@ -1400,6 +1403,59 @@ inline QPixmap renderUiPixmap(UiIcon icon, const QColor &color, int targetSize, 
         arr.lineTo(12.0, 3.0);
         arr.lineTo(16.5, 7.5);
         p.drawPath(arr);
+        break;
+    }
+    case UiIcon::Hand: {
+        // Open hand / pan tool icon (24x24 viewbox)
+        p.setPen(QPen(color, 1.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        // 4 upright fingers
+        p.drawLine(QPointF(9.0, 12.0), QPointF(9.0, 5.2));
+        p.drawLine(QPointF(12.0, 11.5), QPointF(12.0, 3.8));
+        p.drawLine(QPointF(15.0, 11.8), QPointF(15.0, 4.8));
+        p.drawLine(QPointF(18.0, 13.0), QPointF(18.0, 7.2));
+        // Rounded palm & thumb contour
+        QPainterPath palm;
+        palm.moveTo(9.0, 12.0);
+        palm.lineTo(7.2, 10.2);
+        palm.quadTo(5.2, 9.5, 5.2, 11.6);
+        palm.lineTo(7.4, 16.4);
+        palm.quadTo(8.8, 20.5, 13.2, 20.5);
+        palm.quadTo(18.0, 20.5, 18.0, 15.6);
+        palm.lineTo(18.0, 12.8);
+        p.drawPath(palm);
+        break;
+    }
+    case UiIcon::ZoomReset: {
+        // Counter-clockwise reset arrow icon (24x24 viewbox)
+        p.setPen(QPen(color, 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        QPainterPath arc;
+        arc.arcMoveTo(QRectF(4.5, 4.5, 15.0, 15.0), 150.0);
+        arc.arcTo(QRectF(4.5, 4.5, 15.0, 15.0), 150.0, -295.0);
+        p.drawPath(arc);
+        // Arrowhead at upper-left end of arc
+        QPainterPath head;
+        head.moveTo(4.2, 4.8);
+        head.lineTo(4.8, 9.2);
+        head.lineTo(9.2, 8.2);
+        p.drawPath(head);
+        break;
+    }
+    case UiIcon::Lock: {
+        // Padlock outline icon (24x24 viewbox)
+        p.setPen(QPen(color, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(QRectF(5.0, 11.0, 14.0, 10.0), 2.5, 2.5);
+        QPainterPath shackle;
+        shackle.moveTo(8.0, 11.0);
+        shackle.lineTo(8.0, 7.5);
+        shackle.arcTo(QRectF(8.0, 3.5, 8.0, 8.0), 180.0, -180.0);
+        shackle.lineTo(16.0, 11.0);
+        p.drawPath(shackle);
+        p.setBrush(color);
+        p.setPen(Qt::NoPen);
+        p.drawEllipse(QPointF(12.0, 16.0), 1.4, 1.4);
         break;
     }
     }

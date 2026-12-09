@@ -73,7 +73,13 @@ void MinimalHeaderBar::setupUi()
     m_btnClose->setIconSize(QSize(18, 18));
     m_btnClose->setCursor(Qt::PointingHandCursor);
     m_btnClose->setToolTip(tr("Close (Esc / Space)"));
-    connect(m_btnClose, &QToolButton::clicked, this, &MinimalHeaderBar::closeRequested);
+    connect(m_btnClose, &QToolButton::clicked, this, [this]() {
+        if (m_studioPreviewMode && !m_editMode) {
+            emit closeStudioPreviewRequested();
+        } else {
+            emit closeRequested();
+        }
+    });
     ctrlsLayout->addWidget(m_btnClose, 0, Qt::AlignVCenter);
 
     // Unified Rounded Glass Capsule Island for [< | > | ⊞ Gallery]
@@ -117,6 +123,32 @@ void MinimalHeaderBar::setupUi()
     navIslandLayout->addWidget(m_btnGallery, 0, Qt::AlignVCenter);
 
     ctrlsLayout->addWidget(m_navIslandFrame, 0, Qt::AlignVCenter);
+
+    // Prominent pill button shown only when BubezView is isolated inside an archive virtual disk
+    m_btnExitArchive = new QPushButton(tr("✕ Exit Archive"), m_windowControlsWidget);
+    m_btnExitArchive->setObjectName("ExitArchiveButton");
+    m_btnExitArchive->setFixedHeight(32);
+    m_btnExitArchive->setCursor(Qt::PointingHandCursor);
+    m_btnExitArchive->setToolTip(tr("Exit archive and return to normal folder browsing (Esc)"));
+    m_btnExitArchive->setStyleSheet(
+        "QPushButton#ExitArchiveButton {"
+        "   background-color: rgba(245, 158, 11, 0.22);"
+        "   color: #fbbf24;"
+        "   border: 1px solid rgba(245, 158, 11, 0.55);"
+        "   border-radius: 14px;"
+        "   padding: 0 12px;"
+        "   font-size: 12px;"
+        "   font-weight: 600;"
+        "}"
+        "QPushButton#ExitArchiveButton:hover {"
+        "   background-color: rgba(245, 158, 11, 0.36);"
+        "   border-color: #fbbf24;"
+        "   color: #ffffff;"
+        "}"
+    );
+    m_btnExitArchive->hide();
+    connect(m_btnExitArchive, &QPushButton::clicked, this, &MinimalHeaderBar::exitArchiveRequested);
+    ctrlsLayout->addWidget(m_btnExitArchive, 0, Qt::AlignVCenter);
 
     mainLayout->addWidget(m_windowControlsWidget, 0, Qt::AlignVCenter);
 
@@ -239,14 +271,15 @@ void MinimalHeaderBar::setupUi()
     m_btnZoom->setFixedSize(38, 30);
     m_btnZoom->setIconSize(QSize(21, 21));
     m_btnZoom->setCursor(Qt::PointingHandCursor);
-    m_btnZoom->setToolTip(tr("Zoom: 100% (Click for options, scroll wheel to zoom)"));
-    m_btnZoom->setPopupMode(QToolButton::InstantPopup);
+    m_btnZoom->setToolTip(tr("Zoom & Pan — Click to enable zoom at cursor + hand pan (Ctrl+Wheel always zooms)"));
     m_btnZoom->installEventFilter(this);
+    connect(m_btnZoom, &QToolButton::clicked, this, &MinimalHeaderBar::zoomCycleRequested);
 
+    // Keep zoom QActions initialized for keyboard shortcuts and automated tests (no dropdown menu on m_btnZoom)
     m_menuZoom = new QMenu(this);
     m_actHand = m_menuZoom->addAction(tr("✋ Pan / Hand Tool (H)"), this, &MinimalHeaderBar::handToolToggleRequested);
     m_actHand->setCheckable(true);
-    m_actHand->setChecked(true);
+    m_actHand->setChecked(false);
     m_menuZoom->addSeparator();
     m_actZoomIn = m_menuZoom->addAction(tr("➕ Zoom In (Ctrl++)"), this, &MinimalHeaderBar::zoomInRequested);
     m_actZoomOut = m_menuZoom->addAction(tr("➖ Zoom Out (Ctrl+-)"), this, &MinimalHeaderBar::zoomOutRequested);
@@ -269,7 +302,6 @@ void MinimalHeaderBar::setupUi()
         if (p == 100) act->setChecked(true);
         m_presetZoomActions.append(act);
     }
-    m_btnZoom->setMenu(m_menuZoom);
     rightIslandLayout->addWidget(m_btnZoom, 0, Qt::AlignVCenter);
 
     // Quick single Rotate button for image view mode (90° Clockwise)
@@ -281,6 +313,16 @@ void MinimalHeaderBar::setupUi()
     m_btnRotate->setVisible(false);
     connect(m_btnRotate, &QToolButton::clicked, this, &MinimalHeaderBar::rotateRightRequested);
     rightIslandLayout->addWidget(m_btnRotate, 0, Qt::AlignVCenter);
+
+    // Core Audio Tag & Album Organizer button (shown for audio files without requiring MPV)
+    m_btnAudioTags = new QToolButton(m_rightActionsIslandFrame);
+    m_btnAudioTags->setFixedSize(38, 30);
+    m_btnAudioTags->setIconSize(QSize(21, 21));
+    m_btnAudioTags->setCursor(Qt::PointingHandCursor);
+    m_btnAudioTags->setToolTip(tr("Album, Folder && Tag Organizer"));
+    m_btnAudioTags->setVisible(false);
+    connect(m_btnAudioTags, &QToolButton::clicked, this, &MinimalHeaderBar::audioTagsRequested);
+    rightIslandLayout->addWidget(m_btnAudioTags, 0, Qt::AlignVCenter);
 
     // Direct Trash button to quickly discard/move files to trash
     m_btnTrash = new QToolButton(m_rightActionsIslandFrame);
@@ -300,11 +342,13 @@ void MinimalHeaderBar::setupUi()
     connect(m_btnInspector, &QToolButton::clicked, this, &MinimalHeaderBar::inspectorRequested);
     rightIslandLayout->addWidget(m_btnInspector, 0, Qt::AlignVCenter);
 
+    // Share button kept hidden (unified inside the Export/Actions menu for a cleaner bar)
     m_btnShare = new QToolButton(m_rightActionsIslandFrame);
     m_btnShare->setFixedSize(38, 30);
     m_btnShare->setIconSize(QSize(21, 21));
     m_btnShare->setCursor(Qt::PointingHandCursor);
     m_btnShare->setToolTip(tr("Share..."));
+    m_btnShare->setVisible(false);
     connect(m_btnShare, &QToolButton::clicked, this, &MinimalHeaderBar::shareRequested);
     rightIslandLayout->addWidget(m_btnShare, 0, Qt::AlignVCenter);
 
@@ -316,18 +360,14 @@ void MinimalHeaderBar::setupUi()
     connect(m_btnSettings, &QToolButton::clicked, this, &MinimalHeaderBar::settingsRequested);
     rightIslandLayout->addWidget(m_btnSettings, 0, Qt::AlignVCenter);
 
-    // Export / Save button inside Right Actions Island
+    // Unified Save / Export / Share / Print menu button inside Right Actions Island
     m_btnExport = new QToolButton(m_rightActionsIslandFrame);
     m_btnExport->setFixedSize(38, 30);
     m_btnExport->setIconSize(QSize(21, 21));
     m_btnExport->setCursor(Qt::PointingHandCursor);
-    m_btnExport->setToolTip(tr("Export Document (Ctrl+E)"));
+    m_btnExport->setToolTip(tr("Save, Export, Share & Print"));
     connect(m_btnExport, &QToolButton::clicked, this, [this]() {
-        if (m_editMode) {
-            emit saveExportRequested(m_btnExport->mapToGlobal(QPoint(0, m_btnExport->height())));
-        } else {
-            emit exportRequested();
-        }
+        emit saveExportRequested(m_btnExport->mapToGlobal(QPoint(0, m_btnExport->height())));
     });
     rightIslandLayout->addWidget(m_btnExport, 0, Qt::AlignVCenter);
 
@@ -365,7 +405,7 @@ void MinimalHeaderBar::setTitle(const QString &title)
     m_rawTitle = title;
     updateDisplayTitle();
     if (m_btnTrash && !m_editMode && !m_pageOrganizerMode) {
-        m_btnTrash->setVisible(!m_rawTitle.isEmpty());
+        m_btnTrash->setVisible(!m_rawTitle.isEmpty() && m_currentCategory != FileCategory::Folder);
     }
 }
 
@@ -447,25 +487,32 @@ void MinimalHeaderBar::animateContextualBar(bool show)
 
 void MinimalHeaderBar::setIndexBadge(const QString &badgeText)
 {
+    m_lblBadge->setVisible(false);
+    m_lblBadge->setText(QString());
+
     if (badgeText.isEmpty()) {
-        m_lblBadge->setVisible(false);
-        m_lblBadge->setText(QString());
-        if (m_btnPrev) m_btnPrev->setEnabled(false);
-        if (m_btnNext) m_btnNext->setEnabled(false);
+        if (m_btnPrev) {
+            m_btnPrev->setEnabled(false);
+            m_btnPrev->setToolTip(tr("Previous File (Left Arrow)"));
+        }
+        if (m_btnNext) {
+            m_btnNext->setEnabled(false);
+            m_btnNext->setToolTip(tr("Next File (Right Arrow)"));
+        }
     } else {
-        m_lblBadge->setText(badgeText);
-        m_lblBadge->setVisible(!m_editMode);
         if (m_btnPrev) {
             m_btnPrev->setEnabled(true);
             m_btnPrev->setVisible(!m_editMode);
+            m_btnPrev->setToolTip(tr("Previous File (%1)").arg(badgeText));
         }
         if (m_btnNext) {
             m_btnNext->setEnabled(true);
             m_btnNext->setVisible(!m_editMode);
+            m_btnNext->setToolTip(tr("Next File (%1)").arg(badgeText));
         }
     }
     if (m_sepNavIsland) {
-        m_sepNavIsland->setVisible(!m_editMode && !badgeText.isEmpty());
+        m_sepNavIsland->setVisible(!m_editMode && !m_studioPreviewMode && !badgeText.isEmpty());
     }
     updateDisplayTitle();
 }
@@ -570,6 +617,25 @@ void MinimalHeaderBar::showContextualStampBar()
     animateContextualBar(true);
 }
 
+void MinimalHeaderBar::showContextualImageBar(int scalePercent)
+{
+    if (!m_editMode) return;
+    if (m_btnPdfText && m_btnPdfText->isChecked()) {
+        QSignalBlocker blocker(m_btnPdfText);
+        m_btnPdfText->setChecked(false);
+        emit pdfTextToolToggled(false);
+    }
+    if (m_pdfHighlightActive) {
+        m_pdfHighlightActive = false;
+        emit pdfHighlightToolToggled(false);
+    }
+    if (m_contextualBar) {
+        m_contextualBar->setImageScalePercent(scalePercent);
+        m_contextualBar->setMode(ContextBarMode::Image);
+    }
+    animateContextualBar(true);
+}
+
 void MinimalHeaderBar::showContextualDrawingBar(int toolId)
 {
     if (!m_editMode) return;
@@ -641,6 +707,7 @@ void MinimalHeaderBar::updateHeaderGeometry()
     if (m_btnSearch) { m_btnSearch->setFixedSize(btnW38, btnH); m_btnSearch->setIconSize(sz); }
     if (m_btnZoom) { m_btnZoom->setFixedSize(btnW38, btnH); m_btnZoom->setIconSize(sz); }
     if (m_btnRotate) { m_btnRotate->setFixedSize(btnW38, btnH); m_btnRotate->setIconSize(sz); }
+    if (m_btnAudioTags) { m_btnAudioTags->setFixedSize(btnW38, btnH); m_btnAudioTags->setIconSize(sz); }
     if (m_btnTrash) { m_btnTrash->setFixedSize(btnW38, btnH); m_btnTrash->setIconSize(sz); }
     if (m_btnInspector) { m_btnInspector->setFixedSize(btnW38, btnH); m_btnInspector->setIconSize(sz); }
     if (m_btnShare) { m_btnShare->setFixedSize(btnW38, btnH); m_btnShare->setIconSize(sz); }
@@ -656,14 +723,12 @@ void MinimalHeaderBar::updateHeaderGeometry()
     }
 
     // Scale contextual edit buttons inside EditToolsIsland
-    if (m_btnImgRotateLeft) { m_btnImgRotateLeft->setFixedSize(btnW38, btnH); m_btnImgRotateLeft->setIconSize(sz); }
-    if (m_btnImgRotateRight) { m_btnImgRotateRight->setFixedSize(btnW38, btnH); m_btnImgRotateRight->setIconSize(sz); }
-    if (m_btnImgFlipH) { m_btnImgFlipH->setFixedSize(btnW38, btnH); m_btnImgFlipH->setIconSize(sz); }
-    if (m_btnImgFlipV) { m_btnImgFlipV->setFixedSize(btnW38, btnH); m_btnImgFlipV->setIconSize(sz); }
-    if (m_btnImgCrop) { m_btnImgCrop->setFixedSize(btnW38, btnH); m_btnImgCrop->setIconSize(sz); }
-    if (m_btnImgResize) { m_btnImgResize->setFixedSize(btnW38, btnH); m_btnImgResize->setIconSize(sz); }
-    if (m_btnImgInvert) { m_btnImgInvert->setFixedSize(btnW38, btnH); m_btnImgInvert->setIconSize(sz); }
-    if (m_btnImgInspector) { m_btnImgInspector->setFixedSize(btnW38, btnH); m_btnImgInspector->setIconSize(sz); }
+    const QSize pillIconSz(qRound(17 * m_uiScale), qRound(17 * m_uiScale));
+    if (m_btnImgToolTransform) { m_btnImgToolTransform->setFixedHeight(btnH); m_btnImgToolTransform->setIconSize(pillIconSz); }
+    if (m_btnImgToolLightColor) { m_btnImgToolLightColor->setFixedHeight(btnH); m_btnImgToolLightColor->setIconSize(pillIconSz); }
+    if (m_btnImgToolPresets) { m_btnImgToolPresets->setFixedHeight(btnH); m_btnImgToolPresets->setIconSize(pillIconSz); }
+    if (m_btnImgToolEffects) { m_btnImgToolEffects->setFixedHeight(btnH); m_btnImgToolEffects->setIconSize(pillIconSz); }
+    if (m_btnImgToolMetadata) { m_btnImgToolMetadata->setFixedHeight(btnH); m_btnImgToolMetadata->setIconSize(pillIconSz); }
     if (m_btnOfficeEditLo) { m_btnOfficeEditLo->setFixedSize(btnW38, btnH); m_btnOfficeEditLo->setIconSize(sz); }
     if (m_btnOfficeSavePdf) { m_btnOfficeSavePdf->setFixedSize(btnW38, btnH); m_btnOfficeSavePdf->setIconSize(sz); }
     if (m_btnOfficeExtractImages) { m_btnOfficeExtractImages->setFixedSize(btnW38, btnH); m_btnOfficeExtractImages->setIconSize(sz); }
@@ -677,6 +742,113 @@ void MinimalHeaderBar::updateHeaderGeometry()
 
     updateGeometry();
     updateContextualBarPosition();
+}
+
+void MinimalHeaderBar::setArchiveIsolatedMode(bool isolated, const QString &archiveName)
+{
+    m_archiveIsolated = isolated;
+    if (!m_btnExitArchive) return;
+
+    m_btnExitArchive->setVisible(isolated && !m_editMode);
+    if (isolated) {
+        if (!archiveName.isEmpty()) {
+            m_btnExitArchive->setToolTip(tr("Exit %1 and return to normal folder browsing").arg(archiveName));
+        } else {
+            m_btnExitArchive->setToolTip(tr("Exit archive and return to normal folder browsing"));
+        }
+        const bool isDark = ThemeManager::isDark(ThemeManager::effectivePreset(ThemeManager::currentPreset()));
+        m_btnExitArchive->setStyleSheet(isDark
+            ? QStringLiteral(
+                "QPushButton#ExitArchiveButton {"
+                "   background-color: rgba(245, 158, 11, 0.22);"
+                "   color: #fbbf24;"
+                "   border: 1px solid rgba(245, 158, 11, 0.55);"
+                "   border-radius: 14px;"
+                "   padding: 0 12px;"
+                "   font-size: 12px;"
+                "   font-weight: 600;"
+                "}"
+                "QPushButton#ExitArchiveButton:hover {"
+                "   background-color: rgba(245, 158, 11, 0.38);"
+                "   border-color: #fbbf24;"
+                "   color: #ffffff;"
+                "}")
+            : QStringLiteral(
+                "QPushButton#ExitArchiveButton {"
+                "   background-color: rgba(217, 119, 6, 0.14);"
+                "   color: #b45309;"
+                "   border: 1px solid rgba(217, 119, 6, 0.45);"
+                "   border-radius: 14px;"
+                "   padding: 0 12px;"
+                "   font-size: 12px;"
+                "   font-weight: 600;"
+                "}"
+                "QPushButton#ExitArchiveButton:hover {"
+                "   background-color: #d97706;"
+                "   border-color: #b45309;"
+                "   color: #ffffff;"
+                "}"));
+    }
+    if (m_btnGallery) {
+        m_btnGallery->setToolTip(isolated
+            ? tr("Return to Archive Contents (Backspace)")
+            : tr("Folder Gallery (Alt+Up)"));
+    }
+}
+
+void MinimalHeaderBar::setStudioPreviewMode(bool active)
+{
+    m_studioPreviewMode = active;
+
+    if (m_editMode || m_pageOrganizerMode) {
+        return;
+    }
+
+    if (active) {
+        hideContextualBar();
+        updateHeaderGeometry();
+
+        // Keep left controls container visible: m_btnClose becomes "Exit Preview" and m_navIslandFrame hosts Prev/Next
+        if (m_windowControlsWidget) m_windowControlsWidget->show();
+        if (m_btnClose) {
+            m_btnClose->show();
+            m_btnClose->setToolTip(tr("Exit Preview & Return (Esc)"));
+        }
+        if (m_editLeftWidget) m_editLeftWidget->hide();
+
+        // Left island: strictly Previous & Next
+        if (m_navIslandFrame) m_navIslandFrame->show();
+        if (m_btnPrev) m_btnPrev->setVisible(!m_rawTitle.isEmpty());
+        if (m_btnNext) m_btnNext->setVisible(!m_rawTitle.isEmpty());
+        if (m_sepNavIsland) m_sepNavIsland->hide();
+        if (m_btnGallery) m_btnGallery->hide();
+        if (m_btnExitArchive) m_btnExitArchive->hide();
+
+        // Right island: Rotate (for images) + Trash + Info; hide all other buttons including Edit
+        if (m_btnSearch) m_btnSearch->hide();
+        if (m_btnZoom) m_btnZoom->hide();
+        if (m_btnRotate) m_btnRotate->setVisible(m_currentCategory == FileCategory::Image);
+        if (m_btnAudioTags) m_btnAudioTags->hide();
+        if (m_btnTrash) m_btnTrash->setVisible(!m_rawTitle.isEmpty() && m_currentCategory != FileCategory::Folder);
+        if (m_btnInspector) m_btnInspector->show();
+        if (m_btnShare) m_btnShare->hide();
+        if (m_btnSettings) m_btnSettings->hide();
+        if (m_btnExport) m_btnExport->hide();
+        if (m_rightActionsIslandFrame) m_rightActionsIslandFrame->show();
+        if (m_btnEdit) m_btnEdit->hide();
+    } else {
+        if (m_btnClose) {
+            m_btnClose->setVisible(m_windowControlsVisible);
+            m_btnClose->setToolTip(tr("Close (Esc / Space)"));
+        }
+        if (m_btnEdit) m_btnEdit->show();
+        // Restore normal viewing controls
+        setEditMode(false);
+        return;
+    }
+
+    updateButtonStyles();
+    updateGeometry();
 }
 
 void MinimalHeaderBar::setEditMode(bool editMode)
@@ -693,15 +865,17 @@ void MinimalHeaderBar::setEditMode(bool editMode)
         if (m_btnNext) m_btnNext->setVisible(!m_rawTitle.isEmpty());
         if (m_sepNavIsland) m_sepNavIsland->setVisible(!m_rawTitle.isEmpty());
         if (m_btnGallery) m_btnGallery->show();
+        if (m_btnExitArchive) m_btnExitArchive->setVisible(m_archiveIsolated);
         if (m_editLeftWidget) m_editLeftWidget->hide();
 
         if (m_btnSearch) m_btnSearch->hide();
         if (m_btnZoom) m_btnZoom->hide();
         if (m_btnZoom) m_btnZoom->setVisible(m_currentCategory == FileCategory::Image || m_currentCategory == FileCategory::Pdf || m_currentCategory == FileCategory::Text || m_currentCategory == FileCategory::Office);
         if (m_btnRotate) m_btnRotate->setVisible(m_currentCategory == FileCategory::Image);
-        if (m_btnTrash) m_btnTrash->setVisible(!m_rawTitle.isEmpty());
+        if (m_btnAudioTags) m_btnAudioTags->setVisible(m_currentCategory == FileCategory::Media && m_audioTagsAvailable);
+        if (m_btnTrash) m_btnTrash->setVisible(!m_rawTitle.isEmpty() && m_currentCategory != FileCategory::Folder);
         if (m_btnInspector) m_btnInspector->show();
-        if (m_btnShare) m_btnShare->show();
+        if (m_btnShare) m_btnShare->hide();
         if (m_btnSettings) m_btnSettings->show();
         if (m_btnExport) m_btnExport->show();
         if (m_rightActionsIslandFrame) m_rightActionsIslandFrame->show();
@@ -723,6 +897,10 @@ void MinimalHeaderBar::setEditMode(bool editMode)
         if (m_centerOpacityEffect) {
             m_centerOpacityEffect->setOpacity(1.0);
         }
+        if (m_studioPreviewMode) {
+            setStudioPreviewMode(true);
+            return;
+        }
     } else {
         if (m_primaryBar) m_primaryBar->setFixedHeight(54);
         updateHeaderGeometry();
@@ -735,6 +913,7 @@ void MinimalHeaderBar::setEditMode(bool editMode)
             m_btnZoom->setVisible(m_currentCategory == FileCategory::Image || m_currentCategory == FileCategory::Pdf || m_currentCategory == FileCategory::Text || m_currentCategory == FileCategory::Office);
         }
         if (m_btnRotate) m_btnRotate->hide();
+        if (m_btnAudioTags) m_btnAudioTags->hide();
         if (m_btnTrash) m_btnTrash->hide();
         if (m_btnInspector) m_btnInspector->hide();
         if (m_btnShare) m_btnShare->hide();
@@ -783,6 +962,7 @@ void MinimalHeaderBar::setPageOrganizerMode(bool active)
             m_btnZoom->setVisible(m_currentCategory == FileCategory::Image || m_currentCategory == FileCategory::Pdf || m_currentCategory == FileCategory::Text || m_currentCategory == FileCategory::Office);
         }
         if (m_btnRotate) m_btnRotate->hide();
+        if (m_btnAudioTags) m_btnAudioTags->hide();
         if (m_btnTrash) m_btnTrash->hide();
         if (m_btnInspector) m_btnInspector->hide();
         if (m_btnShare) m_btnShare->hide();
@@ -807,7 +987,7 @@ void MinimalHeaderBar::setPageOrganizerMode(bool active)
     } else {
         if (m_navIslandFrame) m_navIslandFrame->show();
         if (m_btnDiscard) m_btnDiscard->show();
-        if (m_btnHistory) m_btnHistory->show();
+        if (m_btnHistory) m_btnHistory->setVisible(m_currentCategory != FileCategory::Media);
         if (m_btnSettings) m_btnSettings->show();
         if (m_btnExport) m_btnExport->show();
         setEditMode(m_editMode);
@@ -924,36 +1104,45 @@ void MinimalHeaderBar::setupEditTools()
         lay->addWidget(sep, 0, Qt::AlignVCenter);
     };
 
-    // --- Image Tools ---
-    // Cluster 1: Geometric transformations
-    makeToolBtn(m_btnImgRotateLeft, tr("Rotate 90° CCW (Ctrl+Shift+R)"));
-    connect(m_btnImgRotateLeft, &QToolButton::clicked, this, &MinimalHeaderBar::rotateLeftRequested);
+    // --- Image Studio Tool Selector Pills (0=Transform, 1=Light & Color, 2=Presets, 3=Effects) ---
+    m_imgToolsGroup = new QButtonGroup(this);
+    m_imgToolsGroup->setExclusive(true);
 
-    makeToolBtn(m_btnImgRotateRight, tr("Rotate 90° CW (Ctrl+R)"));
-    connect(m_btnImgRotateRight, &QToolButton::clicked, this, &MinimalHeaderBar::rotateRightRequested);
+    makePillBtn(m_btnImgToolTransform, tr("Transform"), tr("Rotate, Flip, Crop, Resize & Flatten Alpha"));
+    m_btnImgToolTransform->setCheckable(true);
+    m_imgToolsGroup->addButton(m_btnImgToolTransform, 0);
 
-    makeToolBtn(m_btnImgFlipH, tr("Flip Horizontal"));
-    connect(m_btnImgFlipH, &QToolButton::clicked, this, &MinimalHeaderBar::flipHRequested);
+    makePillBtn(m_btnImgToolLightColor, tr("Light && Color"), tr("Auto Enhance, Brightness, Contrast, Saturation & Hue"));
+    m_btnImgToolLightColor->setCheckable(true);
+    m_imgToolsGroup->addButton(m_btnImgToolLightColor, 1);
 
-    makeToolBtn(m_btnImgFlipV, tr("Flip Vertical"));
-    connect(m_btnImgFlipV, &QToolButton::clicked, this, &MinimalHeaderBar::flipVRequested);
+    makePillBtn(m_btnImgToolPresets, tr("Presets"), tr("Color Grading Presets & Intensity"));
+    m_btnImgToolPresets->setCheckable(true);
+    m_imgToolsGroup->addButton(m_btnImgToolPresets, 2);
 
-    makeSeparator(m_sepImg1);
+    makePillBtn(m_btnImgToolEffects, tr("Effects"), tr("Sharpen, Blur, Vignette & Invert Colors"));
+    m_btnImgToolEffects->setCheckable(true);
+    m_imgToolsGroup->addButton(m_btnImgToolEffects, 3);
 
-    // Cluster 2: Crop & Adjustments
-    makeToolBtn(m_btnImgCrop, tr("Crop Selection (C)"));
-    connect(m_btnImgCrop, &QToolButton::clicked, this, &MinimalHeaderBar::cropRequested);
+    makePillBtn(m_btnImgToolMetadata, tr("EXIF"), tr("Edit EXIF Date, Offline City/GPS, Google Lens & Privacy"));
+    m_btnImgToolMetadata->setCheckable(true);
+    m_imgToolsGroup->addButton(m_btnImgToolMetadata, 4);
 
-    makeSeparator(m_sepImg2);
+    m_btnImgToolTransform->setChecked(true);
 
-    makeToolBtn(m_btnImgResize, tr("Resize Image (Ctrl+Shift+I)"));
-    connect(m_btnImgResize, &QToolButton::clicked, this, &MinimalHeaderBar::imageResizeRequested);
-
-    makeToolBtn(m_btnImgInvert, tr("Invert Colors"));
-    connect(m_btnImgInvert, &QToolButton::clicked, this, &MinimalHeaderBar::imageInvertRequested);
-
-    makeToolBtn(m_btnImgInspector, tr("Image Inspector / EXIF (I)"));
-    connect(m_btnImgInspector, &QToolButton::clicked, this, &MinimalHeaderBar::imageInspectorRequested);
+    connect(m_imgToolsGroup, &QButtonGroup::idToggled, this, [this](int id, bool checked) {
+        if (!checked) return;
+        const bool isLight = ThemeManager::isLight(m_currentPreset);
+        const QColor normalCol = isLight ? QColor("#0f172a") : QColor("#f1f5f9");
+        const QColor activeCol("#ffffff");
+        const int sz = qRound(17 * m_uiScale);
+        if (m_btnImgToolTransform) m_btnImgToolTransform->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Crop, id == 0 ? activeCol : normalCol, sz));
+        if (m_btnImgToolLightColor) m_btnImgToolLightColor->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Equalizer, id == 1 ? activeCol : normalCol, sz));
+        if (m_btnImgToolPresets) m_btnImgToolPresets->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Palette, id == 2 ? activeCol : normalCol, sz));
+        if (m_btnImgToolEffects) m_btnImgToolEffects->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Shapes, id == 3 ? activeCol : normalCol, sz));
+        if (m_btnImgToolMetadata) m_btnImgToolMetadata->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Tag, id == 4 ? activeCol : normalCol, sz));
+        emit imageStudioToolRequested(id);
+    });
 
     // --- Office Tools ---
     makeToolBtn(m_btnOfficeEditLo, tr("Open in LibreOffice"));
@@ -1036,11 +1225,11 @@ void MinimalHeaderBar::setupEditTools()
     m_btnPdfSign->setIconSize(QSize(21, 21));
     m_btnPdfSign->setCursor(Qt::PointingHandCursor);
     m_btnPdfSign->setText(QStringLiteral("▾"));
-    m_btnPdfSign->setToolTip(tr("Sign document"));
+    m_btnPdfSign->setToolTip(tr("Signatures & Emblems"));
     m_btnPdfSign->setPopupMode(QToolButton::InstantPopup);
 
     m_menuSignature = new QMenu(this);
-    m_menuSignature->addAction(tr("✒️ Manage & Place Signatures..."), this, &MinimalHeaderBar::pdfSignatureRequested);
+    m_menuSignature->addAction(tr("✒️ Signatures & Emblems..."), this, &MinimalHeaderBar::pdfSignatureRequested);
     m_menuSignature->addSeparator();
     m_menuSignature->addAction(tr("🔐 Cryptographic Signature (PAdES)..."), this, &MinimalHeaderBar::pdfCryptoSignatureRequested);
     m_menuSignature->addAction(tr("🔍 Find Signature Fields in Document..."), this, &MinimalHeaderBar::pdfScanSignatureFieldsRequested);
@@ -1055,7 +1244,7 @@ void MinimalHeaderBar::setupEditTools()
     m_btnPdfPages->setIconSize(QSize(21, 21));
     m_btnPdfPages->setCursor(Qt::PointingHandCursor);
     if (m_btnPdfPages) {
-        m_btnPdfPages->setToolTip(tr("Manage pages"));
+        m_btnPdfPages->setToolTip(tr("Manage PDF"));
         connect(m_btnPdfPages, &QToolButton::clicked, this, &MinimalHeaderBar::pdfPagesRequested);
         lay->addWidget(m_btnPdfPages, 0, Qt::AlignVCenter);
     }
@@ -1112,43 +1301,38 @@ void MinimalHeaderBar::setupEditTools()
     m_audToolsGroup->addButton(m_btnAudEq, 4);
     connect(m_btnAudEq, &QPushButton::clicked, this, &MinimalHeaderBar::audioEqualizerRequested);
 
-    makePillBtn(m_btnAudTags, tr("Tags"), tr("Edit Audio Metadata && Album Cover"));
-    m_btnAudTags->setCheckable(true);
-    m_audToolsGroup->addButton(m_btnAudTags, 5);
-    connect(m_btnAudTags, &QPushButton::clicked, this, &MinimalHeaderBar::audioTagsRequested);
-
-    makePillBtn(m_btnAudSummary, tr("Summary"), tr("Review Active Changes, Safety Check && Save"));
+    makePillBtn(m_btnAudSummary, tr("Export && Save"), tr("Review Active Changes, Convert Format, Bitrate && Save"));
     m_btnAudSummary->setCheckable(true);
     m_audToolsGroup->addButton(m_btnAudSummary, 6);
     connect(m_btnAudSummary, &QPushButton::clicked, this, &MinimalHeaderBar::audioSummaryRequested);
 
     m_btnAudStudio->setChecked(true);
 
-    // --- Folder Studio Tools (0=Duplicates, 1=Recovery, 2=Organize, 3=Batch) ---
+    // --- Folder Studio Tools (2=Organize [default], 0=Duplicates, 3=Rename, 1=Verify) ---
     m_fldToolsGroup = new QButtonGroup(this);
     m_fldToolsGroup->setExclusive(true);
+
+    makePillBtn(m_btnFldOrganize, tr("Organize"), tr("Sort files into folders && clean empty dirs / junk"));
+    m_btnFldOrganize->setCheckable(true);
+    m_fldToolsGroup->addButton(m_btnFldOrganize, 2);
+    connect(m_btnFldOrganize, &QPushButton::clicked, this, [this]() { emit folderStudioToolRequested(2); });
 
     makePillBtn(m_btnFldDuplicates, tr("Duplicates"), tr("Find exact and multi-format equivalent files"));
     m_btnFldDuplicates->setCheckable(true);
     m_fldToolsGroup->addButton(m_btnFldDuplicates, 0);
     connect(m_btnFldDuplicates, &QPushButton::clicked, this, [this]() { emit folderStudioToolRequested(0); });
 
-    makePillBtn(m_btnFldRecovery, tr("Recovery"), tr("PhotoRec / TestDisk signature repair, integrity check && smart naming"));
-    m_btnFldRecovery->setCheckable(true);
-    m_fldToolsGroup->addButton(m_btnFldRecovery, 1);
-    connect(m_btnFldRecovery, &QPushButton::clicked, this, [this]() { emit folderStudioToolRequested(1); });
-
-    makePillBtn(m_btnFldOrganize, tr("Organize"), tr("Smart folder tree organization && flattening with Dry-Run preview"));
-    m_btnFldOrganize->setCheckable(true);
-    m_fldToolsGroup->addButton(m_btnFldOrganize, 2);
-    connect(m_btnFldOrganize, &QPushButton::clicked, this, [this]() { emit folderStudioToolRequested(2); });
-
-    makePillBtn(m_btnFldBatch, tr("Batch"), tr("Token-based batch rename && empty folder / junk cleaner"));
+    makePillBtn(m_btnFldBatch, tr("Rename"), tr("Smart token-based batch rename && Find/Replace"));
     m_btnFldBatch->setCheckable(true);
     m_fldToolsGroup->addButton(m_btnFldBatch, 3);
     connect(m_btnFldBatch, &QPushButton::clicked, this, [this]() { emit folderStudioToolRequested(3); });
 
-    m_btnFldDuplicates->setChecked(true);
+    makePillBtn(m_btnFldRecovery, tr("Verify"), tr("Verify file integrity, detect wrong extensions && filter corrupt or junk files"));
+    m_btnFldRecovery->setCheckable(true);
+    m_fldToolsGroup->addButton(m_btnFldRecovery, 1);
+    connect(m_btnFldRecovery, &QPushButton::clicked, this, [this]() { emit folderStudioToolRequested(1); });
+
+    m_btnFldOrganize->setChecked(true);
 
     outerLay->addWidget(m_editToolsIslandFrame, 0, Qt::AlignVCenter);
     // Right stretch to balance the centering
@@ -1188,9 +1372,8 @@ void MinimalHeaderBar::setupPageOrganizerTools()
     makePill(m_btnOrgInsertBlank, tr("Blank"), tr("Insert an empty blank page after selected item"), &MinimalHeaderBar::pdfOrganizerInsertBlankRequested);
     makePill(m_btnOrgAddPdf, tr("Add PDF..."), tr("Append or insert pages from another PDF file"), &MinimalHeaderBar::pdfOrganizerAddPdfRequested);
 
-    makePill(m_btnOrgReverse, tr("Reverse"), tr("Invert the overall page sequence"), &MinimalHeaderBar::pdfOrganizerReverseRequested);
-    makePill(m_btnOrgReset, tr("Reset"), tr("Revert all pages and rotations to their original state"), &MinimalHeaderBar::pdfOrganizerResetRequested);
-
+    makePill(m_btnOrgReverse, tr("Invert"), tr("Invert the overall page sequence"), &MinimalHeaderBar::pdfOrganizerReverseRequested);
+    makePill(m_btnOrgPassword, tr("Password..."), tr("Set, change, or remove PDF password (AES-256)"), &MinimalHeaderBar::pdfPasswordRequested);
     makePill(m_btnOrgRepair, tr("Repair PDF"), tr("Repair damaged PDF structure, corrupted streams or rebuild cross-reference tables"), &MinimalHeaderBar::pdfRepairRequested);
 
     outerLay->addWidget(m_orgToolsIslandFrame, 0, Qt::AlignVCenter);
@@ -1207,14 +1390,11 @@ void MinimalHeaderBar::updateContextualToolsVisibility()
     const bool isOff = (m_currentCategory == FileCategory::Office);
     const bool isFld = (m_currentCategory == FileCategory::Folder);
 
-    if (m_btnImgRotateLeft) m_btnImgRotateLeft->setVisible(isImg);
-    if (m_btnImgRotateRight) m_btnImgRotateRight->setVisible(isImg);
-    if (m_btnImgFlipH) m_btnImgFlipH->setVisible(isImg);
-    if (m_btnImgFlipV) m_btnImgFlipV->setVisible(isImg);
-    if (m_btnImgCrop) m_btnImgCrop->setVisible(isImg);
-    if (m_btnImgResize) m_btnImgResize->setVisible(isImg);
-    if (m_btnImgInvert) m_btnImgInvert->setVisible(isImg);
-    if (m_btnImgInspector) m_btnImgInspector->setVisible(isImg);
+    if (m_btnImgToolTransform) m_btnImgToolTransform->setVisible(isImg);
+    if (m_btnImgToolLightColor) m_btnImgToolLightColor->setVisible(isImg);
+    if (m_btnImgToolPresets) m_btnImgToolPresets->setVisible(isImg);
+    if (m_btnImgToolEffects) m_btnImgToolEffects->setVisible(isImg);
+    if (m_btnImgToolMetadata) m_btnImgToolMetadata->setVisible(isImg);
 
     if (m_btnOfficeEditLo) m_btnOfficeEditLo->setVisible(isOff);
     if (m_btnOfficeSavePdf) m_btnOfficeSavePdf->setVisible(isOff);
@@ -1224,10 +1404,8 @@ void MinimalHeaderBar::updateContextualToolsVisibility()
     if (m_btnPdfShapes) m_btnPdfShapes->setVisible(isPdf);
     if (m_btnPdfSign) m_btnPdfSign->setVisible(isPdf);
     if (m_btnPdfPages) m_btnPdfPages->setVisible(isPdf);
-    if (m_btnExport && !m_pageOrganizerMode) m_btnExport->show();
+    if (m_btnExport && !m_pageOrganizerMode && !m_studioPreviewMode) m_btnExport->show();
 
-    if (m_sepImg1) m_sepImg1->setVisible(isImg);
-    if (m_sepImg2) m_sepImg2->setVisible(isImg);
     if (m_sepOffice1) m_sepOffice1->setVisible(isOff);
     if (m_sepArc1) m_sepArc1->setVisible(isArc);
 
@@ -1244,7 +1422,6 @@ void MinimalHeaderBar::updateContextualToolsVisibility()
     if (m_btnAudRestore) m_btnAudRestore->setVisible(isAud);
     if (m_btnAudPitch) m_btnAudPitch->setVisible(isAud);
     if (m_btnAudEq) m_btnAudEq->setVisible(isAud);
-    if (m_btnAudTags) m_btnAudTags->setVisible(isAud);
     if (m_btnAudSummary) m_btnAudSummary->setVisible(isAud);
 
     if (m_btnFldDuplicates) m_btnFldDuplicates->setVisible(isFld);
@@ -1256,17 +1433,25 @@ void MinimalHeaderBar::updateContextualToolsVisibility()
         m_editToolsIslandFrame->setVisible(isImg || isPdf || isArc || isTxt || isAud || isOff || isFld);
     }
 
-    // In Folder Edit Mode, hide file-save/export island and document-undo buttons since Studio tools apply directly with Undo
+    // In Folder Edit Mode, hide file-save/export island and left discard/undo island since Studio tools apply directly with Undo
     if (m_editMode && !m_pageOrganizerMode) {
         if (isFld) {
+            if (m_editLeftWidget) m_editLeftWidget->hide();
             if (m_btnExport) m_btnExport->hide();
             if (m_rightActionsIslandFrame) m_rightActionsIslandFrame->hide();
             if (m_btnQuickUndo) m_btnQuickUndo->hide();
             if (m_btnHistory) m_btnHistory->hide();
         } else {
+            if (m_editLeftWidget) m_editLeftWidget->show();
             if (m_btnQuickUndo) m_btnQuickUndo->show();
-            if (m_btnHistory) m_btnHistory->show();
+            if (m_btnHistory) m_btnHistory->setVisible(m_currentCategory != FileCategory::Media);
         }
+    }
+
+    if (m_studioPreviewMode && !m_editMode && !m_pageOrganizerMode) {
+        if (m_btnRotate) m_btnRotate->setVisible(isImg);
+        if (m_btnTrash) m_btnTrash->setVisible(!m_rawTitle.isEmpty() && !isFld);
+        return;
     }
 
     if (m_btnZoom && !m_pageOrganizerMode) {
@@ -1275,8 +1460,11 @@ void MinimalHeaderBar::updateContextualToolsVisibility()
     if (m_btnRotate && !m_editMode && !m_pageOrganizerMode) {
         m_btnRotate->setVisible(isImg);
     }
+    if (m_btnAudioTags && !m_editMode && !m_pageOrganizerMode && !m_studioPreviewMode) {
+        m_btnAudioTags->setVisible(m_currentCategory == FileCategory::Media && m_audioTagsAvailable);
+    }
     if (m_btnTrash && !m_editMode && !m_pageOrganizerMode) {
-        m_btnTrash->setVisible(!m_rawTitle.isEmpty());
+        m_btnTrash->setVisible(!m_rawTitle.isEmpty() && !isFld);
     }
 }
 
@@ -1291,7 +1479,7 @@ void MinimalHeaderBar::setWindowControlsVisible(bool visible)
 void MinimalHeaderBar::setSearchAvailable(bool available)
 {
     if (m_btnSearch) {
-        m_btnSearch->setVisible(available);
+        m_btnSearch->setVisible(available && !m_studioPreviewMode);
     }
 }
 
@@ -1504,13 +1692,17 @@ void MinimalHeaderBar::updateButtonStyles()
         m_btnSearch->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Search, getIconColor(VectorIcons::UiIcon::Search), iconSz));
         m_btnSearch->setStyleSheet(islandInnerBtnStyle);
     }
+    m_cachedIslandBtnStyle = islandInnerBtnStyle;
     if (m_btnZoom) {
-        m_btnZoom->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Zoom, getIconColor(VectorIcons::UiIcon::Zoom), iconSz));
-        m_btnZoom->setStyleSheet(islandInnerBtnStyle);
+        updateZoomButtonAppearance();
     }
     if (m_btnRotate) {
         m_btnRotate->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::RotateRight, getIconColor(VectorIcons::UiIcon::RotateRight), iconSz));
         m_btnRotate->setStyleSheet(islandInnerBtnStyle);
+    }
+    if (m_btnAudioTags) {
+        m_btnAudioTags->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Tag, getIconColor(VectorIcons::UiIcon::Tag), iconSz));
+        m_btnAudioTags->setStyleSheet(islandInnerBtnStyle);
     }
     if (m_btnTrash) {
         m_btnTrash->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Trash, getIconColor(VectorIcons::UiIcon::Trash), iconSz));
@@ -1532,10 +1724,10 @@ void MinimalHeaderBar::updateButtonStyles()
         m_btnExport->setStyleSheet(islandInnerBtnStyle);
         if (m_editMode) {
             m_btnExport->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::EditorSave, getIconColor(VectorIcons::UiIcon::EditorSave), iconSz));
-            m_btnExport->setToolTip(tr("Save document (Ctrl+S)"));
+            m_btnExport->setToolTip(tr("Save, Export, Share & Print"));
         } else {
             m_btnExport->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::EditorExport, getIconColor(VectorIcons::UiIcon::EditorExport), iconSz));
-            m_btnExport->setToolTip(tr("Export document (Ctrl+E)"));
+            m_btnExport->setToolTip(tr("Export, Share & Print"));
         }
     }
 
@@ -1562,38 +1754,32 @@ void MinimalHeaderBar::updateButtonStyles()
         "}"
     ).arg(textColor, innerHoverBg, innerPressedBg);
 
-    // Image tools
-    if (m_btnImgRotateLeft) {
-        m_btnImgRotateLeft->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::RotateLeft, iconColor, 21));
-        m_btnImgRotateLeft->setStyleSheet(islandInnerBtnStyle);
+    // Image Studio tool selector pills
+    const int imgPillIconSz = qRound(17 * m_uiScale);
+    if (m_btnImgToolTransform) {
+        const QColor c = m_btnImgToolTransform->isChecked() ? QColor("#ffffff") : iconColor;
+        m_btnImgToolTransform->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Crop, c, imgPillIconSz));
+        m_btnImgToolTransform->setStyleSheet(contextualPillStyle);
     }
-    if (m_btnImgRotateRight) {
-        m_btnImgRotateRight->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::RotateRight, iconColor, 21));
-        m_btnImgRotateRight->setStyleSheet(islandInnerBtnStyle);
+    if (m_btnImgToolLightColor) {
+        const QColor c = m_btnImgToolLightColor->isChecked() ? QColor("#ffffff") : iconColor;
+        m_btnImgToolLightColor->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Equalizer, c, imgPillIconSz));
+        m_btnImgToolLightColor->setStyleSheet(contextualPillStyle);
     }
-    if (m_btnImgFlipH) {
-        m_btnImgFlipH->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::FlipH, iconColor, 21));
-        m_btnImgFlipH->setStyleSheet(islandInnerBtnStyle);
+    if (m_btnImgToolPresets) {
+        const QColor c = m_btnImgToolPresets->isChecked() ? QColor("#ffffff") : iconColor;
+        m_btnImgToolPresets->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Palette, c, imgPillIconSz));
+        m_btnImgToolPresets->setStyleSheet(contextualPillStyle);
     }
-    if (m_btnImgFlipV) {
-        m_btnImgFlipV->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::FlipV, iconColor, 21));
-        m_btnImgFlipV->setStyleSheet(islandInnerBtnStyle);
+    if (m_btnImgToolEffects) {
+        const QColor c = m_btnImgToolEffects->isChecked() ? QColor("#ffffff") : iconColor;
+        m_btnImgToolEffects->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Shapes, c, imgPillIconSz));
+        m_btnImgToolEffects->setStyleSheet(contextualPillStyle);
     }
-    if (m_btnImgCrop) {
-        m_btnImgCrop->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Crop, iconColor, 21));
-        m_btnImgCrop->setStyleSheet(islandInnerBtnStyle);
-    }
-    if (m_btnImgResize) {
-        m_btnImgResize->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Shapes, iconColor, 21));
-        m_btnImgResize->setStyleSheet(islandInnerBtnStyle);
-    }
-    if (m_btnImgInvert) {
-        m_btnImgInvert->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Palette, iconColor, 21));
-        m_btnImgInvert->setStyleSheet(islandInnerBtnStyle);
-    }
-    if (m_btnImgInspector) {
-        m_btnImgInspector->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Info, iconColor, 21));
-        m_btnImgInspector->setStyleSheet(islandInnerBtnStyle);
+    if (m_btnImgToolMetadata) {
+        const QColor c = m_btnImgToolMetadata->isChecked() ? QColor("#ffffff") : iconColor;
+        m_btnImgToolMetadata->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Tag, c, imgPillIconSz));
+        m_btnImgToolMetadata->setStyleSheet(contextualPillStyle);
     }
 
     // Office tools
@@ -1650,9 +1836,9 @@ void MinimalHeaderBar::updateButtonStyles()
         m_btnOrgReverse->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Shuffle, iconColor, 15));
         m_btnOrgReverse->setStyleSheet(contextualPillStyle);
     }
-    if (m_btnOrgReset) {
-        m_btnOrgReset->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::RotateLeft, iconColor, 15));
-        m_btnOrgReset->setStyleSheet(contextualPillStyle);
+    if (m_btnOrgPassword) {
+        m_btnOrgPassword->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Lock, iconColor, 15));
+        m_btnOrgPassword->setStyleSheet(contextualPillStyle);
     }
     if (m_btnOrgRepair) {
         m_btnOrgRepair->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Repair, iconColor, 15));
@@ -1740,12 +1926,8 @@ void MinimalHeaderBar::updateButtonStyles()
         m_btnAudEq->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Equalizer, iconColor, 18));
         m_btnAudEq->setStyleSheet(contextualPillStyle);
     }
-    if (m_btnAudTags) {
-        m_btnAudTags->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Tag, iconColor, 18));
-        m_btnAudTags->setStyleSheet(contextualPillStyle);
-    }
     if (m_btnAudSummary) {
-        m_btnAudSummary->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Test, iconColor, 18));
+        m_btnAudSummary->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::EditorExport, iconColor, 18));
         m_btnAudSummary->setStyleSheet(contextualPillStyle);
     }
 
@@ -1772,8 +1954,6 @@ void MinimalHeaderBar::updateButtonStyles()
         isLight ? "rgba(15, 23, 42, 0.14)" : "rgba(255, 255, 255, 0.14)"
     );
     if (m_sepNavIsland) m_sepNavIsland->setStyleSheet(sepStyle);
-    if (m_sepImg1) m_sepImg1->setStyleSheet(sepStyle);
-    if (m_sepImg2) m_sepImg2->setStyleSheet(sepStyle);
     if (m_sepOffice1) m_sepOffice1->setStyleSheet(sepStyle);
     if (m_sepArc1) m_sepArc1->setStyleSheet(sepStyle);
 
@@ -1858,12 +2038,69 @@ void MinimalHeaderBar::paintEvent(QPaintEvent *event)
     }
 }
 
+void MinimalHeaderBar::setZoomCycleState(ZoomCycleState state)
+{
+    m_zoomCycleState = state;
+    if (m_actHand) {
+        m_actHand->setChecked(state == ZoomCycleState::ZoomPan);
+    }
+    updateZoomButtonAppearance();
+}
+
+void MinimalHeaderBar::updateZoomButtonAppearance()
+{
+    if (!m_btnZoom) return;
+    const int iconSz = qRound(21 * m_uiScale);
+    const bool isLight = ThemeManager::isLight(m_currentPreset);
+    const int percent = qRound(m_currentZoomFactor * 100.0);
+
+    if (m_currentCategory == FileCategory::Text) {
+        const QColor col = isLight ? QColor("#0f172a") : QColor("#f1f5f9");
+        m_btnZoom->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Zoom, col, iconSz));
+        m_btnZoom->setStyleSheet(m_cachedIslandBtnStyle);
+        m_btnZoom->setToolTip(tr("Text Zoom — Scroll wheel to resize text, click to reset to 100%"));
+        return;
+    }
+
+    switch (m_zoomCycleState) {
+    case ZoomCycleState::Normal: {
+        const QColor col = isLight ? QColor("#0f172a") : QColor("#f1f5f9");
+        m_btnZoom->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Zoom, col, iconSz));
+        m_btnZoom->setStyleSheet(m_cachedIslandBtnStyle);
+        m_btnZoom->setToolTip(tr("Zoom & Pan (%1%) — Click to zoom at cursor with Hand tool").arg(percent));
+        break;
+    }
+    case ZoomCycleState::ZoomPan: {
+        m_btnZoom->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Hand, QColor("#ffffff"), iconSz));
+        m_btnZoom->setStyleSheet(QStringLiteral(
+            "QToolButton { background-color: #0284c7; color: #ffffff; border: 1px solid #38bdf8; border-radius: 13px; padding: 0px; }"
+            "QToolButton:hover { background-color: #0369a1; }"
+        ));
+        m_btnZoom->setToolTip(tr("Zoom & Pan Active (%1%) — Scroll to zoom at cursor, drag to pan. Click to lock zoom (Esc to exit)").arg(percent));
+        break;
+    }
+    case ZoomCycleState::LockedReset: {
+        const QColor col = isLight ? QColor("#0284c7") : QColor("#38bdf8");
+        m_btnZoom->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::ZoomReset, col, iconSz));
+        m_btnZoom->setStyleSheet(isLight
+            ? QStringLiteral(
+                "QToolButton { background-color: rgba(2, 132, 199, 0.14); border: 1px solid rgba(2, 132, 199, 0.45); border-radius: 13px; padding: 0px; }"
+                "QToolButton:hover { background-color: rgba(2, 132, 199, 0.24); }")
+            : QStringLiteral(
+                "QToolButton { background-color: rgba(56, 189, 248, 0.18); border: 1px solid rgba(56, 189, 248, 0.55); border-radius: 13px; padding: 0px; }"
+                "QToolButton:hover { background-color: rgba(56, 189, 248, 0.30); }"));
+        m_btnZoom->setToolTip(tr("Zoom Locked at %1% — Click to reset to Fit Width").arg(percent));
+        break;
+    }
+    }
+}
+
 void MinimalHeaderBar::setZoomFactor(double factor)
 {
     m_currentZoomFactor = factor;
     int percent = qRound(factor * 100.0);
     if (m_btnZoom) {
-        m_btnZoom->setToolTip(tr("Zoom: %1% (Click for options, scroll wheel to zoom)").arg(percent));
+        updateZoomButtonAppearance();
     }
     for (auto *act : m_presetZoomActions) {
         bool ok = false;
@@ -1884,6 +2121,15 @@ bool MinimalHeaderBar::eventFilter(QObject *watched, QEvent *event)
             emit zoomOutRequested();
         }
         return true;
+    }
+    if (watched == m_btnZoom && event->type() == QEvent::MouseButtonPress) {
+        auto *me = static_cast<QMouseEvent*>(event);
+        if (me->button() == Qt::RightButton) {
+            setZoomCycleState(ZoomCycleState::Normal);
+            emit zoomFitWidthRequested();
+            emit zoomFitRequested();
+            return true;
+        }
     }
 
     if (watched == m_windowControlsWidget && event->type() == QEvent::MouseButtonPress) {
@@ -1981,10 +2227,26 @@ void MinimalHeaderBar::setAudioWorkspaceToolsAvailable(bool available)
     updateContextualToolsVisibility();
 }
 
+void MinimalHeaderBar::setAudioTagsAvailable(bool available)
+{
+    m_audioTagsAvailable = available;
+    if (m_btnAudioTags && !m_editMode && !m_pageOrganizerMode && !m_studioPreviewMode) {
+        m_btnAudioTags->setVisible(m_currentCategory == FileCategory::Media && m_audioTagsAvailable);
+    }
+}
+
 void MinimalHeaderBar::setActiveFolderStudioTool(int index)
 {
     if (!m_fldToolsGroup) return;
     if (auto *btn = m_fldToolsGroup->button(index)) {
+        btn->setChecked(true);
+    }
+}
+
+void MinimalHeaderBar::setActiveImageStudioTool(int index)
+{
+    if (!m_imgToolsGroup) return;
+    if (auto *btn = m_imgToolsGroup->button(index)) {
         btn->setChecked(true);
     }
 }
@@ -2004,9 +2266,6 @@ void MinimalHeaderBar::setAudioWorkspaceModified(int index, bool modified)
         break;
     case 4:
         if (m_btnAudEq) m_btnAudEq->setText(tr("Equalizer") + dot);
-        break;
-    case 5:
-        if (m_btnAudTags) m_btnAudTags->setText(tr("Tags") + dot);
         break;
     default:
         break;

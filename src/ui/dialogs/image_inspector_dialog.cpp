@@ -17,6 +17,7 @@
 #include <QGuiApplication>
 #include <QFileIconProvider>
 #include <QDialogButtonBox>
+#include <QFrame>
 #include <numeric>
 
 namespace {
@@ -35,7 +36,83 @@ QString formatUnixPermissions(QFile::Permissions p)
     s += (p & QFile::ExeOther)  ? QLatin1Char('x') : QLatin1Char('-');
     return s;
 }
+
+/**
+ * @brief Formats a duration in milliseconds as "mm:ss" or "hh:mm:ss".
+ */
+QString formatDurationMs(qint64 ms)
+{
+    if (ms <= 0) return QString();
+    const qint64 totalSec = ms / 1000;
+    const qint64 hours = totalSec / 3600;
+    const qint64 minutes = (totalSec % 3600) / 60;
+    const qint64 seconds = totalSec % 60;
+    if (hours > 0) {
+        return QStringLiteral("%1:%2:%3")
+            .arg(hours)
+            .arg(minutes, 2, 10, QLatin1Char('0'))
+            .arg(seconds, 2, 10, QLatin1Char('0'));
+    }
+    return QStringLiteral("%1:%2")
+        .arg(minutes, 2, 10, QLatin1Char('0'))
+        .arg(seconds, 2, 10, QLatin1Char('0'));
+}
+
+/**
+ * @brief Formats a raw container/stream tag key into a human-readable label (e.g. "creation_time" -> "Creation Time").
+ */
+QString formatTagKey(const QString &rawKey)
+{
+    QString cleaned = rawKey;
+    cleaned.replace(QLatin1Char('_'), QLatin1Char(' '));
+    cleaned.replace(QLatin1Char('-'), QLatin1Char(' '));
+    const QStringList words = cleaned.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    QStringList formatted;
+    formatted.reserve(words.size());
+    for (QString w : words) {
+        // Keep short all-uppercase acronyms (e.g. ISRC, BPM, TPE2) intact
+        if (w.size() <= 4 && w == w.toUpper()) {
+            formatted.append(w);
+        } else {
+            w = w.toLower();
+            w[0] = w[0].toUpper();
+            formatted.append(w);
+        }
+    }
+    return formatted.join(QLatin1Char(' '));
+}
 } // namespace
+
+bool ImageInspectorDialog::isTaggableMediaFile(const QString &filePath)
+{
+    const QFileInfo fi(filePath);
+    if (!fi.isFile()) return false;
+
+    static const QStringList mediaExts = {
+        // Audio formats supporting ID3 / Vorbis / APE / MP4 / RIFF tags
+        QStringLiteral("mp3"), QStringLiteral("flac"), QStringLiteral("ogg"), QStringLiteral("oga"),
+        QStringLiteral("opus"), QStringLiteral("m4a"), QStringLiteral("aac"), QStringLiteral("wav"),
+        QStringLiteral("wma"), QStringLiteral("aiff"), QStringLiteral("aif"), QStringLiteral("alac"),
+        QStringLiteral("ape"), QStringLiteral("wv"), QStringLiteral("dsf"), QStringLiteral("dff"),
+        QStringLiteral("mka"), QStringLiteral("ac3"), QStringLiteral("dts"), QStringLiteral("amr"),
+        QStringLiteral("spx"), QStringLiteral("mpc"),
+        // Video container formats supporting embedded metadata tags
+        QStringLiteral("mp4"), QStringLiteral("mkv"), QStringLiteral("avi"), QStringLiteral("mov"),
+        QStringLiteral("webm"), QStringLiteral("flv"), QStringLiteral("wmv"), QStringLiteral("m4v"),
+        QStringLiteral("mpg"), QStringLiteral("mpeg"), QStringLiteral("ts"), QStringLiteral("m2ts"),
+        QStringLiteral("3gp"), QStringLiteral("ogv"), QStringLiteral("vob"), QStringLiteral("asf")
+    };
+
+    const QString ext = fi.suffix().toLower();
+    if (mediaExts.contains(ext)) {
+        return true;
+    }
+
+    QMimeDatabase mimeDb;
+    const QString mimeName = mimeDb.mimeTypeForFile(filePath).name();
+    return mimeName.startsWith(QStringLiteral("audio/")) ||
+           mimeName.startsWith(QStringLiteral("video/"));
+}
 
 ImageInspectorDialog::ImageInspectorDialog(const QString &filePath,
                                            const QImage &image,
@@ -58,11 +135,20 @@ ImageInspectorDialog::ImageInspectorDialog(const QString &filePath,
         }
     }
 
+    if (!m_isImageFile && isTaggableMediaFile(filePath)) {
+        m_isMediaFile = true;
+    }
+
     if (m_isImageFile) {
         setWindowTitle(tr("Image Properties & EXIF Inspector"));
         resize(640, 520);
         setMinimumSize(540, 420);
         m_exif = ExifParser::parseFile(filePath);
+    } else if (m_isMediaFile) {
+        setWindowTitle(tr("Media Properties & Tags"));
+        resize(600, 480);
+        setMinimumSize(500, 380);
+        m_mediaMeta = AudioProcessor::readMetadata(filePath);
     } else {
         setWindowTitle(tr("File Properties & Metadata"));
         resize(560, 400);
@@ -122,6 +208,23 @@ void ImageInspectorDialog::setupUi()
                       .arg(m_imageSize.height())
                       .arg(mp, 0, 'f', 1)
                       .arg(fi.exists() ? QLocale().formattedDataSize(fi.size()) : QString());
+    } else if (m_isMediaFile) {
+        QStringList parts;
+        const QString dur = formatDurationMs(m_mediaMeta.durationMs);
+        if (!dur.isEmpty()) parts.append(dur);
+        if (!m_mediaMeta.codecName.isEmpty()) {
+            QString codecPart = m_mediaMeta.codecName;
+            if (m_mediaMeta.bitRate > 0) {
+                codecPart += QStringLiteral(" %1 kbps").arg(m_mediaMeta.bitRate);
+            }
+            parts.append(codecPart);
+        } else if (m_mediaMeta.bitRate > 0) {
+            parts.append(QStringLiteral("%1 kbps").arg(m_mediaMeta.bitRate));
+        }
+        if (fi.exists()) {
+            parts.append(QLocale().formattedDataSize(fi.size()));
+        }
+        subText = parts.join(QStringLiteral(" • "));
     } else if (fi.isDir()) {
         subText = tr("Folder");
     } else if (fi.exists()) {
@@ -134,12 +237,17 @@ void ImageInspectorDialog::setupUi()
     headerLayout->addLayout(headerTextLayout, 1);
     rootLayout->addWidget(headerWidget);
 
-    // 2. Content (Tabs for images, clean General view for non-image files/folders)
+    // 2. Content (Tabs for images and taggable media files, clean General view for other files/folders)
     if (m_isImageFile) {
         m_tabWidget = new QTabWidget(this);
         m_tabWidget->addTab(createGeneralTab(), tr("General"));
         m_tabWidget->addTab(createCameraTab(), tr("Camera && EXIF"));
         m_tabWidget->addTab(createGpsTab(), tr("GPS && Location"));
+        rootLayout->addWidget(m_tabWidget, 1);
+    } else if (m_isMediaFile) {
+        m_tabWidget = new QTabWidget(this);
+        m_tabWidget->addTab(createGeneralTab(), tr("General"));
+        m_tabWidget->addTab(createTagsTab(), tr("Tags"));
         rootLayout->addWidget(m_tabWidget, 1);
     } else {
         QWidget *genTab = createGeneralTab();
@@ -244,6 +352,34 @@ QWidget *ImageInspectorDialog::createGeneralTab()
         }
     }
 
+    // Technical audio/media stream properties (when probed via ffprobe)
+    if (m_isMediaFile && m_mediaMeta.probeSucceeded) {
+        const QString dur = formatDurationMs(m_mediaMeta.durationMs);
+        if (!dur.isEmpty()) {
+            form->addRow(tr("Duration:"), createSelectableLabel(dur));
+        }
+        if (!m_mediaMeta.codecName.isEmpty()) {
+            form->addRow(tr("Audio Codec:"), createSelectableLabel(m_mediaMeta.codecName));
+        }
+        if (m_mediaMeta.bitRate > 0) {
+            form->addRow(tr("Bitrate:"), createSelectableLabel(QStringLiteral("%1 kbps").arg(m_mediaMeta.bitRate)));
+        }
+        if (m_mediaMeta.sampleRate > 0) {
+            form->addRow(tr("Sample Rate:"), createSelectableLabel(QStringLiteral("%L1 Hz").arg(m_mediaMeta.sampleRate)));
+        }
+        if (m_mediaMeta.channels > 0) {
+            QString chStr = QString::number(m_mediaMeta.channels);
+            if (m_mediaMeta.channels == 1) chStr += tr(" (Mono)");
+            else if (m_mediaMeta.channels == 2) chStr += tr(" (Stereo)");
+            else if (m_mediaMeta.channels == 6) chStr += QStringLiteral(" (5.1)");
+            else if (m_mediaMeta.channels == 8) chStr += QStringLiteral(" (7.1)");
+            form->addRow(tr("Channels:"), createSelectableLabel(chStr));
+        }
+        if (m_mediaMeta.bitsPerSample > 0) {
+            form->addRow(tr("Bit Depth:"), createSelectableLabel(QStringLiteral("%1-bit").arg(m_mediaMeta.bitsPerSample)));
+        }
+    }
+
     // Extra caller-supplied metadata rows (e.g. text line/char counts)
     for (const auto &pair : m_extraFields) {
         form->addRow(pair.first, createSelectableLabel(pair.second));
@@ -277,7 +413,10 @@ QWidget *ImageInspectorDialog::createCameraTab()
                                  !m_exif.lensModel.isEmpty() || !m_exif.software.isEmpty() ||
                                  !m_exif.dateTimeOriginal.isEmpty() || !m_exif.exposureTime.isEmpty() ||
                                  !m_exif.fNumber.isEmpty() || m_exif.isoSpeed > 0 ||
-                                 m_exif.focalLength > 0.0 || m_exif.flash >= 0;
+                                 m_exif.focalLength > 0.0 || m_exif.flash >= 0 ||
+                                 !m_exif.city.isEmpty() || !m_exif.country.isEmpty() ||
+                                 !m_exif.location.isEmpty() || !m_exif.description.isEmpty() ||
+                                 !m_exif.author.isEmpty();
 
     if (!m_exif.hasExif || !hasCameraFields) {
         auto *emptyLabel = new QLabel(tr("No camera EXIF metadata was found in this file.<br><br>"
@@ -315,6 +454,11 @@ QWidget *ImageInspectorDialog::createCameraTab()
     if (m_exif.flash >= 0) {
         form->addRow(tr("Flash:"), createSelectableLabel(m_exif.flash ? tr("Fired") : tr("Did not fire")));
     }
+    if (!m_exif.city.isEmpty()) form->addRow(tr("City:"), createSelectableLabel(m_exif.city));
+    if (!m_exif.country.isEmpty()) form->addRow(tr("Country:"), createSelectableLabel(m_exif.country));
+    if (!m_exif.location.isEmpty()) form->addRow(tr("Location:"), createSelectableLabel(m_exif.location));
+    if (!m_exif.author.isEmpty()) form->addRow(tr("Author:"), createSelectableLabel(m_exif.author));
+    if (!m_exif.description.isEmpty()) form->addRow(tr("Description:"), createSelectableLabel(m_exif.description));
 
     layout->addLayout(form);
     layout->addStretch();
@@ -402,6 +546,148 @@ QWidget *ImageInspectorDialog::createGpsTab()
     layout->addLayout(btnLayout);
     layout->addStretch();
 
+    scroll->setWidget(container);
+    return scroll;
+}
+
+QWidget *ImageInspectorDialog::createTagsTab()
+{
+    auto *scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+
+    auto *container = new QWidget(scroll);
+    container->setStyleSheet(QStringLiteral("background: transparent;"));
+    auto *layout = new QVBoxLayout(container);
+    layout->setContentsMargins(14, 14, 14, 14);
+    layout->setSpacing(12);
+
+    const bool hasStandardTags = !m_mediaMeta.title.isEmpty() ||
+                                 !m_mediaMeta.artist.isEmpty() ||
+                                 !m_mediaMeta.album.isEmpty() ||
+                                 !m_mediaMeta.albumArtist.isEmpty() ||
+                                 !m_mediaMeta.trackNumber.isEmpty() ||
+                                 !m_mediaMeta.genre.isEmpty() ||
+                                 !m_mediaMeta.year.isEmpty() ||
+                                 !m_mediaMeta.date.isEmpty() ||
+                                 !m_mediaMeta.comment.isEmpty() ||
+                                 m_mediaMeta.hasEmbeddedCover;
+    const bool hasAnyTags = hasStandardTags || !m_mediaMeta.extraTags.isEmpty();
+
+    if (!m_mediaMeta.probeSucceeded && !AudioProcessor::isFfprobeAvailable()) {
+        auto *missingLabel = new QLabel(
+            tr("Media tag inspection requires <b>ffprobe</b> (FFmpeg).<br><br>"
+               "<small style='color: #888888;'>Install the <code>ffmpeg</code> package using your distribution's "
+               "package manager to view embedded ID3, Vorbis, and container tags.</small>"),
+            container);
+        missingLabel->setAlignment(Qt::AlignCenter);
+        missingLabel->setWordWrap(true);
+        layout->addStretch();
+        layout->addWidget(missingLabel);
+        layout->addStretch();
+        scroll->setWidget(container);
+        return scroll;
+    }
+
+    if (!hasAnyTags) {
+        auto *emptyLabel = new QLabel(
+            tr("No embedded metadata tags were found in this file.<br><br>"
+               "<small style='color: #888888;'>This media file does not contain ID3, Vorbis, "
+               "or container tag metadata.</small>"),
+            container);
+        emptyLabel->setAlignment(Qt::AlignCenter);
+        emptyLabel->setWordWrap(true);
+        layout->addStretch();
+        layout->addWidget(emptyLabel);
+        layout->addStretch();
+        scroll->setWidget(container);
+        return scroll;
+    }
+
+    // Collect displayed tag rows for both UI rendering and clipboard copy
+    QList<QPair<QString, QString>> allTagRows;
+
+    auto *form = new QFormLayout();
+    form->setSpacing(10);
+    form->setLabelAlignment(Qt::AlignRight);
+
+    auto addTagRow = [&](const QString &label, const QString &value) {
+        if (value.trimmed().isEmpty()) return;
+        form->addRow(label, createSelectableLabel(value));
+        allTagRows.append({label, value});
+    };
+
+    addTagRow(tr("Title:"), m_mediaMeta.title);
+    addTagRow(tr("Artist:"), m_mediaMeta.artist);
+    addTagRow(tr("Album:"), m_mediaMeta.album);
+    addTagRow(tr("Album Artist:"), m_mediaMeta.albumArtist);
+    addTagRow(tr("Track Number:"), m_mediaMeta.trackNumber);
+    addTagRow(tr("Genre:"), m_mediaMeta.genre);
+
+    // Prefer full publication date when more specific than 4-digit year
+    if (!m_mediaMeta.date.isEmpty() && m_mediaMeta.date != m_mediaMeta.year) {
+        addTagRow(tr("Date:"), m_mediaMeta.date);
+    } else if (!m_mediaMeta.year.isEmpty()) {
+        addTagRow(tr("Year:"), m_mediaMeta.year);
+    }
+
+    addTagRow(tr("Comment:"), m_mediaMeta.comment);
+    if (m_mediaMeta.hasEmbeddedCover) {
+        addTagRow(tr("Cover Art:"), tr("Embedded"));
+    }
+
+    if (form->rowCount() > 0) {
+        layout->addLayout(form);
+    }
+
+    // Render any additional container/stream metadata tags in a secondary section
+    if (!m_mediaMeta.extraTags.isEmpty()) {
+        if (form->rowCount() > 0) {
+            const bool isDark = ThemeManager::isDarkTheme();
+            const QString subCol = isDark ? QStringLiteral("#94a3b8") : QStringLiteral("#64748b");
+            const QString sepCol = isDark ? QStringLiteral("rgba(255, 255, 255, 0.10)") : QStringLiteral("rgba(15, 23, 42, 0.10)");
+
+            auto *sep = new QFrame(container);
+            sep->setFrameShape(QFrame::HLine);
+            sep->setStyleSheet(QStringLiteral("background-color: %1; max-height: 1px; border: none;").arg(sepCol));
+            layout->addWidget(sep);
+
+            auto *extraHeader = new QLabel(tr("Additional Tags"), container);
+            extraHeader->setStyleSheet(QStringLiteral("color: %1; font-weight: 600;").arg(subCol));
+            layout->addWidget(extraHeader);
+        }
+
+        auto *extraForm = new QFormLayout();
+        extraForm->setSpacing(8);
+        extraForm->setLabelAlignment(Qt::AlignRight);
+
+        for (auto it = m_mediaMeta.extraTags.cbegin(); it != m_mediaMeta.extraTags.cend(); ++it) {
+            const QString label = formatTagKey(it.key()) + QLatin1Char(':');
+            extraForm->addRow(label, createSelectableLabel(it.value()));
+            allTagRows.append({label, it.value()});
+        }
+        layout->addLayout(extraForm);
+    }
+
+    // Copy all tags action button
+    auto *btnLayout = new QHBoxLayout();
+    btnLayout->setSpacing(10);
+    auto *btnCopy = new QPushButton(tr("📋 Copy All Tags"), container);
+    btnCopy->setCursor(Qt::PointingHandCursor);
+    btnCopy->setToolTip(tr("Copy all embedded tags to the system clipboard"));
+    connect(btnCopy, &QPushButton::clicked, this, [allTagRows]() {
+        QStringList lines;
+        lines.reserve(allTagRows.size());
+        for (const auto &row : allTagRows) {
+            lines.append(QStringLiteral("%1 %2").arg(row.first, row.second));
+        }
+        QGuiApplication::clipboard()->setText(lines.join(QLatin1Char('\n')));
+    });
+    btnLayout->addWidget(btnCopy);
+    btnLayout->addStretch();
+    layout->addLayout(btnLayout);
+
+    layout->addStretch();
     scroll->setWidget(container);
     return scroll;
 }

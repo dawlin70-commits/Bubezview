@@ -155,6 +155,8 @@ int main(int argc, char *argv[])
     app.setApplicationVersion(BUBEZVIEW_VERSION);
     app.setOrganizationName("Bubez");
     app.setDesktopFileName("bubezview");
+    // Increase global mouse wheel scroll responsiveness (default 3 lines is sluggish on large documents/lists)
+    QApplication::setWheelScrollLines(6);
 
     // Self-heal configuration file permissions if a root-owned container process replaced it
     {

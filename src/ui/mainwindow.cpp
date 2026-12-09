@@ -21,8 +21,10 @@
 #include "filmstrip_widget.h"
 #include "preload_cache_manager.h"
 #include "settings_dialog.h"
+#include "ui/pdf/pdf_password_dialog.h"
 #include "core/interfaces/viewer_plugin_interface.h"
 #include <QPluginLoader>
+#include <QPointer>
 #include <QMenuBar>
 #include <QStatusBar>
 #include <QDir>
@@ -131,6 +133,12 @@ MainWindow::MainWindow(QWidget *parent)
             updateWindowTitle();
         });
         connect(m_imageViewer, &ImageViewer::contextMenuRequested, this, &BaseSkin::showContextMenuAt);
+        connect(m_imageViewer, &ImageViewer::resizeRequested, this, &BaseSkin::openResizeImageDialog);
+        connect(m_imageViewer, &ImageViewer::metadataStatusChanged, this, [this](const QString &msg) {
+            if (statusBar()) {
+                statusBar()->showMessage(msg, 3500);
+            }
+        });
     }
     setupArchiveViewerConnections();
     setupFolderViewerConnections();
@@ -192,27 +200,112 @@ void MainWindow::setupUi()
     connect(m_minimalHeaderBar, &MinimalHeaderBar::prevRequested, this, &BaseSkin::prevFile);
     connect(m_minimalHeaderBar, &MinimalHeaderBar::nextRequested, this, &BaseSkin::nextFile);
     connect(m_minimalHeaderBar, &MinimalHeaderBar::galleryRequested, this, &BaseSkin::openCurrentFolderInGallery);
+    connect(m_minimalHeaderBar, &MinimalHeaderBar::exitArchiveRequested, this, &BaseSkin::exitArchiveMode);
     connect(m_minimalHeaderBar, &MinimalHeaderBar::searchRequested, this, &BaseSkin::searchInDocument);
-    connect(m_minimalHeaderBar, &MinimalHeaderBar::zoomInRequested, this, &BaseSkin::zoomInCurrent);
-    connect(m_minimalHeaderBar, &MinimalHeaderBar::zoomOutRequested, this, &BaseSkin::zoomOutCurrent);
-    connect(m_minimalHeaderBar, &MinimalHeaderBar::zoomFitRequested, this, &BaseSkin::fitCurrent);
-    connect(m_minimalHeaderBar, &MinimalHeaderBar::zoomFitWidthRequested, this, &BaseSkin::fitWidthCurrent);
-    connect(m_minimalHeaderBar, &MinimalHeaderBar::zoomFitPageRequested, this, &BaseSkin::fitPageCurrent);
-    connect(m_minimalHeaderBar, &MinimalHeaderBar::zoomResetRequested, this, &BaseSkin::resetZoomCurrent);
+    connect(m_minimalHeaderBar, &MinimalHeaderBar::zoomInRequested, this, [this]() {
+        zoomInCurrent();
+        if (m_currentCategory == FileCategory::Text && m_textViewer && m_minimalHeaderBar) {
+            m_minimalHeaderBar->setZoomFactor(m_textViewer->textZoomFactor());
+        } else if (m_currentCategory != FileCategory::Text && m_minimalHeaderBar &&
+            m_minimalHeaderBar->zoomCycleState() == MinimalHeaderBar::ZoomCycleState::Normal) {
+            m_minimalHeaderBar->setZoomCycleState(MinimalHeaderBar::ZoomCycleState::LockedReset);
+        }
+    });
+    connect(m_minimalHeaderBar, &MinimalHeaderBar::zoomOutRequested, this, [this]() {
+        zoomOutCurrent();
+        if (m_currentCategory == FileCategory::Text && m_textViewer && m_minimalHeaderBar) {
+            m_minimalHeaderBar->setZoomFactor(m_textViewer->textZoomFactor());
+        } else if (m_currentCategory != FileCategory::Text && m_minimalHeaderBar &&
+            m_minimalHeaderBar->zoomCycleState() == MinimalHeaderBar::ZoomCycleState::Normal) {
+            m_minimalHeaderBar->setZoomCycleState(MinimalHeaderBar::ZoomCycleState::LockedReset);
+        }
+    });
+    connect(m_minimalHeaderBar, &MinimalHeaderBar::zoomFitRequested, this, [this]() {
+        toggleZoomTool(false);
+        fitCurrent();
+        if (m_minimalHeaderBar) {
+            m_minimalHeaderBar->setZoomCycleState(MinimalHeaderBar::ZoomCycleState::Normal);
+            m_zoomCycleBaseline = m_minimalHeaderBar->zoomFactor();
+        }
+    });
+    connect(m_minimalHeaderBar, &MinimalHeaderBar::zoomFitWidthRequested, this, [this]() {
+        toggleZoomTool(false);
+        fitWidthCurrent();
+        if (m_minimalHeaderBar) {
+            m_minimalHeaderBar->setZoomCycleState(MinimalHeaderBar::ZoomCycleState::Normal);
+            m_zoomCycleBaseline = m_minimalHeaderBar->zoomFactor();
+        }
+    });
+    connect(m_minimalHeaderBar, &MinimalHeaderBar::zoomFitPageRequested, this, [this]() {
+        toggleZoomTool(false);
+        fitPageCurrent();
+        if (m_minimalHeaderBar) {
+            m_minimalHeaderBar->setZoomCycleState(MinimalHeaderBar::ZoomCycleState::Normal);
+            m_zoomCycleBaseline = m_minimalHeaderBar->zoomFactor();
+        }
+    });
+    connect(m_minimalHeaderBar, &MinimalHeaderBar::zoomResetRequested, this, [this]() {
+        toggleZoomTool(false);
+        resetZoomCurrent();
+        if (m_minimalHeaderBar) {
+            m_minimalHeaderBar->setZoomCycleState(MinimalHeaderBar::ZoomCycleState::Normal);
+            m_zoomCycleBaseline = m_minimalHeaderBar->zoomFactor();
+        }
+    });
     connect(m_minimalHeaderBar, &MinimalHeaderBar::zoomSetPercentRequested, this, [this](int percent) {
         double factor = percent / 100.0;
         if (m_stackedWidget->currentIndex() == 0 && m_imageViewer) {
             m_imageViewer->setZoomFactor(factor);
+        } else if (m_stackedWidget->currentIndex() == 1 && m_textViewer) {
+            m_textViewer->setTextZoomPercent(percent);
+            if (m_minimalHeaderBar) {
+                m_minimalHeaderBar->setZoomFactor(m_textViewer->textZoomFactor());
+            }
+            return;
         } else if (m_stackedWidget->currentIndex() == 2 && m_pdfViewer) {
             m_pdfViewer->setZoomFactor(factor);
         } else if (m_stackedWidget->currentIndex() == 5 && m_officeViewer && m_officeViewer->isPdfMode() && m_officeViewer->pdfViewer()) {
             m_officeViewer->pdfViewer()->setZoomFactor(factor);
         }
+        if (m_minimalHeaderBar && m_minimalHeaderBar->zoomCycleState() == MinimalHeaderBar::ZoomCycleState::Normal) {
+            m_minimalHeaderBar->setZoomCycleState(MinimalHeaderBar::ZoomCycleState::LockedReset);
+        }
+    });
+    connect(m_minimalHeaderBar, &MinimalHeaderBar::zoomCycleRequested, this, [this]() {
+        if (!m_minimalHeaderBar) return;
+        if (m_currentCategory == FileCategory::Text && m_textViewer) {
+            // Toggle cleanly between 100% and 150% when clicking the Zoom button on text files
+            if (qAbs(m_textViewer->textZoomFactor() - 1.0) > 0.05) {
+                resetZoomCurrent();
+            } else {
+                m_textViewer->setTextZoomPercent(150);
+            }
+            m_minimalHeaderBar->setZoomFactor(m_textViewer->textZoomFactor());
+            return;
+        }
+        using State = MinimalHeaderBar::ZoomCycleState;
+        const State cur = m_minimalHeaderBar->zoomCycleState();
+        if (cur == State::Normal) {
+            // Step 1 -> Enable Zoom at cursor + Hand Pan mode (blue Hand icon)
+            m_zoomCycleBaseline = m_minimalHeaderBar->zoomFactor();
+            toggleZoomTool(true);
+        } else if (cur == State::ZoomPan) {
+            // Step 2 -> Disable Hand/Wheel-Zoom while preserving the chosen zoom (Reset icon)
+            toggleZoomTool(false);
+        } else {
+            // Step 3 -> Reset back to Fit to Width / Window (Magnifier icon)
+            toggleZoomTool(false);
+            fitCurrent();
+            m_minimalHeaderBar->setZoomCycleState(State::Normal);
+            m_zoomCycleBaseline = m_minimalHeaderBar->zoomFactor();
+        }
     });
     connect(m_minimalHeaderBar, &MinimalHeaderBar::handToolToggleRequested, this, [this]() {
         bool newState = !isZoomToolActive();
+        if (newState && m_minimalHeaderBar) {
+            m_zoomCycleBaseline = m_minimalHeaderBar->zoomFactor();
+        }
         toggleZoomTool(newState);
-        m_minimalHeaderBar->setHandToolChecked(newState);
     });
     connect(m_minimalHeaderBar, &MinimalHeaderBar::inspectorRequested, this, &BaseSkin::showFileInfo);
     connect(m_minimalHeaderBar, &MinimalHeaderBar::trashRequested, this, &BaseSkin::deleteCurrentFile);
@@ -263,31 +356,48 @@ void MainWindow::setupUi()
     });
 
     if (m_minimalHeaderBar && m_minimalHeaderBar->contextualBar()) {
-        connect(m_minimalHeaderBar->contextualBar(), &ContextualActionBar::highlightPropertiesChanged, this, [this](const QColor &color, double opacity, bool /*isSpotlight*/) {
+        auto *cBar = m_minimalHeaderBar->contextualBar();
+        connect(cBar, &ContextualActionBar::highlightPropertiesChanged, this, [this](const QColor &color, double opacity, bool /*isSpotlight*/) {
             if (m_pdfViewer) {
                 m_pdfViewer->updateHighlighterProperties(color, opacity);
+            }
+        });
+        connect(cBar, &ContextualActionBar::imageScaleChanged, this, [this](int percent) {
+            if (m_pdfViewer) {
+                m_pdfViewer->setInsertedImageScale(percent);
+            }
+        });
+        connect(cBar, &ContextualActionBar::imageFitPageRequested, this, [this]() {
+            if (m_pdfViewer) {
+                m_pdfViewer->fitInsertedImageToPage();
+            }
+        });
+        connect(cBar, &ContextualActionBar::imageSmartFitRequested, this, [this]() {
+            if (m_pdfViewer) {
+                m_pdfViewer->smartFitInsertedImage();
+            }
+        });
+        connect(cBar, &ContextualActionBar::imageOcrRequested, this, [this]() {
+            if (m_pdfViewer) {
+                m_pdfViewer->ocrInsertedImage();
+            }
+        });
+        connect(cBar, &ContextualActionBar::imageDoneRequested, this, [this]() {
+            if (m_pdfViewer) {
+                m_pdfViewer->commitInsertedImage();
             }
         });
     }
 
     // Contextual Edit Action Connections from MinimalHeaderBar
-    // Image
-    connect(m_minimalHeaderBar, &MinimalHeaderBar::rotateLeftRequested, this, &BaseSkin::rotateCurrentLeft);
+    // Quick View-Mode Image Rotate (90° CW)
     connect(m_minimalHeaderBar, &MinimalHeaderBar::rotateRightRequested, this, &BaseSkin::rotateCurrentRight);
-    connect(m_minimalHeaderBar, &MinimalHeaderBar::flipHRequested, this, [this]() {
-        if (m_imageViewer) m_imageViewer->flipHorizontal();
+    // Image Studio Tool Selector (switches the active section inside the side panel)
+    connect(m_minimalHeaderBar, &MinimalHeaderBar::imageStudioToolRequested, this, [this](int toolIndex) {
+        if (m_imageViewer) {
+            m_imageViewer->setStudioTool(toolIndex);
+        }
     });
-    connect(m_minimalHeaderBar, &MinimalHeaderBar::flipVRequested, this, [this]() {
-        if (m_imageViewer) m_imageViewer->flipVertical();
-    });
-    connect(m_minimalHeaderBar, &MinimalHeaderBar::cropRequested, this, [this]() {
-        if (m_imageViewer) m_imageViewer->setCropModeActive(!m_imageViewer->isCropModeActive());
-    });
-    connect(m_minimalHeaderBar, &MinimalHeaderBar::imageResizeRequested, this, &BaseSkin::openResizeImageDialog);
-    connect(m_minimalHeaderBar, &MinimalHeaderBar::imageInvertRequested, this, [this]() {
-        if (m_imageViewer) m_imageViewer->invertColors();
-    });
-    connect(m_minimalHeaderBar, &MinimalHeaderBar::imageInspectorRequested, this, &BaseSkin::showFileInfo);
 
     // Office Contextual Actions
     connect(m_minimalHeaderBar, &MinimalHeaderBar::officeEditLoRequested, this, [this]() {
@@ -436,6 +546,9 @@ void MainWindow::setupUi()
             enterPageOrganizerMode();
         }
     });
+    connect(m_minimalHeaderBar, &MinimalHeaderBar::closeStudioPreviewRequested, this, [this]() {
+        returnToFolderStudio();
+    });
     connect(m_minimalHeaderBar, &MinimalHeaderBar::pdfOrganizerBackRequested, this, [this]() {
         exitPageOrganizerMode();
     });
@@ -454,8 +567,27 @@ void MainWindow::setupUi()
     connect(m_minimalHeaderBar, &MinimalHeaderBar::pdfOrganizerReverseRequested, this, [this]() {
         if (m_pdfViewer) m_pdfViewer->organizerReverse();
     });
-    connect(m_minimalHeaderBar, &MinimalHeaderBar::pdfOrganizerResetRequested, this, [this]() {
-        if (m_pdfViewer) m_pdfViewer->organizerReset();
+    connect(m_minimalHeaderBar, &MinimalHeaderBar::pdfPasswordRequested, this, [this]() {
+        if (m_currentFilePath.isEmpty() || !QFileInfo::exists(m_currentFilePath)) return;
+        const QString knownPwd = m_pdfViewer ? m_pdfViewer->activePassword() : QString();
+        PdfPasswordDialog dlg(m_currentFilePath, knownPwd, this);
+        if (dlg.exec() == QDialog::Accepted && dlg.modifiedInPlace() && m_pdfViewer) {
+            const int prevPage = m_pdfViewer->currentPage();
+            const bool wasOrganizer = m_pdfViewer->isPageGridOrganizerActive();
+            if (wasOrganizer) {
+                m_pdfViewer->hidePageGridOrganizer(-1);
+            }
+            if (!dlg.appliedPassword().isEmpty()) {
+                m_pdfViewer->setNextLoadPassword(dlg.appliedPassword());
+            }
+            m_pdfViewer->loadFile(m_currentFilePath);
+            if (prevPage > 0 && prevPage < m_pdfViewer->pageCount()) {
+                m_pdfViewer->goToPage(prevPage);
+            }
+            if (wasOrganizer) {
+                m_pdfViewer->showPageGridOrganizer();
+            }
+        }
     });
     connect(m_minimalHeaderBar, &MinimalHeaderBar::pdfMergeRequested, this, &MainWindow::openPdfMergeDialog);
     connect(m_minimalHeaderBar, &MinimalHeaderBar::pdfRepairRequested, this, [this]() {
@@ -535,7 +667,7 @@ void MainWindow::setupUi()
         if (m_mediaViewer) m_mediaViewer->switchAudioWorkspace(4);
     });
     connect(m_minimalHeaderBar, &MinimalHeaderBar::audioTagsRequested, this, [this]() {
-        if (m_mediaViewer) m_mediaViewer->switchAudioWorkspace(5);
+        if (m_mediaViewer) m_mediaViewer->openAudioTagDialog();
     });
     connect(m_minimalHeaderBar, &MinimalHeaderBar::audioSummaryRequested, this, [this]() {
         if (m_mediaViewer) m_mediaViewer->switchAudioWorkspace(6);
@@ -580,13 +712,18 @@ void MainWindow::setEditMode(bool editMode)
 
     if (editMode && !wasInEdit) {
         // Save window geometry and maximization state before transitioning to full screen
-        m_wasMaximizedBeforeEdit = isMaximized() || isFullScreen();
-        if (!m_wasMaximizedBeforeEdit) {
-            m_preEditGeometry = geometry();
-            showMaximized();
+        // (preserve original pre-edit geometry when resuming Folder Studio from a temporary Studio Preview)
+        if (!m_resumingStudioFromPreview) {
+            m_wasMaximizedBeforeEdit = isMaximized() || isFullScreen();
+            if (!m_wasMaximizedBeforeEdit) {
+                m_preEditGeometry = geometry();
+                showMaximized();
+            }
         }
 
+        IMediaViewer *mediaViewerBeforeEdit = m_mediaViewer;
         BaseSkin::setEditMode(true);
+        const bool mediaViewerJustPromoted = (m_mediaViewer != mediaViewerBeforeEdit);
         if (!isEditMode()) {
             if (m_minimalHeaderBar) {
                 m_minimalHeaderBar->setEditMode(false);
@@ -602,16 +739,35 @@ void MainWindow::setEditMode(bool editMode)
             return;
         }
 
+        const bool isAudioMediaEdit = (m_currentCategory == FileCategory::Media && m_mediaViewer && m_mediaViewer->isAudioOnly());
         if (m_minimalHeaderBar) {
-            m_minimalHeaderBar->setAudioWorkspaceToolsAvailable(m_mediaViewer && m_mediaViewer->isAudioOnly());
+            m_minimalHeaderBar->setAudioWorkspaceToolsAvailable(isAudioMediaEdit);
             m_minimalHeaderBar->setEditMode(true);
-            m_minimalHeaderBar->setHandToolChecked(false);
+            if (m_currentCategory == FileCategory::Folder && m_folderViewer) {
+                m_minimalHeaderBar->setActiveFolderStudioTool(m_folderViewer->activeStudioTool());
+            }
+            toggleZoomTool(false);
         }
 
-        if (m_mediaViewer && m_mediaViewer->isAudioOnly()) {
+        if (isAudioMediaEdit) {
             if (m_mediaViewer->audioWorkspaceIndex() == 0) {
-                m_mediaViewer->switchAudioWorkspace(1);
                 if (m_minimalHeaderBar) m_minimalHeaderBar->setActiveAudioWorkspace(1);
+                if (mediaViewerJustPromoted) {
+                    // Defer workspace switch by one event-loop turn so the newly promoted
+                    // MediaViewer completes its initial show/layout and the old SystemMediaViewer
+                    // finishes deleteLater() cleanly.
+                    QPointer<MainWindow> self(this);
+                    QTimer::singleShot(0, this, [self]() {
+                        if (!self || !self->isEditMode() || !self->m_mediaViewer) return;
+                        if (self->m_currentCategory == FileCategory::Media &&
+                            self->m_mediaViewer->isAudioOnly() &&
+                            self->m_mediaViewer->audioWorkspaceIndex() == 0) {
+                            self->m_mediaViewer->switchAudioWorkspace(1);
+                        }
+                    });
+                } else {
+                    m_mediaViewer->switchAudioWorkspace(1);
+                }
             }
         }
         if (m_currentCategory != FileCategory::Pdf) {
@@ -624,10 +780,11 @@ void MainWindow::setEditMode(bool editMode)
         if (m_minimalHeaderBar) {
             m_minimalHeaderBar->setAudioWorkspaceToolsAvailable(false);
             m_minimalHeaderBar->setEditMode(false);
-            m_minimalHeaderBar->setHandToolChecked(true);
+            toggleZoomTool(false);
+            m_minimalHeaderBar->setZoomCycleState(MinimalHeaderBar::ZoomCycleState::Normal);
         }
 
-        if (m_mediaViewer && m_mediaViewer->isAudioOnly()) {
+        if (m_currentCategory == FileCategory::Media && m_mediaViewer && m_mediaViewer->isAudioOnly()) {
             m_mediaViewer->switchAudioWorkspace(0);
             if (m_minimalHeaderBar) m_minimalHeaderBar->setActiveAudioWorkspace(0);
         }
@@ -642,7 +799,8 @@ void MainWindow::setEditMode(bool editMode)
         }
 
         // Return to compact preview window if not maximized prior to edit mode
-        if (!m_wasMaximizedBeforeEdit && (isMaximized() || isFullScreen())) {
+        // (keep maximized when temporarily previewing a card from Folder Studio to avoid window bounce)
+        if (!m_wasMaximizedBeforeEdit && !m_returnToFolderStudio && (isMaximized() || isFullScreen())) {
             const bool isOffscreen = (QGuiApplication::platformName() == QLatin1String("offscreen"));
             showNormal();
             // On real X11/Wayland window managers, showNormal() atomically restores the
@@ -661,7 +819,7 @@ void MainWindow::setEditMode(bool editMode)
         if (m_minimalHeaderBar) {
             m_minimalHeaderBar->setAudioWorkspaceToolsAvailable(m_isEditMode && m_mediaViewer && m_mediaViewer->isAudioOnly());
             m_minimalHeaderBar->setEditMode(editMode);
-            m_minimalHeaderBar->setHandToolChecked(!editMode);
+            toggleZoomTool(false);
         }
     }
 }
@@ -806,8 +964,16 @@ void MainWindow::undo()
     } else if (m_imageViewer && m_imageViewer->canUndo()) {
         m_imageViewer->undo();
         if (!m_isEditMode) {
-            saveCurrentImage(true);
+            if (!m_viewRotationUndoSteps.isEmpty()) {
+                const int step = m_viewRotationUndoSteps.takeLast();
+                m_viewRotationRedoSteps.append(step);
+                scheduleViewRotationSave(-step);
+            } else {
+                m_imageViewer->setModified(false);
+            }
         }
+    } else if (m_currentCategory == FileCategory::Media && m_mediaViewer) {
+        m_mediaViewer->undoActiveWorkspace();
     }
 }
 
@@ -820,7 +986,13 @@ void MainWindow::redo()
     } else if (m_imageViewer && m_imageViewer->canRedo()) {
         m_imageViewer->redo();
         if (!m_isEditMode) {
-            saveCurrentImage(true);
+            if (!m_viewRotationRedoSteps.isEmpty()) {
+                const int step = m_viewRotationRedoSteps.takeLast();
+                m_viewRotationUndoSteps.append(step);
+                scheduleViewRotationSave(step);
+            } else {
+                m_imageViewer->setModified(false);
+            }
         }
     }
 }
@@ -837,14 +1009,31 @@ void MainWindow::updateWindowTitle()
         }
         m_minimalHeaderBar->setIndexBadge(fileIndexText());
         m_minimalHeaderBar->setAudioWorkspaceToolsAvailable(m_isEditMode && m_mediaViewer && m_mediaViewer->isAudioOnly());
+        m_minimalHeaderBar->setAudioTagsAvailable(m_currentCategory == FileCategory::Media && m_mediaViewer && m_mediaViewer->isAudioOnly());
         m_minimalHeaderBar->setCategory(m_currentCategory);
+        m_minimalHeaderBar->setArchiveIsolatedMode(m_archiveIsolatedMode, QFileInfo(m_archiveOriginPath).fileName());
         m_minimalHeaderBar->setSearchAvailable(m_currentCategory == FileCategory::Text || m_currentCategory == FileCategory::Pdf || m_currentCategory == FileCategory::Archive);
+    }
+}
+
+void MainWindow::onZoomToolStateChanged(bool active)
+{
+    if (!m_minimalHeaderBar) return;
+    using State = MinimalHeaderBar::ZoomCycleState;
+    if (active) {
+        m_minimalHeaderBar->setZoomCycleState(State::ZoomPan);
+    } else if (m_minimalHeaderBar->zoomCycleState() == State::ZoomPan) {
+        const bool zoomed = std::abs(m_minimalHeaderBar->zoomFactor() - m_zoomCycleBaseline) > 0.02;
+        m_minimalHeaderBar->setZoomCycleState(zoomed ? State::LockedReset : State::Normal);
     }
 }
 
 void MainWindow::onFileLoaded(const QString &filePath, FileCategory category)
 {
+    toggleZoomTool(false);
     if (m_minimalHeaderBar) {
+        m_minimalHeaderBar->setZoomCycleState(MinimalHeaderBar::ZoomCycleState::Normal);
+        m_zoomCycleBaseline = m_minimalHeaderBar->zoomFactor();
         if (!filePath.isEmpty()) {
             QFileInfo fi(filePath);
             m_minimalHeaderBar->setTitle(fi.fileName());
@@ -853,8 +1042,11 @@ void MainWindow::onFileLoaded(const QString &filePath, FileCategory category)
         }
         m_minimalHeaderBar->setIndexBadge(fileIndexText());
         m_minimalHeaderBar->setAudioWorkspaceToolsAvailable(m_isEditMode && m_mediaViewer && m_mediaViewer->isAudioOnly());
+        m_minimalHeaderBar->setAudioTagsAvailable(category == FileCategory::Media && m_mediaViewer && m_mediaViewer->isAudioOnly());
         m_minimalHeaderBar->setCategory(category);
+        m_minimalHeaderBar->setArchiveIsolatedMode(m_archiveIsolatedMode, QFileInfo(m_archiveOriginPath).fileName());
         m_minimalHeaderBar->setSearchAvailable(category == FileCategory::Text || category == FileCategory::Pdf || category == FileCategory::Archive);
+        m_minimalHeaderBar->setStudioPreviewMode(m_returnToFolderStudio && !m_isEditMode);
         if (category == FileCategory::Text && m_textViewer) {
             m_minimalHeaderBar->setTextEditStates(
                 m_textViewer->isLineNumbersVisible(),
@@ -1405,6 +1597,9 @@ void MainWindow::setupPdfViewerConnections()
             m_minimalHeaderBar->setZoomFactor(factor);
         }
     });
+    m_pdfViewer->setOnShowDocumentInfoRequested([this]() {
+        showFileInfo();
+    });
     m_pdfViewer->setOnSelectionChanged([this]() {
         if (isEditMode() && m_minimalHeaderBar && m_minimalHeaderBar->contextualBar()) {
             auto *cBar = m_minimalHeaderBar->contextualBar();
@@ -1445,6 +1640,24 @@ void MainWindow::setupPdfViewerConnections()
     m_pdfViewer->setOnInPlaceTextEditFinished([this]() {
         if (m_minimalHeaderBar && m_minimalHeaderBar->contextualBar() &&
             m_minimalHeaderBar->contextualBar()->mode() == ContextBarMode::Text) {
+            m_minimalHeaderBar->hideContextualBar();
+        }
+    });
+    m_pdfViewer->setOnImageEditStarted([this](int scalePercent) {
+        if (!isEditMode()) return;
+        if (m_minimalHeaderBar) {
+            m_minimalHeaderBar->showContextualImageBar(scalePercent);
+        }
+    });
+    m_pdfViewer->setOnImageEditScaleChanged([this](int scalePercent) {
+        if (m_minimalHeaderBar && m_minimalHeaderBar->contextualBar() &&
+            m_minimalHeaderBar->contextualBar()->mode() == ContextBarMode::Image) {
+            m_minimalHeaderBar->contextualBar()->setImageScalePercent(scalePercent);
+        }
+    });
+    m_pdfViewer->setOnImageEditFinished([this]() {
+        if (m_minimalHeaderBar && m_minimalHeaderBar->contextualBar() &&
+            m_minimalHeaderBar->contextualBar()->mode() == ContextBarMode::Image) {
             m_minimalHeaderBar->hideContextualBar();
         }
     });
@@ -1530,7 +1743,9 @@ void MainWindow::revertCurrentEdits()
     bool isImgMod = (m_stackedWidget->currentIndex() == 0 && m_imageViewer && m_imageViewer->isModified());
     bool isTextMod = (m_stackedWidget->currentIndex() == 1 && m_textViewer && m_textViewer->document()->isModified());
     bool isPdfMod = (m_stackedWidget->currentIndex() == 2 && m_pdfViewer && m_pdfViewer->isModified());
-    bool isAudMod = (m_mediaViewer && m_mediaViewer->isAudioOnly() && m_mediaViewer->audioWorkspaceIndex() > 0);
+    bool isAudMod = (m_mediaViewer && m_mediaViewer->isAudioOnly() &&
+                     m_mediaViewer->audioWorkspaceIndex() > 0 &&
+                     m_mediaViewer->hasAudioStudioModifications());
 
     if (isImgMod || isTextMod || isPdfMod || isAudMod) {
         QMessageBox::StandardButton res = QMessageBox::question(
@@ -1557,7 +1772,8 @@ void MainWindow::revertCurrentEdits()
         m_pdfViewer->loadFile(m_currentFilePath);
         m_pdfViewer->setModified(false);
     }
-    if (m_mediaViewer && isAudMod) {
+    if (m_mediaViewer && m_mediaViewer->isAudioOnly() && m_mediaViewer->audioWorkspaceIndex() > 0) {
+        m_mediaViewer->resetAudioStudioEdits();
         m_mediaViewer->switchAudioWorkspace(0);
     }
 
@@ -1570,23 +1786,64 @@ void MainWindow::revertCurrentEdits()
 void MainWindow::showSaveExportMenu(const QPoint &globalPos)
 {
     QMenu menu(this);
-    QColor icColor = ThemeManager::iconColor(ThemeManager::currentPreset());
+    const QColor icColor = ThemeManager::iconColor(ThemeManager::currentPreset());
+    const FileCategory cat = m_currentCategory;
+    const QString sharePath = currentShareFilePath();
+    const bool isFolder = (cat == FileCategory::Folder) || (!sharePath.isEmpty() && QFileInfo(sharePath).isDir());
+    const bool canExport = (cat == FileCategory::Pdf || cat == FileCategory::Image ||
+                            cat == FileCategory::Text || cat == FileCategory::Office);
+    const bool canConvert = (cat == FileCategory::Media);
+    const bool canPrint = (cat == FileCategory::Pdf || cat == FileCategory::Image ||
+                           cat == FileCategory::Text || cat == FileCategory::Office);
 
-    QAction *actSave = menu.addAction(VectorIcons::createUiIcon(VectorIcons::UiIcon::Save, icColor, 16), tr("Save"), this, &BaseSkin::saveCurrentFile);
-    actSave->setShortcut(QKeySequence::Save);
+    // 1. Save (Edit Mode only) & Save As / Copy To (all files)
+    bool hasTopSection = false;
+    if (isEditMode() && !isFolder) {
+        QAction *actSave = menu.addAction(VectorIcons::createUiIcon(VectorIcons::UiIcon::Save, icColor, 16), tr("Save"), this, &BaseSkin::saveCurrentFile);
+        actSave->setShortcut(QKeySequence::Save);
+        hasTopSection = true;
+    }
+    if (!isFolder && !m_currentFilePath.isEmpty()) {
+        QAction *actSaveAs = menu.addAction(VectorIcons::createUiIcon(VectorIcons::UiIcon::Save, icColor, 16), tr("Save As..."), this, &BaseSkin::saveAsCurrentFile);
+        actSaveAs->setShortcut(QKeySequence::SaveAs);
+        hasTopSection = true;
+    }
 
-    QAction *actSaveAs = menu.addAction(VectorIcons::createUiIcon(VectorIcons::UiIcon::Save, icColor, 16), tr("Save As..."), this, &BaseSkin::saveAsCurrentFile);
-    actSaveAs->setShortcut(QKeySequence::SaveAs);
-    menu.addSeparator();
+    // 2. Export / Convert / Extract Embedded Images (PDF only)
+    if (canExport || canConvert || cat == FileCategory::Pdf) {
+        if (hasTopSection) menu.addSeparator();
+        if (canConvert) {
+            QAction *actConvert = menu.addAction(VectorIcons::createUiIcon(VectorIcons::UiIcon::ExternalLink, icColor, 16), tr("Convert..."), this, &BaseSkin::exportCurrentFileAs);
+            actConvert->setShortcut(QKeySequence("Ctrl+E"));
+        } else if (canExport) {
+            QAction *actExport = menu.addAction(VectorIcons::createUiIcon(VectorIcons::UiIcon::ExternalLink, icColor, 16), tr("Export..."), this, &BaseSkin::exportCurrentFileAs);
+            actExport->setShortcut(QKeySequence("Ctrl+E"));
+        }
+        if (cat == FileCategory::Pdf) {
+            menu.addAction(VectorIcons::createUiIcon(VectorIcons::UiIcon::Extract, icColor, 16),
+                           tr("Extract Embedded Images..."), this, [this]() {
+                extractPdfImages();
+            });
+        }
+    }
 
-    QAction *actExport = menu.addAction(VectorIcons::createUiIcon(VectorIcons::UiIcon::ExternalLink, icColor, 16), tr("Export..."), this, &BaseSkin::exportCurrentFileAs);
-    actExport->setShortcut(QKeySequence("Ctrl+E"));
+    // 3. Unified Share dialog (replaces nested Share submenu)
+    if (!sharePath.isEmpty()) {
+        if (!menu.isEmpty()) menu.addSeparator();
+        menu.addAction(VectorIcons::createUiIcon(VectorIcons::UiIcon::Share, icColor, 16),
+                       tr("Share..."), this, &BaseSkin::showShareDialog);
+    }
 
-    menu.addSeparator();
-    QAction *actPrint = menu.addAction(VectorIcons::createUiIcon(VectorIcons::UiIcon::File, icColor, 16), tr("Print..."), this, &BaseSkin::printCurrentFile);
-    actPrint->setShortcut(QKeySequence::Print);
+    // 4. Print (only printable document/image categories)
+    if (canPrint) {
+        if (!menu.isEmpty()) menu.addSeparator();
+        QAction *actPrint = menu.addAction(VectorIcons::createUiIcon(VectorIcons::UiIcon::Printer, icColor, 16), tr("Print..."), this, &BaseSkin::printCurrentFile);
+        actPrint->setShortcut(QKeySequence::Print);
+    }
 
-    menu.exec(globalPos);
+    if (!menu.isEmpty()) {
+        menu.exec(globalPos);
+    }
 }
 
 void MainWindow::enterPageOrganizerMode()

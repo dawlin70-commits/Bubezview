@@ -1,11 +1,14 @@
 #include "base_skin.h"
+#include "dialogs/frameless_dialog.h"
 #include <QAbstractSlider>
 #include <QComboBox>
 #include <QKeyEvent>
 #include <QStatusBar>
 #include "image_viewer.h"
 #include "text_viewer.h"
+#ifdef HAVE_POPPLER_QT6
 #include "pdf_base_viewer.h"
+#endif
 #include "core/interfaces/i_pdf_viewer.h"
 #include "core/interfaces/i_archive_viewer.h"
 #include "core/interfaces/i_media_viewer.h"
@@ -23,6 +26,7 @@
 #include "open_with_dialog.h"
 #include "app_launcher.h"
 #include "preload_cache_manager.h"
+#include "exif_parser.h"
 #include "update_manager.h"
 #include "update_dialog.h"
 #include "ocr_manager.h"
@@ -136,6 +140,12 @@ public:
 #include "image_resize_dialog.h"
 #include <QVariantAnimation>
 #include <QPainterPath>
+#include <QThread>
+#include <atomic>
+#include <thread>
+#ifdef HAVE_POPPLER_QT6
+#include <poppler/qt6/poppler-qt6.h>
+#endif
 
 /**
  * @brief Tear-free, single-pass transition overlay widget.
@@ -490,9 +500,19 @@ IPdfViewer *BaseSkin::ensurePdfViewerCreated()
     if (m_pdfViewer) {
         return m_pdfViewer;
     }
-    // Always open PDFs in lightweight Core PdfBaseViewer in View Mode;
+#ifdef HAVE_POPPLER_QT6
+    // Open PDFs in lightweight Core PdfBaseViewer in View Mode;
     // bubez_pdf.so (PDF Studio) is promoted lazily only when entering Edit Mode.
     m_pdfViewer = new PdfBaseViewer(this);
+#else
+    // Qt6-only Core build: load PDF engine on-demand from bubez_pdf.so if installed
+    if (IViewerWidget *vw = PluginManager::instance().createViewer(FileCategory::Pdf, this)) {
+        m_pdfViewer = dynamic_cast<IPdfViewer*>(vw);
+        if (!m_pdfViewer) {
+            delete vw;
+        }
+    }
+#endif
 
     if (m_pdfViewer) {
         safeReplaceStackedWidget(2, m_pdfViewer->widget());
@@ -500,21 +520,143 @@ IPdfViewer *BaseSkin::ensurePdfViewerCreated()
         if (auto *qobj = dynamic_cast<QObject*>(m_pdfViewer)) {
             connect(qobj, SIGNAL(scanTextRequested()), this, SLOT(extractOcrCurrentFile()));
             connect(qobj, SIGNAL(scanSnippetRequested(QImage)), this, SLOT(extractOcrSnippet(QImage)));
+            if (qobj->metaObject()->indexOfSignal("quickSignRequested()") >= 0) {
+                connect(qobj, SIGNAL(quickSignRequested()), this, SLOT(quickSignCurrentPdf()));
+            }
+            if (qobj->metaObject()->indexOfSignal("quickSignSessionEnded()") >= 0) {
+                connect(qobj, SIGNAL(quickSignSessionEnded()), this, SLOT(onQuickSignSessionEnded()));
+            }
         }
+#ifdef HAVE_POPPLER_QT6
         if (auto *basePdf = dynamic_cast<PdfBaseViewer*>(m_pdfViewer)) {
-            connect(basePdf, &PdfBaseViewer::requestStudio, this, [this]() {
-                setEditMode(!isEditMode());
-            });
-            connect(basePdf, &PdfBaseViewer::savePageAsPdfRequested, this, &BaseSkin::saveCurrentPageAsPdf);
-            connect(basePdf, &PdfBaseViewer::savePageAsImageRequested, this, &BaseSkin::saveCurrentPageAsImage);
-            connect(basePdf, &PdfBaseViewer::saveAsRequested, this, &BaseSkin::saveAsCurrentFile);
-            connect(basePdf, &PdfBaseViewer::exportRequested, this, &BaseSkin::exportCurrentFileAs);
-            connect(basePdf, &PdfBaseViewer::scanTextRequested, this, &BaseSkin::extractOcrCurrentFile);
-            connect(basePdf, &PdfBaseViewer::scanSnippetRequested, this, &BaseSkin::extractOcrSnippet);
+            connectBasePdfViewerSignals(basePdf);
         }
+#endif
         onViewerInitialized(FileCategory::Pdf);
     }
     return m_pdfViewer;
+}
+
+void BaseSkin::connectBasePdfViewerSignals(QObject *baseObj)
+{
+#ifdef HAVE_POPPLER_QT6
+    auto *basePdf = qobject_cast<PdfBaseViewer*>(baseObj);
+    if (!basePdf) return;
+
+    connect(basePdf, &PdfBaseViewer::requestStudio, this, [this]() {
+        setEditMode(!isEditMode());
+    });
+    connect(basePdf, &PdfBaseViewer::signDocumentRequested, this, [this, basePdf]() {
+        if (basePdf) {
+            basePdf->flushPendingEdits();
+            if (basePdf->isModified() && !basePdf->save()) {
+                if (!promptAndSaveIfModified()) return;
+            }
+        }
+        const bool wasView = !isEditMode();
+        if (wasView) {
+            m_returnToViewAfterSign = true;
+            setEditMode(true);
+            if (!isEditMode()) {
+                m_returnToViewAfterSign = false;
+                return;
+            }
+        }
+        QTimer::singleShot(0, this, [this]() {
+            if (m_pdfViewer && isEditMode()) m_pdfViewer->openSignatureDialog();
+        });
+    });
+    connect(basePdf, &PdfBaseViewer::cryptoSignatureRequested, this, [this, basePdf]() {
+        if (basePdf) {
+            basePdf->flushPendingEdits();
+            if (basePdf->isModified() && !basePdf->save()) {
+                if (!promptAndSaveIfModified()) return;
+            }
+        }
+        const bool wasView = !isEditMode();
+        if (wasView) {
+            m_returnToViewAfterSign = true;
+            setEditMode(true);
+            if (!isEditMode()) {
+                m_returnToViewAfterSign = false;
+                return;
+            }
+        }
+        QTimer::singleShot(0, this, [this]() {
+            if (m_pdfViewer && isEditMode()) m_pdfViewer->openCryptoSignatureDialog(0);
+        });
+    });
+    connect(basePdf, &PdfBaseViewer::signatureFieldClicked, this, [this, basePdf](int pageIndex, const QRectF &normRect) {
+        if (basePdf) {
+            basePdf->flushPendingEdits();
+            if (basePdf->isModified() && !basePdf->save()) {
+                if (!promptAndSaveIfModified()) return;
+            }
+        }
+        const bool wasView = !isEditMode();
+        if (wasView) {
+            m_returnToViewAfterSign = true;
+            setEditMode(true);
+            if (!isEditMode()) {
+                m_returnToViewAfterSign = false;
+                return;
+            }
+        }
+        QTimer::singleShot(0, this, [this, pageIndex, normRect]() {
+            if (m_pdfViewer && isEditMode()) m_pdfViewer->openSignatureDialogAt(pageIndex, normRect);
+        });
+    });
+    connect(basePdf, &PdfBaseViewer::savePageAsImageRequested, this, &BaseSkin::saveCurrentPageAsImage);
+    connect(basePdf, &PdfBaseViewer::scanTextRequested, this, &BaseSkin::extractOcrCurrentFile);
+    connect(basePdf, &PdfBaseViewer::scanSnippetRequested, this, &BaseSkin::extractOcrSnippet);
+#else
+    Q_UNUSED(baseObj);
+#endif
+}
+
+bool BaseSkin::ensureBasePdfViewerActive(bool loadCurrentFile)
+{
+#ifdef HAVE_POPPLER_QT6
+    if (m_pdfViewer && dynamic_cast<PdfBaseViewer*>(m_pdfViewer)) {
+        return true;
+    }
+
+    const int curPage = m_pdfViewer ? m_pdfViewer->currentPage() : 0;
+    const double curZoom = m_pdfViewer ? m_pdfViewer->zoomFactor() : 1.0;
+    const QString curPwd = m_pdfViewer ? m_pdfViewer->activePassword() : QString();
+    const QString curPath = m_currentFilePath;
+
+    if (m_pdfViewer) {
+        m_pdfViewer->clear();
+    }
+
+    auto *basePdf = new PdfBaseViewer(this);
+    m_pdfViewer = basePdf;
+    safeReplaceStackedWidget(2, m_pdfViewer->widget());
+    if (m_currentCategory == FileCategory::Pdf) {
+        m_stackedWidget->setCurrentIndex(2);
+    }
+    m_pdfViewer->updateTheme();
+    connectBasePdfViewerSignals(basePdf);
+    onViewerInitialized(FileCategory::Pdf);
+
+    if (loadCurrentFile && !curPath.isEmpty() && QFile::exists(curPath)) {
+        if (!curPwd.isEmpty()) {
+            m_pdfViewer->setNextLoadPassword(curPwd);
+        }
+        m_pdfViewer->loadFile(curPath);
+        if (curZoom > 0.05 && !qFuzzyCompare(curZoom, 1.0)) {
+            m_pdfViewer->setZoomFactor(curZoom);
+        }
+        if (curPage > 0) {
+            m_pdfViewer->goToPage(curPage);
+        }
+    }
+    return true;
+#else
+    Q_UNUSED(loadCurrentFile);
+    return false;
+#endif
 }
 
 void BaseSkin::safeReplaceStackedWidget(int index, QWidget *newWidget, bool synchronousDelete)
@@ -588,7 +730,12 @@ void BaseSkin::onPluginAboutToUnload(const QString &pluginId)
     } else if (id == QLatin1String("pdf")) {
         // If m_pdfViewer is the plugin PdfViewer (not built-in PdfBaseViewer),
         // synchronously replace it with a lightweight placeholder before bubez_pdf.so is unloaded
-        if (m_pdfViewer && !dynamic_cast<PdfBaseViewer*>(m_pdfViewer)) {
+#ifdef HAVE_POPPLER_QT6
+        const bool isPluginPdf = (m_pdfViewer && !dynamic_cast<PdfBaseViewer*>(m_pdfViewer));
+#else
+        const bool isPluginPdf = (m_pdfViewer != nullptr);
+#endif
+        if (isPluginPdf) {
             m_pdfViewer->clear();
             m_pdfViewer = nullptr;
             safeReplaceStackedWidget(2, new QWidget(this), true);
@@ -613,12 +760,18 @@ bool BaseSkin::promotePdfViewerToStudio()
     if (!m_pdfViewer) {
         ensurePdfViewerCreated();
     }
+#ifdef HAVE_POPPLER_QT6
     if (!m_pdfViewer) return false;
 
     // If it's already the studio plugin viewer (not PdfBaseViewer), nothing to do
     if (!dynamic_cast<PdfBaseViewer*>(m_pdfViewer)) {
         return true;
     }
+#else
+    if (m_pdfViewer) {
+        return true;
+    }
+#endif
 
     // Check if the PDF Studio plugin is available; if missing, prompt user to activate & compile on demand
     if (!PluginManager::instance().isEngineAvailable(FileCategory::Pdf)) {
@@ -627,13 +780,21 @@ bool BaseSkin::promotePdfViewerToStudio()
         }
     }
 
-    int curPage = m_pdfViewer->currentPage();
-    double curZoom = m_pdfViewer->zoomFactor();
+    int curPage = m_pdfViewer ? m_pdfViewer->currentPage() : 0;
+    double curZoom = m_pdfViewer ? m_pdfViewer->zoomFactor() : 1.0;
     QString curPath = m_currentFilePath;
+    const QString curPwd = m_pdfViewer ? m_pdfViewer->activePassword() : QString();
     int curRot = 0;
+#ifdef HAVE_POPPLER_QT6
     if (auto *baseVw = dynamic_cast<PdfBaseViewer*>(m_pdfViewer)) {
+        // Ensure any in-progress View-mode AcroForm edits are saved or confirmed before reloading from disk
+        baseVw->flushPendingEdits();
+        if (baseVw->isModified() && !promptAndSaveIfModified()) {
+            return false;
+        }
         curRot = baseVw->rotationDegrees();
     }
+#endif
 
     IViewerWidget *vw = PluginManager::instance().createViewer(FileCategory::Pdf, this);
     IPdfViewer *studioPdf = dynamic_cast<IPdfViewer*>(vw);
@@ -664,10 +825,19 @@ bool BaseSkin::promotePdfViewerToStudio()
 
     if (auto *qobj = dynamic_cast<QObject*>(m_pdfViewer)) {
         connect(qobj, SIGNAL(scanTextRequested()), this, SLOT(extractOcrCurrentFile()));
+        if (qobj->metaObject()->indexOfSignal("quickSignRequested()") >= 0) {
+            connect(qobj, SIGNAL(quickSignRequested()), this, SLOT(quickSignCurrentPdf()));
+        }
+        if (qobj->metaObject()->indexOfSignal("quickSignSessionEnded()") >= 0) {
+            connect(qobj, SIGNAL(quickSignSessionEnded()), this, SLOT(onQuickSignSessionEnded()));
+        }
         connect(qobj, SIGNAL(scanSnippetRequested(QImage)), this, SLOT(extractOcrSnippet(QImage)));
     }
 
     if (!curPath.isEmpty() && QFile::exists(curPath)) {
+        if (!curPwd.isEmpty()) {
+            m_pdfViewer->setNextLoadPassword(curPwd);
+        }
         m_pdfViewer->loadFile(curPath);
         if (curRot != 0) {
             if (curRot == 90) m_pdfViewer->rotateClockwise();
@@ -724,6 +894,7 @@ IArchiveViewer *BaseSkin::ensureArchiveViewerCreated()
         safeReplaceStackedWidget(3, m_archiveViewer->widget());
         m_archiveViewer->setOnFilePreviewRequested([this](const QString &extractedFilePath, const QString &archiveOriginPath, const QString &internalEntryPath) {
             m_archiveOriginPath = archiveOriginPath;
+            m_archiveIsolatedMode = true;
             if (m_archiveViewer) {
                 m_archiveEntries = m_archiveViewer->previewableEntries();
             }
@@ -758,7 +929,38 @@ IMediaViewer *BaseSkin::ensureMediaViewerCreated()
     return m_mediaViewer;
 }
 
-bool BaseSkin::promoteMediaViewerToStudio()
+SystemMediaViewer *BaseSkin::ensureSystemMediaViewerActive(bool loadCurrentFile)
+{
+    if (auto *sysMv = dynamic_cast<SystemMediaViewer*>(m_mediaViewer)) {
+        return sysMv;
+    }
+
+    const QString curPath = m_currentFilePath;
+    if (m_mediaViewer) {
+        m_mediaViewer->clear();
+    }
+    auto *sysMv = new SystemMediaViewer(this);
+    m_mediaViewer = sysMv;
+    safeReplaceStackedWidget(4, m_mediaViewer->widget());
+    if (m_currentCategory == FileCategory::Media) {
+        m_stackedWidget->setCurrentIndex(4);
+    }
+    m_mediaViewer->setOnTrackChangeRequested([this](const QString &path) {
+        openFile(path);
+    });
+    m_mediaViewer->setOnUpgradeToProRequested([this]() {
+        promoteMediaViewerToStudio();
+    });
+    m_mediaViewer->updateTheme();
+    onViewerInitialized(FileCategory::Media);
+
+    if (loadCurrentFile && !curPath.isEmpty() && QFile::exists(curPath)) {
+        m_mediaViewer->loadFile(curPath);
+    }
+    return sysMv;
+}
+
+bool BaseSkin::promoteMediaViewerToStudio(bool loadCurrentFile)
 {
     if (!m_mediaViewer) {
         ensureMediaViewerCreated();
@@ -782,6 +984,7 @@ bool BaseSkin::promoteMediaViewerToStudio()
     }
 
     QString curPath = m_currentFilePath;
+    const bool wasPlaying = m_mediaViewer->isPlaying();
 
     IViewerWidget *vw = PluginManager::instance().createViewer(FileCategory::Media, this);
     IMediaViewer *studioMv = dynamic_cast<IMediaViewer*>(vw);
@@ -806,7 +1009,8 @@ bool BaseSkin::promoteMediaViewerToStudio()
     m_mediaViewer->updateTheme();
     onViewerInitialized(FileCategory::Media);
 
-    if (!curPath.isEmpty() && QFile::exists(curPath)) {
+    if (loadCurrentFile && !curPath.isEmpty() && QFile::exists(curPath)) {
+        m_mediaViewer->setAutoPlayNextLoad(wasPlaying);
         m_mediaViewer->loadFile(curPath);
     }
     return true;
@@ -833,8 +1037,33 @@ FolderViewer *BaseSkin::ensureFolderViewerCreated()
 
     connect(m_folderViewer, &FolderViewer::folderLoaded, this, [this](const QString &folderPath, int, qint64) {
         if (m_currentCategory == FileCategory::Folder && !folderPath.isEmpty()) {
+            const bool pathChanged = (QDir::cleanPath(m_currentFilePath) != QDir::cleanPath(folderPath));
             m_currentFilePath = folderPath;
             updateWindowTitle();
+            if (!m_isEditMode && pathChanged) {
+                scanDirectory(folderPath);
+                onFileLoaded(folderPath, FileCategory::Folder);
+            }
+        }
+    });
+    connect(m_folderViewer, &FolderViewer::studioOpenFolderRequested, this, [this](const QString &folderPath) {
+        if (folderPath.isEmpty() || !QDir(folderPath).exists()) return;
+        const bool sameFolder = m_folderViewer &&
+            (QDir::cleanPath(m_folderViewer->currentFolder()) == QDir::cleanPath(folderPath));
+        if (m_isEditMode) {
+            if (!sameFolder && m_folderViewer) {
+                // Suppress redundant reload of the old folder before opening the new target
+                m_folderViewer->setEditMode(false, true);
+            }
+            setEditMode(false);
+        }
+        if (!sameFolder) {
+            openFile(folderPath);
+        } else if (m_folderViewer) {
+            m_folderViewer->loadFolder(folderPath, true);
+            scanDirectory(folderPath);
+            updateWindowTitle();
+            onFileLoaded(folderPath, FileCategory::Folder);
         }
     });
     connect(m_folderViewer, &FolderViewer::filePreviewRequested, this,
@@ -866,16 +1095,31 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
         return OpenResult::Failed;
     }
 
-    // Check for unsaved changes if in edit mode before opening another file
-    if (m_isEditMode && !m_currentFilePath.isEmpty() && info.canonicalFilePath() != QFileInfo(m_currentFilePath).canonicalFilePath()) {
-        if (!promptAndSaveIfModified()) {
-            return OpenResult::Failed;
+    // Flush any pending debounced View-mode rotation before switching to another file
+    if (!m_currentFilePath.isEmpty() && info.canonicalFilePath() != QFileInfo(m_currentFilePath).canonicalFilePath()) {
+        flushPendingViewRotation();
+        m_viewRotationUndoSteps.clear();
+        m_viewRotationRedoSteps.clear();
+    }
+
+    // Check for unsaved changes (in Edit Mode or View-mode AcroForm filling) before opening another file
+    if (!m_currentFilePath.isEmpty() && info.canonicalFilePath() != QFileInfo(m_currentFilePath).canonicalFilePath()) {
+        if (m_stackedWidget && m_stackedWidget->currentIndex() == 2 && m_pdfViewer) {
+            m_pdfViewer->flushPendingEdits();
         }
-        // If the current and incoming files are both audio files (Audio Studio active),
-        // preserve edit mode so workspace page and studio session remain intact.
-        FileCategory nextCat = PluginManager::categorizeFile(info.absoluteFilePath());
-        if (m_currentCategory != FileCategory::Media || nextCat != FileCategory::Media) {
-            setEditMode(false);
+        const bool hasViewPdfEdits = (m_stackedWidget && m_stackedWidget->currentIndex() == 2 && m_pdfViewer && m_pdfViewer->isModified());
+        if (m_isEditMode || hasViewPdfEdits) {
+            if (!promptAndSaveIfModified()) {
+                return OpenResult::Failed;
+            }
+            if (m_isEditMode) {
+                // If the current and incoming files are both audio files (Audio Studio active),
+                // preserve edit mode so workspace page and studio session remain intact.
+                FileCategory nextCat = PluginManager::categorizeFile(info.absoluteFilePath());
+                if (m_currentCategory != FileCategory::Media || nextCat != FileCategory::Media) {
+                    setEditMode(false);
+                }
+            }
         }
     }
 
@@ -883,6 +1127,7 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
         m_archiveOriginPath.clear();
         m_archiveEntries.clear();
         m_archiveCurrentEntryIndex = -1;
+        m_archiveIsolatedMode = false;
     }
 
     if (m_backgroundTimer && m_backgroundTimer->isActive()) {
@@ -893,6 +1138,10 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
         raise();
         activateWindow();
     }
+
+    // Capture whether media playback was active before stopping so media-to-media
+    // navigation preserves the user's current play/pause state.
+    const bool wasMediaPlaying = (m_currentCategory == FileCategory::Media && m_mediaViewer && m_mediaViewer->isPlaying());
 
     if (m_mediaViewer) {
         m_mediaViewer->stop();
@@ -905,6 +1154,9 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
     }
 
     m_currentCategory = PluginManager::categorizeFile(m_currentFilePath);
+    if (m_currentCategory != FileCategory::Media && m_mediaViewer) {
+        m_mediaViewer->setAutoPlayNextLoad(false);
+    }
 
     bool opened = false;
     if (m_currentCategory == FileCategory::Image) {
@@ -918,6 +1170,9 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
                 PreloadCacheManager::instance().insert(m_currentFilePath, m_imageViewer->originalImage());
             }
         }
+        if (opened) {
+            m_imageViewer->setSourceFilePath(m_currentFilePath);
+        }
     } else if (m_currentCategory == FileCategory::Text) {
         m_stackedWidget->setCurrentIndex(1);
         opened = m_textViewer->loadFile(m_currentFilePath);
@@ -930,7 +1185,7 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
         m_stackedWidget->setCurrentIndex(2);
         opened = m_pdfViewer->loadFile(m_currentFilePath);
 
-        if (!opened && QFile::exists(m_currentFilePath)) {
+        if (!opened && !m_pdfViewer->wasLastLoadCancelledByUser() && QFile::exists(m_currentFilePath)) {
             QMessageBox::StandardButton ask = QMessageBox::question(
                 this,
                 tr("Corrupted PDF Detected"),
@@ -965,7 +1220,18 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
             QStringLiteral("mpc"), QStringLiteral("mp+"), QStringLiteral("mpp"),
             QStringLiteral("tta"), QStringLiteral("tak")
         };
+        static const QSet<QString> s_audioExtensions = {
+            QStringLiteral("mp3"), QStringLiteral("wav"), QStringLiteral("flac"), QStringLiteral("ogg"),
+            QStringLiteral("m4a"), QStringLiteral("aac"), QStringLiteral("wma"), QStringLiteral("opus"),
+            QStringLiteral("aiff"), QStringLiteral("ape"), QStringLiteral("mac"), QStringLiteral("wv"),
+            QStringLiteral("dsf"), QStringLiteral("dff"), QStringLiteral("dsd"), QStringLiteral("mpc"),
+            QStringLiteral("mp+"), QStringLiteral("mpp"), QStringLiteral("mod"), QStringLiteral("xm"),
+            QStringLiteral("it"), QStringLiteral("s3m"), QStringLiteral("med"), QStringLiteral("okt"),
+            QStringLiteral("669"), QStringLiteral("mtm"), QStringLiteral("ac3"), QStringLiteral("eac3"),
+            QStringLiteral("dts"), QStringLiteral("dtshd"), QStringLiteral("tta"), QStringLiteral("tak")
+        };
         const bool isExotic = s_exoticMediaExtensions.contains(ext);
+        const bool isAudioFile = s_audioExtensions.contains(ext);
         const bool hasMpv = PluginManager::instance().isEngineAvailable(FileCategory::Media);
 
         if (isExotic) {
@@ -974,14 +1240,23 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
                     return OpenResult::Failed;
                 }
             }
-            promoteMediaViewerToStudio();
+            promoteMediaViewerToStudio(false);
+        } else if (isAudioFile && hasMpv) {
+            // Audio Studio plugin (bubez_audio.so) is already compiled & loaded:
+            // open audio files directly in the libmpv studio viewer without requiring a manual Pro Mode click.
+            promoteMediaViewerToStudio(false);
+        } else if (!isAudioFile) {
+            // Video files always use Core SystemMediaViewer (+ bubez_video.so in Edit Mode),
+            // never routing video into the audio-only bubez_audio.so plugin.
+            ensureSystemMediaViewerActive(false);
         }
-        // Standard audio & video files always open in lightweight Core SystemMediaViewer;
-        // bubez_audio.so (Audio Studio) and bubez_video.so (Video Studio) load lazily on Edit Mode.
 
         ensureMediaViewerCreated();
         m_stackedWidget->setCurrentIndex(4);
         m_mediaViewer->setSiblingFiles(m_siblingFiles);
+        if (wasMediaPlaying) {
+            m_mediaViewer->setAutoPlayNextLoad(true);
+        }
         opened = m_mediaViewer->loadFile(m_currentFilePath);
     } else if (m_currentCategory == FileCategory::Office) {
         ensureOfficeViewerCreated();
@@ -1001,22 +1276,21 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
             m_searchBar->hide();
         }
 
-        if (m_currentCategory == FileCategory::Folder) {
+        if (m_currentCategory == FileCategory::Folder || m_archiveIsolatedMode) {
             m_filmstrip->hide();
-        } else {
+        } else if (m_filmstripWanted && !m_siblingFiles.isEmpty()) {
             m_filmstrip->setFiles(m_siblingFiles, m_currentIndex);
-            if (m_filmstripWanted && !m_siblingFiles.isEmpty()) {
-                m_filmstrip->show();
-            } else {
-                m_filmstrip->hide();
-            }
+            m_filmstrip->show();
+        } else {
+            m_filmstrip->hide();
         }
 
         onFileLoaded(m_currentFilePath, m_currentCategory);
 
-        // Asynchronously prefetch adjacent candidate files into memory
-        if (!m_siblingFiles.isEmpty() && m_currentIndex >= 0) {
+        // Asynchronously prefetch adjacent candidate files into memory (skip when isolated inside an archive)
+        if (!m_isLoadingArchivePreview && !m_archiveIsolatedMode && !m_siblingFiles.isEmpty() && m_currentIndex >= 0) {
             PreloadCacheManager::instance().requestPrefetchNeighbors(m_siblingFiles, m_currentIndex);
+            OfficeViewer::prefetchAdjacentOfficeFiles(m_siblingFiles, m_currentIndex);
         }
 
         if (m_transitionOverlay && m_animGroup && m_animGroup->state() == QAbstractAnimation::Running) {
@@ -1041,6 +1315,69 @@ void BaseSkin::openArchiveFile(const QString &extractedFilePath, const QString &
     if (res == OpenResult::Success) {
         updateWindowTitle();
         onFileLoaded(extractedFilePath, m_currentCategory);
+    }
+}
+
+void BaseSkin::returnToArchiveList()
+{
+    if (!m_archiveIsolatedMode || m_archiveOriginPath.isEmpty() || !m_archiveViewer) {
+        return;
+    }
+
+    if (m_mediaViewer) {
+        m_mediaViewer->stop();
+    }
+    if (m_isEditMode) {
+        setEditMode(false);
+    }
+
+    // Switch back instantaneously to the already-populated ArchiveViewer without re-parsing the archive
+    m_currentFilePath = m_archiveOriginPath;
+    m_currentCategory = FileCategory::Archive;
+    m_stackedWidget->setCurrentIndex(3);
+    if (m_filmstrip) {
+        m_filmstrip->hide();
+    }
+    updateWindowTitle();
+    onFileLoaded(m_currentFilePath, FileCategory::Archive);
+}
+
+void BaseSkin::exitArchiveMode()
+{
+    if (!m_archiveIsolatedMode) {
+        return;
+    }
+
+    const QString origin = m_archiveOriginPath;
+    m_archiveIsolatedMode = false;
+    m_archiveOriginPath.clear();
+    m_archiveEntries.clear();
+    m_archiveCurrentEntryIndex = -1;
+
+    if (m_mediaViewer) {
+        m_mediaViewer->stop();
+    }
+    if (m_isEditMode) {
+        setEditMode(false);
+    }
+
+    // Stay on the already-loaded ArchiveViewer as a normal file in its disk folder (restoring normal navigation)
+    if (!origin.isEmpty() && m_archiveViewer) {
+        m_archiveViewer->setGridViewMode(false);
+        m_currentFilePath = origin;
+        m_currentCategory = FileCategory::Archive;
+        m_stackedWidget->setCurrentIndex(3);
+        scanDirectory(origin);
+        if (m_filmstrip) {
+            if (m_filmstripWanted && !m_siblingFiles.isEmpty()) {
+                m_filmstrip->setFiles(m_siblingFiles, m_currentIndex);
+                m_filmstrip->show();
+            } else {
+                m_filmstrip->hide();
+            }
+        }
+        updateWindowTitle();
+        onFileLoaded(m_currentFilePath, FileCategory::Archive);
     }
 }
 
@@ -1157,17 +1494,21 @@ void BaseSkin::startTransitionAnimation(bool forward)
 
 void BaseSkin::nextFile()
 {
-    // Categorically disallow sibling file navigation when in Edit Mode
-    if (m_isEditMode) {
+    // Categorically disallow sibling file navigation when in Edit Mode or Folder Gallery
+    if (m_isEditMode || m_currentCategory == FileCategory::Folder) {
         return;
     }
 
-    if (!m_archiveOriginPath.isEmpty() && !m_archiveEntries.isEmpty()) {
-        if (m_archiveCurrentEntryIndex < m_archiveEntries.size() - 1 && m_archiveViewer) {
+    if (m_archiveIsolatedMode) {
+        // When isolated inside an archive virtual disk:
+        // - If viewing an internal file, wrap circularly strictly among archive entries
+        // - If viewing the archive list itself, never jump to external disk files
+        if (m_stackedWidget && m_stackedWidget->currentIndex() != 3 &&
+            !m_archiveOriginPath.isEmpty() && m_archiveEntries.size() > 1 && m_archiveViewer) {
             startTransitionAnimation(true);
-            m_archiveCurrentEntryIndex++;
-            QString nextEntry = m_archiveEntries.at(m_archiveCurrentEntryIndex);
-            QString extracted = m_archiveViewer->extractSingleFile(m_archiveOriginPath, nextEntry);
+            m_archiveCurrentEntryIndex = (m_archiveCurrentEntryIndex + 1) % m_archiveEntries.size();
+            const QString nextEntry = m_archiveEntries.at(m_archiveCurrentEntryIndex);
+            const QString extracted = m_archiveViewer->extractSingleFile(m_archiveOriginPath, nextEntry);
             if (!extracted.isEmpty() && QFile::exists(extracted)) {
                 openArchiveFile(extracted, nextEntry);
             }
@@ -1183,27 +1524,24 @@ void BaseSkin::nextFile()
 
 void BaseSkin::prevFile()
 {
-    // Categorically disallow sibling file navigation when in Edit Mode
-    if (m_isEditMode) {
+    // Categorically disallow sibling file navigation when in Edit Mode or Folder Gallery
+    if (m_isEditMode || m_currentCategory == FileCategory::Folder) {
         return;
     }
 
-    if (!m_archiveOriginPath.isEmpty() && !m_archiveEntries.isEmpty()) {
-        if (m_archiveCurrentEntryIndex > 0 && m_archiveViewer) {
+    if (m_archiveIsolatedMode) {
+        // When isolated inside an archive virtual disk:
+        // - If viewing an internal file, wrap circularly strictly among archive entries
+        // - If viewing the archive list itself, never jump to external disk files
+        if (m_stackedWidget && m_stackedWidget->currentIndex() != 3 &&
+            !m_archiveOriginPath.isEmpty() && m_archiveEntries.size() > 1 && m_archiveViewer) {
             startTransitionAnimation(false);
-            m_archiveCurrentEntryIndex--;
-            QString prevEntry = m_archiveEntries.at(m_archiveCurrentEntryIndex);
-            QString extracted = m_archiveViewer->extractSingleFile(m_archiveOriginPath, prevEntry);
+            m_archiveCurrentEntryIndex = (m_archiveCurrentEntryIndex - 1 + m_archiveEntries.size()) % m_archiveEntries.size();
+            const QString prevEntry = m_archiveEntries.at(m_archiveCurrentEntryIndex);
+            const QString extracted = m_archiveViewer->extractSingleFile(m_archiveOriginPath, prevEntry);
             if (!extracted.isEmpty() && QFile::exists(extracted)) {
                 openArchiveFile(extracted, prevEntry);
             }
-        } else if (m_archiveCurrentEntryIndex == 0) {
-            // Return to archive central directory view
-            QString origin = m_archiveOriginPath;
-            m_archiveOriginPath.clear();
-            m_archiveEntries.clear();
-            m_archiveCurrentEntryIndex = -1;
-            openFile(origin);
         }
         return;
     }
@@ -1308,7 +1646,9 @@ void BaseSkin::showFileInfo()
     }
 
     if (m_stackedWidget && m_stackedWidget->currentIndex() == 2 && m_pdfViewer) {
-        m_pdfViewer->showDocumentInfo();
+        const QList<QPair<QString, QString>> pdfFields = m_pdfViewer->documentInfoFields();
+        ImageInspectorDialog dlg(targetPath, QImage(), this, pdfFields);
+        dlg.exec();
         return;
     }
 
@@ -1399,7 +1739,7 @@ void BaseSkin::exportCurrentFileAs()
             painter.end();
             success = true;
         } else {
-            success = m_imageViewer->originalImage().save(targetPath);
+            success = saveImageWithMetadata(m_imageViewer->originalImage(), m_currentFilePath, targetPath);
         }
     } else if (m_currentCategory == FileCategory::Text && m_textViewer) {
         if (ext == "pdf") {
@@ -1433,25 +1773,145 @@ void BaseSkin::exportCurrentFileAs()
                     success = pageImg.save(targetPath);
                 }
             } else {
-                QFileInfo targetFi(targetPath);
-                QString baseDir = targetFi.dir().absolutePath();
-                QString baseStem = targetFi.completeBaseName();
-                int exportedCount = 0;
+                // Export all PDF pages into a dedicated subfolder (page_01.<ext>, page_02.<ext>, ...)
+                QString outDir = targetPath;
+                if (outDir.endsWith(QStringLiteral(".") + ext, Qt::CaseInsensitive)) {
+                    QFileInfo fi(outDir);
+                    outDir = fi.dir().filePath(fi.completeBaseName() + QStringLiteral("_pages"));
+                }
+                if (!QDir().mkpath(outDir)) {
+                    QMessageBox::warning(this, tr("Export Error"),
+                                         tr("Could not create destination folder:\n%1").arg(outDir));
+                    return;
+                }
 
-                for (int p = 0; p < totalPages; ++p) {
-                    QImage pageImg = m_pdfViewer->renderPageForOcr(p, 300);
-                    if (!pageImg.isNull()) {
-                        QString pageFilePath = QString("%1/%2_%3.%4")
-                                                   .arg(baseDir)
-                                                   .arg(baseStem)
-                                                   .arg(p + 1, 2, 10, QChar('0'))
-                                                   .arg(ext);
-                        if (pageImg.save(pageFilePath)) {
-                            exportedCount++;
+                const int padWidth = (totalPages >= 100) ? 3 : 2;
+                QProgressDialog progress(
+                    tr("Exporting PDF pages (0 / %1)...").arg(totalPages),
+                    tr("Cancel"), 0, totalPages, this);
+                progress.setWindowTitle(tr("Exporting Pages"));
+                progress.setWindowModality(Qt::WindowModal);
+                progress.setMinimumDuration(150);
+                progress.setValue(0);
+
+                std::atomic<int> exportedCount{0};
+                std::atomic<bool> cancelled{false};
+                bool usedMulticore = false;
+
+#ifdef HAVE_POPPLER_QT6
+                // Multi-core parallel rendering when PDF is unmodified on disk and unlocked
+                if (!m_pdfViewer->isModified() && totalPages > 1) {
+                    std::unique_ptr<Poppler::Document> probe(Poppler::Document::load(m_currentFilePath));
+                    if (probe && !probe->isLocked() && probe->numPages() == totalPages) {
+                        probe.reset();
+                        usedMulticore = true;
+
+                        const int workerCount = std::min(totalPages, std::max(1, QThread::idealThreadCount()));
+                        std::atomic<int> nextPage{0};
+                        std::atomic<int> finishedPages{0};
+                        const QString srcPath = m_currentFilePath;
+                        const QString imgExt = ext;
+
+                        std::vector<std::thread> workers;
+                        workers.reserve(static_cast<size_t>(workerCount));
+                        for (int w = 0; w < workerCount; ++w) {
+                            workers.emplace_back([&]() {
+                                std::unique_ptr<Poppler::Document> localDoc(Poppler::Document::load(srcPath));
+                                if (!localDoc || localDoc->isLocked()) return;
+                                localDoc->setRenderHint(Poppler::Document::Antialiasing, true);
+                                localDoc->setRenderHint(Poppler::Document::TextAntialiasing, true);
+                                localDoc->setRenderHint(Poppler::Document::ThinLineSolid, true);
+
+                                while (!cancelled.load(std::memory_order_relaxed)) {
+                                    const int p = nextPage.fetch_add(1, std::memory_order_relaxed);
+                                    if (p >= totalPages) break;
+
+                                    std::unique_ptr<Poppler::Page> page(localDoc->page(p));
+                                    if (page) {
+                                        const QImage pageImg = page->renderToImage(300.0, 300.0);
+                                        if (!pageImg.isNull()) {
+                                            const QString pageFilePath = QStringLiteral("%1/page_%2.%3")
+                                                .arg(outDir)
+                                                .arg(p + 1, padWidth, 10, QChar('0'))
+                                                .arg(imgExt);
+                                            if (pageImg.save(pageFilePath)) {
+                                                exportedCount.fetch_add(1, std::memory_order_relaxed);
+                                            }
+                                        }
+                                    }
+                                    finishedPages.fetch_add(1, std::memory_order_relaxed);
+                                }
+                            });
                         }
+
+                        while (finishedPages.load(std::memory_order_relaxed) < totalPages &&
+                               !cancelled.load(std::memory_order_relaxed)) {
+                            const int done = finishedPages.load(std::memory_order_relaxed);
+                            progress.setValue(done);
+                            progress.setLabelText(tr("Exporting PDF pages (%1 / %2)...").arg(done).arg(totalPages));
+                            QCoreApplication::processEvents();
+                            if (progress.wasCanceled()) {
+                                cancelled.store(true, std::memory_order_relaxed);
+                                break;
+                            }
+                            QThread::msleep(25);
+                        }
+
+                        for (auto &t : workers) {
+                            if (t.joinable()) t.join();
+                        }
+                        progress.setValue(finishedPages.load(std::memory_order_relaxed));
                     }
                 }
-                success = (exportedCount > 0);
+#endif
+
+                if (!usedMulticore) {
+                    for (int p = 0; p < totalPages; ++p) {
+                        if (progress.wasCanceled()) {
+                            cancelled.store(true, std::memory_order_relaxed);
+                            break;
+                        }
+                        progress.setValue(p);
+                        progress.setLabelText(tr("Exporting PDF pages (%1 / %2)...").arg(p + 1).arg(totalPages));
+                        QCoreApplication::processEvents();
+
+                        const QImage pageImg = m_pdfViewer->renderPageForOcr(p, 300);
+                        if (!pageImg.isNull()) {
+                            const QString pageFilePath = QStringLiteral("%1/page_%2.%3")
+                                .arg(outDir)
+                                .arg(p + 1, padWidth, 10, QChar('0'))
+                                .arg(ext);
+                            if (pageImg.save(pageFilePath)) {
+                                exportedCount.fetch_add(1, std::memory_order_relaxed);
+                            }
+                        }
+                    }
+                    progress.setValue(totalPages);
+                }
+
+                progress.close();
+                const int totalExported = exportedCount.load(std::memory_order_relaxed);
+                if (cancelled.load(std::memory_order_relaxed)) {
+                    QMessageBox::information(this, tr("Export Cancelled"),
+                        tr("Export cancelled (%1 of %2 pages saved in:\n%3)")
+                            .arg(totalExported).arg(totalPages).arg(outDir));
+                    return;
+                }
+                if (totalExported > 0) {
+                    QMessageBox box(QMessageBox::Information, tr("Export Successful"),
+                                    tr("Exported %1 pages to folder:\n%2").arg(totalExported).arg(outDir),
+                                    QMessageBox::NoButton, this);
+                    QPushButton *btnOpenFolder = box.addButton(tr("📂 Open Folder"), QMessageBox::AcceptRole);
+                    box.addButton(tr("Close"), QMessageBox::RejectRole);
+                    box.exec();
+                    if (box.clickedButton() == btnOpenFolder) {
+                        openFile(outDir);
+                    }
+                } else {
+                    QMessageBox::warning(this, tr("Export Error"),
+                                         tr("Failed to export PDF pages to:\n%1").arg(outDir));
+                }
+                return;
             }
         } else if (ext == "pdf") {
             if (!allPages) {
@@ -1600,6 +2060,48 @@ void BaseSkin::deleteCurrentFile()
     }
 }
 
+
+void BaseSkin::quickSignCurrentPdf()
+{
+    if (!m_pdfViewer) return;
+    if (!isEditMode()) {
+        m_returnToViewAfterSign = true;
+        setEditMode(true);
+        if (!isEditMode()) {
+            m_returnToViewAfterSign = false;
+            return;
+        }
+    }
+    QTimer::singleShot(0, this, [this]() {
+        if (m_pdfViewer && isEditMode()) {
+            m_pdfViewer->openSignatureDialog();
+        }
+    });
+}
+
+void BaseSkin::onQuickSignSessionEnded()
+{
+    if (!m_returnToViewAfterSign) return;
+    m_returnToViewAfterSign = false;
+
+    // Defer teardown to the next event-loop tick so PdfPageWidget/PdfViewer finishes
+    // its current signal stack cleanly before saving and switching back to PdfBaseViewer.
+    QTimer::singleShot(0, this, [this]() {
+        if (m_pdfViewer) {
+            m_pdfViewer->flushPendingEdits();
+            if (m_pdfViewer->isModified()) {
+                if (!m_pdfViewer->save()) {
+                    saveAsCurrentFile();
+                }
+                updateWindowTitle();
+                updateStatusBar();
+            }
+        }
+        if (isEditMode()) {
+            setEditMode(false);
+        }
+    });
+}
 
 void BaseSkin::extractOcrCurrentFile()
 {
@@ -1801,6 +2303,73 @@ void BaseSkin::extractOcrSnippet(const QImage &snippetImage)
     dlg->activateWindow();
 }
 
+bool BaseSkin::saveImageWithMetadata(const QImage &image, const QString &sourcePath, const QString &targetPath)
+{
+    if (image.isNull() || targetPath.isEmpty()) {
+        return false;
+    }
+
+    // 1. Capture original timestamps and EXIF payload BEFORE overwriting targetPath
+    QDateTime origMtime;
+    QDateTime oldestDate;
+    if (!sourcePath.isEmpty() && QFileInfo::exists(sourcePath)) {
+        origMtime = QFileInfo(sourcePath).lastModified();
+        oldestDate = ExifParser::oldestFileTimestamp(sourcePath);
+    }
+
+    const bool wantExif = ExifParser::isPhotoExifFormat(targetPath);
+    QByteArray tiffExif;
+    QByteArray rawXmp;
+    if (wantExif && !sourcePath.isEmpty() && QFileInfo::exists(sourcePath)) {
+        rawXmp = ExifParser::extractRawXmp(sourcePath);
+        tiffExif = ExifParser::extractRawTiffExif(sourcePath);
+        if (!tiffExif.isEmpty()) {
+            const ExifData parsed = ExifParser::parseData(tiffExif);
+            if (!parsed.dateTimeOriginal.isEmpty() || parsed.gps.hasGps || !parsed.model.isEmpty()) {
+                // Preserve full existing EXIF metadata, resetting Orientation to 1 (pixels already rotated)
+                ExifParser::normalizeOrientation(tiffExif);
+            } else if (oldestDate.isValid()) {
+                // Existing EXIF lacked date, camera model, and GPS: synthesize minimal EXIF from oldest file date
+                tiffExif = ExifParser::buildMinimalExif(oldestDate);
+            } else {
+                ExifParser::normalizeOrientation(tiffExif);
+            }
+        } else if (oldestDate.isValid()) {
+            // Source photo had no EXIF at all: synthesize minimal EXIF from the oldest filesystem date
+            tiffExif = ExifParser::buildMinimalExif(oldestDate);
+        }
+    }
+
+    // 2. Write pixel data using Qt's image writer
+    const QFileInfo targetFi(targetPath);
+    const QByteArray ext = targetFi.suffix().toLower().toUtf8();
+    const char *fmt = ext.isEmpty() ? nullptr : ext.constData();
+    const int quality = (ext == "jpg" || ext == "jpeg" || ext == "webp") ? 95 : -1;
+
+    if (!image.save(targetPath, fmt, quality)) {
+        return false;
+    }
+
+    // 3. Re-inject preserved or synthesized EXIF & XMP payloads for photo formats (JPEG / WebP)
+    if (wantExif && !tiffExif.isEmpty()) {
+        ExifParser::injectExifToFile(targetPath, tiffExif);
+    }
+    if (wantExif && !rawXmp.isEmpty()) {
+        ExifParser::injectXmpToFile(targetPath, rawXmp);
+    }
+
+    // 4. Restore original filesystem modification timestamp (must occur after EXIF injection)
+    if (origMtime.isValid()) {
+        QFile savedFile(targetPath);
+        if (savedFile.open(QIODevice::ReadWrite)) {
+            savedFile.setFileTime(origMtime, QFileDevice::FileModificationTime);
+            savedFile.close();
+        }
+    }
+
+    return true;
+}
+
 bool BaseSkin::saveCurrentImage(bool silent)
 {
     if (m_stackedWidget->currentIndex() == 0 && m_imageViewer && m_imageViewer->isModified()) {
@@ -1811,12 +2380,7 @@ bool BaseSkin::saveCurrentImage(bool silent)
             return false;
         }
 
-        QFileInfo fi(m_currentFilePath);
-        QByteArray ext = fi.suffix().toLower().toUtf8();
-        const char *fmt = ext.isEmpty() ? nullptr : ext.constData();
-        int quality = (ext == "jpg" || ext == "jpeg") ? 95 : -1;
-
-        if (m_imageViewer->originalImage().save(m_currentFilePath, fmt, quality)) {
+        if (saveImageWithMetadata(m_imageViewer->originalImage(), m_currentFilePath, m_currentFilePath)) {
             m_imageViewer->setModified(false);
 
             // Invalidate/refresh PreloadCacheManager so cache stays in sync
@@ -1850,6 +2414,10 @@ bool BaseSkin::saveCurrentImage(bool silent)
 
 void BaseSkin::saveCurrentFile()
 {
+    flushPendingViewRotation();
+    if (m_stackedWidget->currentIndex() == 2 && m_pdfViewer) {
+        m_pdfViewer->flushPendingEdits();
+    }
     if (m_stackedWidget->currentIndex() == 0 && m_imageViewer && m_imageViewer->isModified()) {
         saveCurrentImage(false);
     } else if (m_stackedWidget->currentIndex() == 1 && m_textViewer && m_textViewer->document()->isModified()) {
@@ -1864,6 +2432,8 @@ void BaseSkin::saveCurrentFile()
         } else {
             QMessageBox::warning(this, tr("Save Error"), tr("Failed to save modifications to PDF."));
         }
+    } else if (m_stackedWidget->currentIndex() == 4 && m_mediaViewer && m_mediaViewer->hasAudioStudioModifications()) {
+        m_mediaViewer->saveAudioStudio();
     }
     updateWindowTitle();
     updateStatusBar();
@@ -1871,17 +2441,23 @@ void BaseSkin::saveCurrentFile()
 
 void BaseSkin::saveAsCurrentFile()
 {
+    flushPendingViewRotation();
     if (m_currentFilePath.isEmpty()) return;
+
+    // Delegate Audio Studio Save As directly to Audio Studio's export pipeline
+    if (m_stackedWidget->currentIndex() == 4 && m_mediaViewer && m_mediaViewer->isAudioOnly() && m_isEditMode) {
+        m_mediaViewer->saveAsAudioStudio();
+        updateWindowTitle();
+        updateStatusBar();
+        return;
+    }
+
     QFileInfo fi(m_currentFilePath);
     QString target = QFileDialog::getSaveFileName(this, tr("Save As"), fi.dir().filePath(tr("copy_") + fi.fileName()));
     if (!target.isEmpty()) {
         bool saved = false;
         if (m_stackedWidget->currentIndex() == 0 && m_imageViewer) {
-            QFileInfo targetFi(target);
-            QByteArray ext = targetFi.suffix().toLower().toUtf8();
-            const char *fmt = ext.isEmpty() ? nullptr : ext.constData();
-            int quality = (ext == "jpg" || ext == "jpeg") ? 95 : -1;
-            if (m_imageViewer->originalImage().save(target, fmt, quality)) {
+            if (saveImageWithMetadata(m_imageViewer->originalImage(), m_currentFilePath, target)) {
                 m_imageViewer->setModified(false);
                 PreloadCacheManager::instance().remove(target);
                 PreloadCacheManager::instance().insert(target, m_imageViewer->originalImage());
@@ -1975,6 +2551,31 @@ void BaseSkin::printCurrentFile()
     QPrinter printer(QPrinter::HighResolution);
     QPrintDialog dlg(&printer, this);
     dlg.setWindowTitle(tr("Print Document"));
+
+    // Apply BubezView's active theme styling cleanly to Qt's QPrintDialog
+    const ThemePreset preset = ThemeManager::effectivePreset(ThemeManager::currentPreset());
+    const bool isDark = ThemeManager::isDarkTheme();
+    const QString winBg = (preset == ThemePreset::ZincGray)
+        ? QStringLiteral("#26272a")
+        : (isDark ? QStringLiteral("#1c1f24") : QStringLiteral("#eef1f5"));
+    const QString textCol = isDark ? QStringLiteral("#f1f5f9") : QStringLiteral("#0f172a");
+    const QString inputBg = isDark ? QStringLiteral("#12161e") : QStringLiteral("#ffffff");
+    const QString btnBg = isDark ? QStringLiteral("#2c3342") : QStringLiteral("#ffffff");
+    const QString borderCol = isDark ? QStringLiteral("rgba(255, 255, 255, 0.14)") : QStringLiteral("rgba(15, 23, 42, 0.16)");
+    dlg.setStyleSheet(QStringLiteral(
+        "QPrintDialog, QDialog { background-color: %1; color: %2; }"
+        "QLabel, QCheckBox, QRadioButton, QGroupBox { color: %2; background: transparent; }"
+        "QGroupBox { border: 1px solid %5; border-radius: 8px; margin-top: 10px; padding-top: 8px; font-weight: 600; }"
+        "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }"
+        "QLineEdit, QSpinBox, QComboBox, QTreeView, QListView { background-color: %3; color: %2; border: 1px solid %5; border-radius: 6px; padding: 4px 8px; }"
+        "QPushButton { background-color: %4; color: %2; border: 1px solid %5; border-radius: 8px; padding: 6px 14px; font-weight: 600; }"
+        "QPushButton:hover { border-color: #38bdf8; }"
+        "QPushButton:default { background-color: #0284c7; color: #ffffff; border-color: #38bdf8; }"
+        "QTabWidget::pane { border: 1px solid %5; border-radius: 8px; background: %1; }"
+        "QTabBar::tab { background: %4; color: %2; border: 1px solid %5; border-top-left-radius: 6px; border-top-right-radius: 6px; padding: 6px 12px; }"
+        "QTabBar::tab:selected { background: #0284c7; color: #ffffff; border-color: #38bdf8; }"
+    ).arg(winBg, textCol, inputBg, btnBg, borderCol));
+
     if (dlg.exec() == QDialog::Accepted) {
         if (m_stackedWidget->currentIndex() == 0) {
             QPainter painter(&printer);
@@ -2032,11 +2633,15 @@ void BaseSkin::cancelStandbyTimer()
 
 bool BaseSkin::promptAndSaveIfModified()
 {
+    if (m_stackedWidget && m_stackedWidget->currentIndex() == 2 && m_pdfViewer) {
+        m_pdfViewer->flushPendingEdits();
+    }
     bool isImgMod = (m_stackedWidget->currentIndex() == 0 && m_imageViewer && m_imageViewer->isModified());
     bool isTextMod = (m_stackedWidget->currentIndex() == 1 && m_textViewer && m_textViewer->document()->isModified());
     bool isPdfMod = (m_stackedWidget->currentIndex() == 2 && m_pdfViewer && m_pdfViewer->isModified());
+    bool isAudMod = (m_stackedWidget->currentIndex() == 4 && m_mediaViewer && m_mediaViewer->hasAudioStudioModifications());
 
-    if (!isImgMod && !isTextMod && !isPdfMod) {
+    if (!isImgMod && !isTextMod && !isPdfMod && !isAudMod) {
         return true;
     }
 
@@ -2058,12 +2663,7 @@ bool BaseSkin::promptAndSaveIfModified()
     if (clicked == btnSave) {
         if (isImgMod) {
             if (!m_currentFilePath.isEmpty()) {
-                QFileInfo fi(m_currentFilePath);
-                QByteArray ext = fi.suffix().toLower().toUtf8();
-                const char *fmt = ext.isEmpty() ? nullptr : ext.constData();
-                int quality = (ext == "jpg" || ext == "jpeg") ? 95 : -1;
-
-                if (m_imageViewer->originalImage().save(m_currentFilePath, fmt, quality)) {
+                if (saveImageWithMetadata(m_imageViewer->originalImage(), m_currentFilePath, m_currentFilePath)) {
                     m_imageViewer->setModified(false);
                     PreloadCacheManager::instance().remove(m_currentFilePath);
                     PreloadCacheManager::instance().insert(m_currentFilePath, m_imageViewer->originalImage());
@@ -2092,6 +2692,8 @@ bool BaseSkin::promptAndSaveIfModified()
                 QMessageBox::warning(this, tr("Save Error"), tr("Failed to save PDF changes."));
                 return false;
             }
+        } else if (isAudMod) {
+            return m_mediaViewer->saveAudioStudio();
         }
     } else if (clicked == btnDiscard) {
         if (isImgMod) {
@@ -2105,6 +2707,9 @@ bool BaseSkin::promptAndSaveIfModified()
         if (isPdfMod) {
             m_pdfViewer->loadFile(m_currentFilePath);
             m_pdfViewer->setModified(false);
+        }
+        if (isAudMod) {
+            m_mediaViewer->resetAudioStudioEdits();
         }
         return true;
     }
@@ -2143,7 +2748,13 @@ void BaseSkin::resizeEvent(QResizeEvent *event)
 
 void BaseSkin::closeEvent(QCloseEvent *event)
 {
-    if (m_isEditMode && !promptAndSaveIfModified()) {
+    flushPendingViewRotation();
+
+    if (m_stackedWidget && m_stackedWidget->currentIndex() == 2 && m_pdfViewer) {
+        m_pdfViewer->flushPendingEdits();
+    }
+    const bool hasViewPdfEdits = (m_stackedWidget && m_stackedWidget->currentIndex() == 2 && m_pdfViewer && m_pdfViewer->isModified());
+    if ((m_isEditMode || hasViewPdfEdits) && !promptAndSaveIfModified()) {
         event->ignore();
         return;
     }
@@ -2153,12 +2764,9 @@ void BaseSkin::closeEvent(QCloseEvent *event)
     }
     saveWindowGeometry();
 
-    // 1. Immediately stop media playback and release audio hardware locks
+    // 1. Immediately stop media playback
     if (m_mediaViewer) {
         m_mediaViewer->stop();
-        if (m_mediaViewer->isBitPerfect() || m_mediaViewer->currentAudioDevice().startsWith("alsa/")) {
-            m_mediaViewer->resetMixer();
-        }
     }
 
     QMainWindow::closeEvent(event);
@@ -2168,6 +2776,8 @@ void BaseSkin::closeEvent(QCloseEvent *event)
     int keepAliveMin = settings.value("background_keep_alive_minutes", 0).toInt();
 
     if (keepAliveMin != 0) {
+        // Always clear active Zoom & Pan mode before hiding to background daemon so reopening starts fresh
+        toggleZoomTool(false);
         event->ignore();
         hide();
         m_isDaemonMode = true;
@@ -2296,20 +2906,14 @@ QString BaseSkin::currentShareFilePath() const
 
 void BaseSkin::showShareDialog()
 {
-    QString path = currentShareFilePath();
+    const QString path = currentShareFilePath();
     if (path.isEmpty()) return;
-
-    QMenu menu(this);
-    menu.addAction(QIcon::fromTheme("edit-copy-path"), tr("Copy File Path"), this, [path]() {
-        QApplication::clipboard()->setText(path);
-    });
-    menu.addSeparator();
 
     const bool isFolder = QFileInfo(path).isDir();
     const FileCategory cat = m_currentCategory;
+    const bool isPaged = !isFolder && (cat == FileCategory::Pdf || cat == FileCategory::Office);
 
-    ShareManager shareMgr(this, [path]() { return path; });
-    shareMgr.setImageProvider([this, cat, isFolder]() -> QImage {
+    auto imageProvider = [this, cat, isFolder]() -> QImage {
         if (isFolder) return QImage();
         if (cat == FileCategory::Image && m_imageViewer) {
             return m_imageViewer->originalImage();
@@ -2322,10 +2926,10 @@ void BaseSkin::showShareDialog()
             return ovPdf->renderPageForOcr(ovPdf->currentPage(), 200);
         }
         return QImage();
-    }, !isFolder && (cat == FileCategory::Pdf || cat == FileCategory::Office));
-    shareMgr.populateMenu(&menu);
+    };
 
-    menu.exec(QCursor::pos());
+    ShareDialog dlg(path, this, imageProvider, isPaged);
+    dlg.exec();
 }
 
 void BaseSkin::openSettings()
@@ -2391,7 +2995,15 @@ void BaseSkin::updateUnsupportedCardTheme()
 
 QString BaseSkin::fileIndexText() const
 {
-    if (!m_archiveOriginPath.isEmpty() && !m_archiveEntries.isEmpty() && m_archiveCurrentEntryIndex >= 0) {
+    if (m_currentCategory == FileCategory::Folder) {
+        return QString();
+    }
+    if (m_archiveIsolatedMode) {
+        // On the archive list/grid itself or single-entry archives, disable Prev/Next header buttons
+        if ((m_stackedWidget && m_stackedWidget->currentIndex() == 3) ||
+            m_archiveEntries.size() <= 1 || m_archiveCurrentEntryIndex < 0) {
+            return QString();
+        }
         return QString("[%1/%2]").arg(m_archiveCurrentEntryIndex + 1).arg(m_archiveEntries.size());
     }
     if (m_siblingFiles.isEmpty() || m_currentIndex < 0) return QString();
@@ -2537,6 +3149,16 @@ QString BaseSkin::formatFileSize(qint64 bytes) const
 
 void BaseSkin::setEditMode(bool editMode)
 {
+    flushPendingViewRotation();
+
+    // Stop any running gallery zoom transition and unhide cards before switching Edit Mode
+    if (m_galleryTransition && m_galleryTransition->isRunning()) {
+        m_galleryTransition->stop();
+    }
+    if (m_folderViewer) {
+        m_folderViewer->setCardHiddenForTransition(QString(), false);
+    }
+
     if (editMode && m_currentCategory == FileCategory::Pdf) {
         if (!promotePdfViewerToStudio()) {
             return;
@@ -2556,25 +3178,7 @@ void BaseSkin::setEditMode(bool editMode)
                 }
             }
             // Ensure SystemMediaViewer hosts the Video Studio side panel cleanly
-            auto *sysMv = dynamic_cast<SystemMediaViewer*>(m_mediaViewer);
-            if (!sysMv) {
-                const QString curPath = m_currentFilePath;
-                if (m_mediaViewer) m_mediaViewer->clear();
-                sysMv = new SystemMediaViewer(this);
-                m_mediaViewer = sysMv;
-                safeReplaceStackedWidget(4, m_mediaViewer->widget());
-                m_mediaViewer->setOnTrackChangeRequested([this](const QString &path) {
-                    openFile(path);
-                });
-                m_mediaViewer->setOnUpgradeToProRequested([this]() {
-                    promoteMediaViewerToStudio();
-                });
-                m_mediaViewer->updateTheme();
-                onViewerInitialized(FileCategory::Media);
-                if (!curPath.isEmpty() && QFile::exists(curPath)) {
-                    m_mediaViewer->loadFile(curPath);
-                }
-            }
+            auto *sysMv = ensureSystemMediaViewerActive(true);
             if (sysMv && !sysMv->hasVideoStudioWidget()) {
                 if (auto *vidPlugin = PluginManager::instance().videoStudioPlugin()) {
                     sysMv->attachVideoStudioWidget(vidPlugin->createStudioWidget(sysMv));
@@ -2603,6 +3207,13 @@ void BaseSkin::setEditMode(bool editMode)
     }
 
     m_isEditMode = editMode;
+    if (!editMode) {
+        m_returnToViewAfterSign = false;
+        if (m_currentCategory == FileCategory::Pdf) {
+            // Return to lightweight core PdfBaseViewer in View Mode (restoring links, HUD filmstrip, and AcroForm banner)
+            ensureBasePdfViewerActive(true);
+        }
+    }
     // Propagate editMode=true only to the active category's viewer so inactive viewers
     // never show background studio panels or grab edit state
     if (m_imageViewer) {
@@ -2624,12 +3235,16 @@ void BaseSkin::setEditMode(bool editMode)
         m_officeViewer->setEditMode(editMode && m_currentCategory == FileCategory::Office);
     }
     if (m_folderViewer) {
-        m_folderViewer->setEditMode(editMode && m_currentCategory == FileCategory::Folder);
+        m_folderViewer->setEditMode(editMode && m_currentCategory == FileCategory::Folder, m_returnToFolderStudio);
     }
 }
 
 void BaseSkin::handleEscapeAction()
 {
+    if (isZoomToolActive()) {
+        toggleZoomTool(false);
+        return;
+    }
     if (m_pdfViewer && m_pdfViewer->isPageGridOrganizerActive()) {
         m_pdfViewer->hidePageGridOrganizer();
         return;
@@ -2638,12 +3253,14 @@ void BaseSkin::handleEscapeAction()
         setEditMode(false);
         return;
     }
-    if (!m_archiveOriginPath.isEmpty() && QFile::exists(m_archiveOriginPath)) {
-        QString returnArchive = m_archiveOriginPath;
-        m_archiveOriginPath.clear();
-        m_archiveEntries.clear();
-        m_archiveCurrentEntryIndex = -1;
-        openFile(returnArchive);
+    if (m_archiveIsolatedMode && !m_archiveOriginPath.isEmpty()) {
+        if (m_stackedWidget && m_stackedWidget->currentIndex() != 3) {
+            // Previewing an internal archive file: return instantaneously to the archive list
+            returnToArchiveList();
+        } else {
+            // Already on the archive list in isolated mode: exit isolated archive mode
+            exitArchiveMode();
+        }
         return;
     }
     if (m_returnToFolderStudio && !m_returnStudioFolder.isEmpty() && QDir(m_returnStudioFolder).exists()) {
@@ -2710,12 +3327,14 @@ void BaseSkin::keyPressEvent(QKeyEvent *event)
         }
         break;
     case Qt::Key_Backspace:
-        if (!m_archiveOriginPath.isEmpty() && QFile::exists(m_archiveOriginPath)) {
-            QString returnArchive = m_archiveOriginPath;
-            m_archiveOriginPath.clear();
-            m_archiveEntries.clear();
-            m_archiveCurrentEntryIndex = -1;
-            openFile(returnArchive);
+        if (m_archiveIsolatedMode && !m_archiveOriginPath.isEmpty()) {
+            if (m_stackedWidget && m_stackedWidget->currentIndex() != 3) {
+                returnToArchiveList();
+            } else if (m_archiveViewer && m_archiveViewer->navigateGridUp()) {
+                // Navigated up one subfolder inside the archive grid view
+            } else {
+                exitArchiveMode();
+            }
             event->accept();
             return;
         }
@@ -2805,6 +3424,7 @@ bool BaseSkin::eventFilter(QObject *watched, QEvent *event)
             if (!isInput) {
                 int key = keyEvent->key();
                 const bool isFolderActive = (m_stackedWidget && m_stackedWidget->currentIndex() == 6);
+                const bool isArchiveListActive = (m_stackedWidget && m_stackedWidget->currentIndex() == 3);
 
                 switch (key) {
                 case Qt::Key_Space:
@@ -2817,25 +3437,25 @@ bool BaseSkin::eventFilter(QObject *watched, QEvent *event)
                     handleEscapeAction();
                     return true;
                 case Qt::Key_Right:
-                    if (!isFolderActive) {
+                    if (!isFolderActive && !(isArchiveListActive && m_archiveIsolatedMode)) {
                         nextFile();
                         return true;
                     }
                     break;
                 case Qt::Key_Left:
-                    if (!isFolderActive) {
+                    if (!isFolderActive && !(isArchiveListActive && m_archiveIsolatedMode)) {
                         prevFile();
                         return true;
                     }
                     break;
                 case Qt::Key_Down:
-                    if (!isFolderActive) {
+                    if (!isFolderActive && !isArchiveListActive) {
                         scrollCurrentView(1);
                         return true;
                     }
                     break;
                 case Qt::Key_Up:
-                    if (!isFolderActive) {
+                    if (!isFolderActive && !isArchiveListActive) {
                         scrollCurrentView(-1);
                         return true;
                     }
@@ -2897,12 +3517,100 @@ void BaseSkin::scrollCurrentView(int direction)
     }
 }
 
+void BaseSkin::scheduleViewRotationSave(int deltaStepsCW)
+{
+    if (m_currentFilePath.isEmpty() || !m_imageViewer) {
+        return;
+    }
+
+    // Read-only formats (RAW, SVG, GIF): rotate in-memory only without touching disk or flagging dirty
+    if (ExifParser::isReadOnlyImageFormat(m_currentFilePath)) {
+        m_imageViewer->setModified(false);
+        if (statusBar()) {
+            statusBar()->showMessage(tr("Rotated in view (read-only format)"), 2000);
+        }
+        return;
+    }
+
+    if (!m_pendingViewRotationPath.isEmpty() && m_pendingViewRotationPath != m_currentFilePath) {
+        flushPendingViewRotation();
+    }
+
+    m_pendingViewRotationPath = m_currentFilePath;
+    m_pendingViewRotationSteps = ((m_pendingViewRotationSteps + deltaStepsCW) % 4 + 4) % 4;
+
+    if (!m_viewRotationSaveTimer) {
+        m_viewRotationSaveTimer = new QTimer(this);
+        m_viewRotationSaveTimer->setSingleShot(true);
+        connect(m_viewRotationSaveTimer, &QTimer::timeout, this, &BaseSkin::flushPendingViewRotation);
+    }
+    m_viewRotationSaveTimer->start(700);
+}
+
+void BaseSkin::flushPendingViewRotation()
+{
+    if (m_viewRotationSaveTimer && m_viewRotationSaveTimer->isActive()) {
+        m_viewRotationSaveTimer->stop();
+    }
+
+    const QString targetPath = m_pendingViewRotationPath;
+    const int steps = ((m_pendingViewRotationSteps % 4) + 4) % 4;
+    m_pendingViewRotationPath.clear();
+    m_pendingViewRotationSteps = 0;
+
+    if (targetPath.isEmpty()) {
+        return;
+    }
+
+    // Full 360-degree rotation or undone back to original: no disk write needed
+    if (steps == 0) {
+        if (m_imageViewer && targetPath == m_currentFilePath) {
+            m_imageViewer->setModified(false);
+            updateWindowTitle();
+            updateStatusBar();
+        }
+        return;
+    }
+
+    // Lossless EXIF Orientation update for JPEG/WebP photos (pixels are never re-encoded)
+    if (ExifParser::isPhotoExifFormat(targetPath)) {
+        if (ExifParser::rotateLosslessExif(targetPath, steps)) {
+            if (m_imageViewer && targetPath == m_currentFilePath) {
+                m_imageViewer->setModified(false);
+                PreloadCacheManager::instance().remove(targetPath);
+                PreloadCacheManager::instance().insert(targetPath, m_imageViewer->originalImage());
+                if (m_filmstrip) {
+                    m_filmstrip->updateThumbnail(targetPath, m_imageViewer->originalImage());
+                }
+                if (m_folderViewer) {
+                    m_folderViewer->updateThumbnail(targetPath, m_imageViewer->originalImage());
+                }
+                updateWindowTitle();
+                updateStatusBar();
+                if (statusBar()) {
+                    statusBar()->showMessage(tr("Image rotated losslessly"), 2500);
+                }
+            }
+            return;
+        }
+    }
+
+    // Fallback for lossless pixel formats (PNG/BMP) or rare EXIF stubs without Orientation tag
+    if (m_imageViewer && targetPath == m_currentFilePath) {
+        saveCurrentImage(true);
+    }
+}
+
 void BaseSkin::rotateCurrentRight()
 {
     if (m_stackedWidget->currentIndex() == 0 && m_imageViewer) {
         m_imageViewer->rotateClockwise();
         if (!m_isEditMode) {
-            saveCurrentImage(true);
+            if (!ExifParser::isReadOnlyImageFormat(m_currentFilePath)) {
+                m_viewRotationUndoSteps.append(1);
+                m_viewRotationRedoSteps.clear();
+            }
+            scheduleViewRotationSave(1);
         }
     } else if (m_stackedWidget->currentIndex() == 2 && m_pdfViewer) {
         m_pdfViewer->rotateClockwise();
@@ -2916,7 +3624,11 @@ void BaseSkin::rotateCurrentLeft()
     if (m_stackedWidget->currentIndex() == 0 && m_imageViewer) {
         m_imageViewer->rotateCounterClockwise();
         if (!m_isEditMode) {
-            saveCurrentImage(true);
+            if (!ExifParser::isReadOnlyImageFormat(m_currentFilePath)) {
+                m_viewRotationUndoSteps.append(-1);
+                m_viewRotationRedoSteps.clear();
+            }
+            scheduleViewRotationSave(-1);
         }
     } else if (m_stackedWidget->currentIndex() == 2 && m_pdfViewer) {
         m_pdfViewer->rotateCounterClockwise();
@@ -3115,21 +3827,12 @@ void BaseSkin::toggleZoomTool(bool active)
         m_pdfViewer->toggleZoomTool(active);
     }
     if (m_imageViewer) {
-        if (!active) {
-            m_imageViewer->setZoomToolActive(false);
-            if (m_imageViewer->canvasWidget()) {
-                m_imageViewer->canvasWidget()->setCursor(Qt::ArrowCursor);
-            }
-        } else {
-            m_imageViewer->setZoomToolActive(false);
-            if (m_imageViewer->canvasWidget()) {
-                m_imageViewer->canvasWidget()->setCursor(Qt::OpenHandCursor);
-            }
-        }
+        m_imageViewer->setZoomToolActive(active);
     }
     if (m_officeViewer && m_officeViewer->isPdfMode() && m_officeViewer->pdfViewer()) {
         m_officeViewer->pdfViewer()->toggleZoomTool(active);
     }
+    onZoomToolStateChanged(active);
 }
 
 bool BaseSkin::isZoomToolActive() const
@@ -3138,7 +3841,7 @@ bool BaseSkin::isZoomToolActive() const
         return m_pdfViewer->isZoomToolActive();
     }
     if (m_stackedWidget->currentIndex() == 0 && m_imageViewer) {
-        return m_imageViewer->canvasWidget() && m_imageViewer->canvasWidget()->cursor().shape() == Qt::OpenHandCursor;
+        return m_imageViewer->isZoomToolActive();
     }
     if (m_stackedWidget->currentIndex() == 5 && m_officeViewer && m_officeViewer->isPdfMode() && m_officeViewer->pdfViewer()) {
         return m_officeViewer->pdfViewer()->isZoomToolActive();
@@ -3218,6 +3921,36 @@ void BaseSkin::openCurrentFolderInGallery()
         return;
     }
 
+    if (m_archiveIsolatedMode && !m_archiveOriginPath.isEmpty()) {
+        // When isolated inside an archive, Gallery switches to the Folder-style Grid view
+        // of the archive (or toggles between Grid and List view if already on the archive).
+        if (m_stackedWidget && m_stackedWidget->currentIndex() != 3) {
+            returnToArchiveList();
+            if (m_archiveViewer) {
+                m_archiveViewer->setGridViewMode(true);
+            }
+        } else if (m_archiveViewer) {
+            m_archiveViewer->setGridViewMode(!m_archiveViewer->isGridViewMode());
+        }
+        return;
+    }
+
+    if (m_currentCategory == FileCategory::Archive && m_stackedWidget &&
+        m_stackedWidget->currentIndex() == 3 && !m_archiveIsolatedMode && m_archiveViewer) {
+        // Clicking Gallery while previewing an archive enters isolated Folder-style Grid view immediately
+        m_archiveIsolatedMode = true;
+        m_archiveOriginPath = m_currentFilePath;
+        m_archiveEntries = m_archiveViewer->previewableEntries();
+        m_archiveCurrentEntryIndex = -1;
+        m_archiveViewer->setGridViewMode(true);
+        if (m_filmstrip) {
+            m_filmstrip->hide();
+        }
+        updateWindowTitle();
+        onFileLoaded(m_currentFilePath, FileCategory::Archive);
+        return;
+    }
+
     if (m_returnToFolderStudio && !m_returnStudioFolder.isEmpty() && QDir(m_returnStudioFolder).exists()) {
         returnToFolderStudio();
         return;
@@ -3247,11 +3980,48 @@ void BaseSkin::returnToFolderStudio()
         return;
     }
 
+    // Fast path: if FolderViewer already has targetDir loaded in memory, switch back
+    // instantaneously (just like returnToArchiveList) without re-reading the directory,
+    // re-building gallery cards, or waiting on background thumbnail threads.
+    if (m_folderViewer &&
+        QDir::cleanPath(m_folderViewer->currentFolder()) == QDir::cleanPath(targetDir)) {
+        flushPendingViewRotation();
+        m_viewRotationUndoSteps.clear();
+        m_viewRotationRedoSteps.clear();
+
+        if (m_mediaViewer) {
+            m_mediaViewer->stop();
+        }
+        if (m_isEditMode) {
+            setEditMode(false);
+        }
+        if (m_searchBar && m_searchBar->isVisible()) {
+            m_searchBar->hide();
+        }
+        if (m_filmstrip) {
+            m_filmstrip->hide();
+        }
+
+        m_currentFilePath = QFileInfo(targetDir).absoluteFilePath();
+        m_currentCategory = FileCategory::Folder;
+        m_stackedWidget->setCurrentIndex(6);
+        scanDirectory(m_currentFilePath);
+        updateWindowTitle();
+        onFileLoaded(m_currentFilePath, FileCategory::Folder);
+        m_folderViewer->setStudioTool(targetTool);
+        m_resumingStudioFromPreview = true;
+        setEditMode(true);
+        m_resumingStudioFromPreview = false;
+        return;
+    }
+
     openFile(targetDir);
     if (m_folderViewer) {
         m_folderViewer->setStudioTool(targetTool);
     }
+    m_resumingStudioFromPreview = true;
     setEditMode(true);
+    m_resumingStudioFromPreview = false;
 }
 
 void BaseSkin::openFileFromGalleryWithZoom(const QString &filePath, const QStringList &contextFiles)
@@ -3268,18 +4038,24 @@ void BaseSkin::openFileFromGalleryWithZoom(const QString &filePath, const QStrin
     }
 
     // Apply scoped Prev/Next navigation list when provided (duplicate group, recovery list, or filtered gallery)
-    const QString absTarget = QFileInfo(filePath).absoluteFilePath();
+    // Use O(1) QSet deduplication and cleanPath to avoid O(N^2) / stat-storm UI freezes on large folders
+    const QString absTarget = QDir::cleanPath(QFileInfo(filePath).absoluteFilePath());
     QStringList validContext;
     validContext.reserve(contextFiles.size());
+    QSet<QString> seenContext;
+    seenContext.reserve(contextFiles.size());
     for (const QString &p : contextFiles) {
-        const QString abs = QFileInfo(p).absoluteFilePath();
-        if (!abs.isEmpty() && QFileInfo::exists(abs) && !QFileInfo(abs).isDir() && !validContext.contains(abs)) {
+        if (p.isEmpty()) continue;
+        const QString abs = QDir::cleanPath(p);
+        if (!seenContext.contains(abs)) {
+            seenContext.insert(abs);
             validContext.append(abs);
         }
     }
-    if (!validContext.isEmpty() && validContext.contains(absTarget)) {
-        m_siblingFiles = validContext;
-        m_currentIndex = validContext.indexOf(absTarget);
+    const int targetIdx = validContext.indexOf(absTarget);
+    if (!validContext.isEmpty() && targetIdx >= 0) {
+        m_siblingFiles = std::move(validContext);
+        m_currentIndex = targetIdx;
         m_scopedNavigationActive = true;
     } else {
         m_scopedNavigationActive = false;
@@ -3552,11 +4328,11 @@ void BaseSkin::showAboutDialog()
 
 void BaseSkin::showShortcutsDialog()
 {
-    QDialog dlg(this);
+    FramelessDialog dlg(this);
     dlg.setWindowTitle(tr("Keyboard Shortcuts — BubezView"));
     dlg.resize(580, 560);
-    QVBoxLayout *lay = new QVBoxLayout(&dlg);
-    lay->setContentsMargins(16, 16, 16, 16);
+    QVBoxLayout *lay = dlg.contentLayout();
+    lay->setContentsMargins(16, 12, 16, 16);
     lay->setSpacing(10);
 
     QLabel *title = new QLabel("<b>" + tr("Keyboard Shortcuts Guide") + "</b>", &dlg);
@@ -3847,6 +4623,11 @@ void BaseSkin::showContextMenuAt(const QPoint &globalPos)
         menu.addSeparator();
     }
 
+    // In Folder Edit Mode (Folder Studio), gallery-level Share/Compress/Show Folders actions are not applicable
+    if (m_isEditMode && m_currentCategory == FileCategory::Folder) {
+        return;
+    }
+
     // 2. Share submenu
 
     QMenu *menuShare = menu.addMenu(QIcon::fromTheme("document-share"), tr("Share"));
@@ -4084,7 +4865,7 @@ void BaseSkin::updateWindowTitle()
         }
     }
 
-    if (!m_archiveOriginPath.isEmpty()) {
+    if (!m_archiveOriginPath.isEmpty() && m_currentFilePath != m_archiveOriginPath) {
         QFileInfo originInfo(m_archiveOriginPath);
         setWindowTitle(QString("%1%2 (📦 %3) — BubezView%4").arg(mod, info.fileName(), originInfo.fileName(), devBadge));
     } else {

@@ -50,12 +50,14 @@ void ContextualActionBar::setupUi()
     setupShapesPage();
     setupRedactPage();
     setupStampPage();
+    setupImagePage();
 
     m_pagesStack->addWidget(m_textPage);
     m_pagesStack->addWidget(m_highlightPage);
     m_pagesStack->addWidget(m_shapesPage);
     m_pagesStack->addWidget(m_redactPage);
     m_pagesStack->addWidget(m_stampPage);
+    m_pagesStack->addWidget(m_imagePage);
 
     rootLayout->addWidget(m_pagesStack);
 }
@@ -96,7 +98,7 @@ void ContextualActionBar::setupTextPage()
 
     m_cmbFontSize = new QComboBox(m_textPage);
     m_cmbFontSize->setFixedHeight(26);
-    m_cmbFontSize->setFixedWidth(64);
+    m_cmbFontSize->setFixedWidth(74);
     m_cmbFontSize->setEditable(true);
     const QList<int> sizes = {8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64};
     for (int s : sizes) {
@@ -153,6 +155,8 @@ void ContextualActionBar::setupTextPage()
 
     m_cmbTextBgMode = new QComboBox(m_textPage);
     m_cmbTextBgMode->setFixedHeight(26);
+    m_cmbTextBgMode->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_cmbTextBgMode->setMinimumWidth(168);
     m_cmbTextBgMode->addItem(tr("⚪ None (Transparent)"), static_cast<int>(PdfTextBgMode::Transparent));
     m_cmbTextBgMode->addItem(tr("🪄 Auto (Sampled)"), static_cast<int>(PdfTextBgMode::Auto));
     m_cmbTextBgMode->addItem(tr("🌫️ Feathered (Soft)"), static_cast<int>(PdfTextBgMode::Feathered));
@@ -658,8 +662,8 @@ void ContextualActionBar::setupStampPage()
 
     m_btnResetAngle = new QToolButton(m_stampPage);
     m_btnResetAngle->setFixedHeight(24);
-    m_btnResetAngle->setFixedWidth(26);
-    m_btnResetAngle->setText(QStringLiteral("0°"));
+    m_btnResetAngle->setFixedWidth(24);
+    m_btnResetAngle->setText(QStringLiteral("↺"));
     m_btnResetAngle->setCursor(Qt::PointingHandCursor);
     m_btnResetAngle->setToolTip(tr("Reset angle to 0°"));
     connect(m_btnResetAngle, &QToolButton::clicked, this, [this]() {
@@ -730,6 +734,101 @@ void ContextualActionBar::setupStampPage()
     lay->addWidget(m_btnCloseStamp, 0, Qt::AlignVCenter);
 }
 
+// -----------------------------------------------------------------------------
+// 6. INSERTED IMAGE PAGE
+// -----------------------------------------------------------------------------
+void ContextualActionBar::setupImagePage()
+{
+    m_imagePage = new QWidget(m_pagesStack);
+    auto *lay = new QHBoxLayout(m_imagePage);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(6);
+
+    auto *lblSize = new QLabel(tr("Size:"), m_imagePage);
+    lay->addWidget(lblSize, 0, Qt::AlignVCenter);
+
+    m_sliderImageSize = new QSlider(Qt::Horizontal, m_imagePage);
+    m_sliderImageSize->setRange(20, 200);
+    m_sliderImageSize->setValue(100);
+    m_sliderImageSize->setFixedWidth(86);
+    m_sliderImageSize->setToolTip(tr("Proportionally scale inserted image (20% to 200%)"));
+    lay->addWidget(m_sliderImageSize, 0, Qt::AlignVCenter);
+
+    m_lblImageSize = new QLabel(QStringLiteral("100%"), m_imagePage);
+    m_lblImageSize->setFixedWidth(36);
+    m_lblImageSize->setAlignment(Qt::AlignCenter);
+    lay->addWidget(m_lblImageSize, 0, Qt::AlignVCenter);
+
+    m_btnResetImageSize = new QToolButton(m_imagePage);
+    m_btnResetImageSize->setFixedSize(24, 24);
+    m_btnResetImageSize->setText(QStringLiteral("↺"));
+    m_btnResetImageSize->setCursor(Qt::PointingHandCursor);
+    m_btnResetImageSize->setToolTip(tr("Reset image size to 100%"));
+    connect(m_btnResetImageSize, &QToolButton::clicked, this, [this]() {
+        setImageScalePercent(100);
+        emit imageScaleChanged(100);
+    });
+    lay->addWidget(m_btnResetImageSize, 0, Qt::AlignVCenter);
+
+    connect(m_sliderImageSize, &QSlider::valueChanged, this, [this](int val) {
+        if (m_lblImageSize) {
+            m_lblImageSize->setText(QStringLiteral("%1%").arg(val));
+        }
+        emit imageScaleChanged(val);
+    });
+
+    lay->addSpacing(8);
+
+    m_btnImageFitPage = new QToolButton(m_imagePage);
+    m_btnImageFitPage->setFixedHeight(26);
+    m_btnImageFitPage->setText(tr("⛶ Fit Page"));
+    m_btnImageFitPage->setCursor(Qt::PointingHandCursor);
+    m_btnImageFitPage->setToolTip(tr("Fit image proportionally inside the page"));
+    connect(m_btnImageFitPage, &QToolButton::clicked, this, &ContextualActionBar::imageFitPageRequested);
+    lay->addWidget(m_btnImageFitPage, 0, Qt::AlignVCenter);
+
+    m_btnImageSmartFit = new QToolButton(m_imagePage);
+    m_btnImageSmartFit->setFixedHeight(26);
+    m_btnImageSmartFit->setText(tr("✨ Smart Fit"));
+    m_btnImageSmartFit->setCursor(Qt::PointingHandCursor);
+    m_btnImageSmartFit->setToolTip(tr("Automatically place and scale image in the largest free space without overlapping text or objects"));
+    connect(m_btnImageSmartFit, &QToolButton::clicked, this, &ContextualActionBar::imageSmartFitRequested);
+    lay->addWidget(m_btnImageSmartFit, 0, Qt::AlignVCenter);
+
+    m_btnImageOcr = new QToolButton(m_imagePage);
+    m_btnImageOcr->setFixedHeight(26);
+    m_btnImageOcr->setText(tr("🔍 OCR"));
+    m_btnImageOcr->setCursor(Qt::PointingHandCursor);
+    m_btnImageOcr->setToolTip(tr("Recognize text inside the inserted image using OCR"));
+    connect(m_btnImageOcr, &QToolButton::clicked, this, &ContextualActionBar::imageOcrRequested);
+    lay->addWidget(m_btnImageOcr, 0, Qt::AlignVCenter);
+
+    lay->addStretch(1);
+
+    m_btnCloseImage = new QToolButton(m_imagePage);
+    m_btnCloseImage->setFixedHeight(26);
+    m_btnCloseImage->setText(tr("✓ Done"));
+    m_btnCloseImage->setCursor(Qt::PointingHandCursor);
+    m_btnCloseImage->setToolTip(tr("Apply and finish image placement (Enter)"));
+    connect(m_btnCloseImage, &QToolButton::clicked, this, [this]() {
+        emit imageDoneRequested();
+        emit closeRequested();
+    });
+    lay->addWidget(m_btnCloseImage, 0, Qt::AlignVCenter);
+}
+
+void ContextualActionBar::setImageScalePercent(int percent)
+{
+    const int clamped = qBound(20, percent, 200);
+    if (m_sliderImageSize) {
+        QSignalBlocker b(m_sliderImageSize);
+        m_sliderImageSize->setValue(clamped);
+    }
+    if (m_lblImageSize) {
+        m_lblImageSize->setText(QStringLiteral("%1%").arg(clamped));
+    }
+}
+
 
 
 // -----------------------------------------------------------------------------
@@ -752,6 +851,8 @@ void ContextualActionBar::setMode(ContextBarMode mode)
             m_pagesStack->setCurrentWidget(m_redactPage);
         } else if (mode == ContextBarMode::Stamp) {
             m_pagesStack->setCurrentWidget(m_stampPage);
+        } else if (mode == ContextBarMode::Image) {
+            m_pagesStack->setCurrentWidget(m_imagePage);
         }
         setFixedHeight(36);
         show();

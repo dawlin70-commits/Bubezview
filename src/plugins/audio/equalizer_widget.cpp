@@ -1,12 +1,12 @@
 #include "equalizer_widget.h"
+#include "theme_manager.h"
+#include "dialogs/frameless_dialog.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QPainter>
 #include <QLinearGradient>
-#include <QInputDialog>
-#include <QMessageBox>
 #include <QStyle>
 #include <QFrame>
 
@@ -24,7 +24,7 @@ StereoVuMeterWidget::StereoVuMeterWidget(QWidget *parent)
     , m_targetRight(0.0f)
     , m_decayTimer(new QTimer(this))
 {
-    setMinimumSize(48, 140);
+    setMinimumSize(36, 90);
     setMaximumWidth(64);
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
 
@@ -93,9 +93,10 @@ void StereoVuMeterWidget::paintEvent(QPaintEvent * /*event*/)
 
     const int totalW = width();
     const int totalH = height();
+    const bool isDark = ThemeManager::isDarkTheme();
 
     // Background container
-    p.fillRect(rect(), QColor(24, 24, 27));
+    p.fillRect(rect(), isDark ? QColor(24, 24, 27) : QColor(241, 245, 249));
 
     const int labelHeight = 16;
     const int meterTop = 8;
@@ -107,7 +108,7 @@ void StereoVuMeterWidget::paintEvent(QPaintEvent * /*event*/)
     auto drawMeterBar = [&](int x, float level, float peak) {
         // Meter background slot
         QRect barRect(x, meterTop, barWidth, meterHeight);
-        p.fillRect(barRect, QColor(36, 36, 42));
+        p.fillRect(barRect, isDark ? QColor(36, 36, 42) : QColor(226, 232, 240));
 
         // Active fill
         float clamped = qBound(0.0f, level, 1.0f);
@@ -125,12 +126,15 @@ void StereoVuMeterWidget::paintEvent(QPaintEvent * /*event*/)
         float clampedPeak = qBound(0.0f, peak, 1.0f);
         if (clampedPeak > 0.03f) {
             int peakY = meterTop + meterHeight - static_cast<int>(clampedPeak * meterHeight);
-            p.setPen(clampedPeak >= 0.95f ? QColor(255, 60, 60) : QColor(255, 255, 255, 220));
+            QColor peakColor = clampedPeak >= 0.95f
+                ? QColor(255, 60, 60)
+                : (isDark ? QColor(255, 255, 255, 220) : QColor(15, 23, 42, 220));
+            p.setPen(peakColor);
             p.drawLine(x, peakY, x + barWidth - 1, peakY);
         }
 
         // Border
-        p.setPen(QColor(60, 60, 65));
+        p.setPen(isDark ? QColor(60, 60, 65) : QColor(203, 213, 225));
         p.drawRect(barRect);
     };
 
@@ -139,7 +143,7 @@ void StereoVuMeterWidget::paintEvent(QPaintEvent * /*event*/)
     drawMeterBar(startX + barWidth + spacing, m_right, m_rightMax);
 
     // Channel labels below
-    p.setPen(QColor(160, 160, 160));
+    p.setPen(isDark ? QColor(160, 160, 160) : QColor(71, 85, 105));
     QFont f = font();
     f.setPointSize(8);
     f.setBold(true);
@@ -162,18 +166,17 @@ EqualizerWidget::EqualizerWidget(QWidget *parent)
     connect(&EqualizerManager::instance(), &EqualizerManager::presetsChanged,
             this, &EqualizerWidget::refreshPresetsCombo);
 
-    // Select default "Flat" preset initially
-    int flatIdx = m_comboPresets->findText(tr("Flat"));
-    if (flatIdx >= 0) {
-        m_comboPresets->setCurrentIndex(flatIdx);
+    // Select default "Flat (Default)" preset initially (always index 0)
+    if (m_comboPresets->count() > 0) {
+        m_comboPresets->setCurrentIndex(0);
     }
 }
 
 void EqualizerWidget::setupUi()
 {
     auto *mainLayout = new QVBoxLayout(this);
-    mainLayout->setContentsMargins(12, 10, 12, 10);
-    mainLayout->setSpacing(10);
+    mainLayout->setContentsMargins(6, 4, 6, 4);
+    mainLayout->setSpacing(6);
 
     // 1. Top Control Bar: Presets & Actions
     auto *topLayout = new QHBoxLayout();
@@ -224,13 +227,13 @@ void EqualizerWidget::setupUi()
 
     // 2. Middle Area: Pre-Amp | 10 Graphic Bands | VU Meter & DSP Tools
     auto *midLayout = new QHBoxLayout();
-    midLayout->setSpacing(14);
+    midLayout->setSpacing(8);
 
     // --- Pre-Amp Section ---
     auto *preAmpGroup = new QGroupBox(tr("Pre-Amp"), this);
     auto *preAmpLayout = new QVBoxLayout(preAmpGroup);
-    preAmpLayout->setContentsMargins(6, 8, 6, 8);
-    preAmpLayout->setSpacing(4);
+    preAmpLayout->setContentsMargins(6, 4, 6, 4);
+    preAmpLayout->setSpacing(3);
 
     m_lblPreAmpVal = new QLabel("0.0 dB", this);
     m_lblPreAmpVal->setAlignment(Qt::AlignCenter);
@@ -240,6 +243,8 @@ void EqualizerWidget::setupUi()
     m_sliderPreAmp = new QSlider(Qt::Vertical, this);
     m_sliderPreAmp->setRange(-120, 120); // -12.0 to +12.0 dB
     m_sliderPreAmp->setValue(0);
+    m_sliderPreAmp->setMinimumHeight(80);
+    m_sliderPreAmp->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
     m_sliderPreAmp->setTickPosition(QSlider::TicksBothSides);
     m_sliderPreAmp->setTickInterval(60);
     m_sliderPreAmp->setToolTip(tr("Pre-Amplification Gain (-12 dB to +12 dB)"));
@@ -256,8 +261,8 @@ void EqualizerWidget::setupUi()
     // --- 10 Frequency Bands ---
     auto *bandsGroup = new QGroupBox(tr("Graphic Equalizer (10 Bands)"), this);
     auto *bandsLayout = new QHBoxLayout(bandsGroup);
-    bandsLayout->setContentsMargins(10, 8, 10, 8);
-    bandsLayout->setSpacing(8);
+    bandsLayout->setContentsMargins(8, 4, 8, 4);
+    bandsLayout->setSpacing(4);
 
     const auto &frequencies = EqualizerManager::bandFrequencies();
     m_bandSliders.reserve(frequencies.size());
@@ -265,7 +270,7 @@ void EqualizerWidget::setupUi()
 
     for (int i = 0; i < frequencies.size(); ++i) {
         auto *colLayout = new QVBoxLayout();
-        colLayout->setSpacing(4);
+        colLayout->setSpacing(3);
 
         auto *valLabel = new QLabel("0.0 dB", this);
         valLabel->setAlignment(Qt::AlignCenter);
@@ -276,6 +281,8 @@ void EqualizerWidget::setupUi()
         auto *slider = new QSlider(Qt::Vertical, this);
         slider->setRange(-120, 120); // -12.0 to +12.0 dB
         slider->setValue(0);
+        slider->setMinimumHeight(80);
+        slider->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
         slider->setTickPosition(QSlider::TicksBothSides);
         slider->setTickInterval(60);
         slider->setToolTip(QString("%1: %2").arg(tr("Band")).arg(EqualizerManager::formatFrequency(frequencies[i])));
@@ -295,15 +302,15 @@ void EqualizerWidget::setupUi()
     // --- Master & Spatial Tools Section ---
     auto *masterGroup = new QGroupBox(tr("Master && Output"), this);
     auto *masterLayout = new QHBoxLayout(masterGroup);
-    masterLayout->setContentsMargins(8, 8, 8, 8);
-    masterLayout->setSpacing(10);
+    masterLayout->setContentsMargins(8, 4, 8, 4);
+    masterLayout->setSpacing(8);
 
     // Width & Limiter Column
     auto *toolsCol = new QVBoxLayout();
     toolsCol->setSpacing(8);
 
     m_chkLimiter = new QCheckBox(tr("Anti-Clip Limiter"), this);
-    m_chkLimiter->setChecked(true);
+    m_chkLimiter->setChecked(false);
     m_chkLimiter->setToolTip(tr("True-peak audio limiter preventing distortion from frequency boosts"));
     connect(m_chkLimiter, &QCheckBox::toggled, this, [this](bool) {
         onSliderValueChanged();
@@ -344,83 +351,174 @@ void EqualizerWidget::setupUi()
 
 void EqualizerWidget::applyTheme()
 {
-    setStyleSheet(
-        "QSlider::groove:vertical {"
-        "    background: #27272a;"
-        "    width: 6px;"
-        "    border-radius: 3px;"
-        "}"
-        "QSlider::sub-page:vertical {"
-        "    background: #27272a;"
-        "    border-radius: 3px;"
-        "}"
-        "QSlider::add-page:vertical {"
-        "    background: #3b82f6;"
-        "    border-radius: 3px;"
-        "}"
-        "QSlider::handle:vertical {"
-        "    background: #f4f4f5;"
-        "    border: 1px solid #71717a;"
-        "    height: 14px;"
-        "    margin: 0 -4px;"
-        "    border-radius: 7px;"
-        "}"
-        "QSlider::handle:vertical:hover {"
-        "    background: #60a5fa;"
-        "    border-color: #3b82f6;"
-        "}"
-        "QGroupBox {"
-        "    font-weight: 600;"
-        "    color: #cbd5e1;"
-        "    border: 1px solid rgba(255, 255, 255, 0.12);"
-        "    border-radius: 8px;"
-        "    margin-top: 10px;"
-        "    padding-top: 14px;"
-        "    padding-left: 10px;"
-        "    padding-right: 10px;"
-        "    padding-bottom: 8px;"
-        "}"
-        "QGroupBox::title {"
-        "    subcontrol-origin: margin;"
-        "    left: 14px;"
-        "    padding: 0 4px;"
-        "    color: #cbd5e1;"
-        "}"
-        "QLabel { color: #cbd5e1; }"
-        "QCheckBox { color: #cbd5e1; font-weight: 500; }"
-        "QPushButton {"
-        "    background: rgba(255, 255, 255, 0.06);"
-        "    border: 1px solid rgba(255, 255, 255, 0.15);"
-        "    border-radius: 6px;"
-        "    padding: 4px 10px;"
-        "    color: #f8fafc;"
-        "    font-size: 11px;"
-        "}"
-        "QPushButton:hover {"
-        "    background: rgba(255, 255, 255, 0.12);"
-        "    border-color: rgba(255, 255, 255, 0.25);"
-        "}"
-        "QPushButton:pressed {"
-        "    background: rgba(255, 255, 255, 0.18);"
-        "}"
-        "QPushButton:disabled {"
-        "    opacity: 0.35;"
-        "}"
-        "QComboBox {"
-        "    background: rgba(255, 255, 255, 0.06);"
-        "    border: 1px solid rgba(255, 255, 255, 0.15);"
-        "    border-radius: 6px;"
-        "    padding: 4px 10px;"
-        "    color: #f8fafc;"
-        "    font-size: 12px;"
-        "}"
-        "QComboBox::drop-down { border: none; width: 20px; }"
-        "QComboBox QAbstractItemView {"
-        "    background: #1e1e24;"
-        "    color: #f8fafc;"
-        "    selection-background-color: #2563eb;"
-        "}"
-    );
+    const bool isDark = ThemeManager::isDarkTheme();
+    if (isDark) {
+        setStyleSheet(
+            "QSlider::groove:vertical {"
+            "    background: #27272a;"
+            "    width: 6px;"
+            "    border-radius: 3px;"
+            "}"
+            "QSlider::sub-page:vertical {"
+            "    background: #27272a;"
+            "    border-radius: 3px;"
+            "}"
+            "QSlider::add-page:vertical {"
+            "    background: #3b82f6;"
+            "    border-radius: 3px;"
+            "}"
+            "QSlider::handle:vertical {"
+            "    background: #f4f4f5;"
+            "    border: 1px solid #71717a;"
+            "    height: 14px;"
+            "    margin: 0 -4px;"
+            "    border-radius: 7px;"
+            "}"
+            "QSlider::handle:vertical:hover {"
+            "    background: #60a5fa;"
+            "    border-color: #3b82f6;"
+            "}"
+            "QGroupBox {"
+            "    font-weight: 600;"
+            "    color: #cbd5e1;"
+            "    border: 1px solid rgba(255, 255, 255, 0.12);"
+            "    border-radius: 8px;"
+            "    margin-top: 10px;"
+            "    padding-top: 14px;"
+            "    padding-left: 10px;"
+            "    padding-right: 10px;"
+            "    padding-bottom: 8px;"
+            "}"
+            "QGroupBox::title {"
+            "    subcontrol-origin: margin;"
+            "    left: 14px;"
+            "    padding: 0 4px;"
+            "    color: #cbd5e1;"
+            "}"
+            "QLabel { color: #cbd5e1; }"
+            "QCheckBox { color: #cbd5e1; font-weight: 500; }"
+            "QPushButton {"
+            "    background: rgba(255, 255, 255, 0.06);"
+            "    border: 1px solid rgba(255, 255, 255, 0.15);"
+            "    border-radius: 6px;"
+            "    padding: 4px 10px;"
+            "    color: #f8fafc;"
+            "    font-size: 11px;"
+            "}"
+            "QPushButton:hover {"
+            "    background: rgba(255, 255, 255, 0.12);"
+            "    border-color: rgba(255, 255, 255, 0.25);"
+            "}"
+            "QPushButton:pressed {"
+            "    background: rgba(255, 255, 255, 0.18);"
+            "}"
+            "QPushButton:disabled {"
+            "    opacity: 0.35;"
+            "}"
+            "QComboBox {"
+            "    background: rgba(255, 255, 255, 0.06);"
+            "    border: 1px solid rgba(255, 255, 255, 0.15);"
+            "    border-radius: 6px;"
+            "    padding: 4px 10px;"
+            "    color: #f8fafc;"
+            "    font-size: 12px;"
+            "}"
+            "QComboBox::drop-down { border: none; width: 20px; }"
+            "QComboBox QAbstractItemView {"
+            "    background: #1e1e24;"
+            "    color: #f8fafc;"
+            "    selection-background-color: #2563eb;"
+            "}"
+        );
+    } else {
+        setStyleSheet(
+            "QSlider::groove:vertical {"
+            "    background: #cbd5e1;"
+            "    width: 6px;"
+            "    border-radius: 3px;"
+            "}"
+            "QSlider::sub-page:vertical {"
+            "    background: #cbd5e1;"
+            "    border-radius: 3px;"
+            "}"
+            "QSlider::add-page:vertical {"
+            "    background: #0284c7;"
+            "    border-radius: 3px;"
+            "}"
+            "QSlider::handle:vertical {"
+            "    background: #ffffff;"
+            "    border: 1px solid #64748b;"
+            "    height: 14px;"
+            "    margin: 0 -4px;"
+            "    border-radius: 7px;"
+            "}"
+            "QSlider::handle:vertical:hover {"
+            "    background: #38bdf8;"
+            "    border-color: #0284c7;"
+            "}"
+            "QGroupBox {"
+            "    font-weight: 600;"
+            "    color: #1e293b;"
+            "    border: 1px solid #cbd5e1;"
+            "    border-radius: 8px;"
+            "    margin-top: 10px;"
+            "    padding-top: 14px;"
+            "    padding-left: 10px;"
+            "    padding-right: 10px;"
+            "    padding-bottom: 8px;"
+            "}"
+            "QGroupBox::title {"
+            "    subcontrol-origin: margin;"
+            "    left: 14px;"
+            "    padding: 0 4px;"
+            "    color: #0284c7;"
+            "}"
+            "QLabel { color: #334155; }"
+            "QCheckBox { color: #1e293b; font-weight: 500; }"
+            "QPushButton {"
+            "    background: #f1f5f9;"
+            "    border: 1px solid #cbd5e1;"
+            "    border-radius: 6px;"
+            "    padding: 4px 10px;"
+            "    color: #1e293b;"
+            "    font-size: 11px;"
+            "}"
+            "QPushButton:hover {"
+            "    background: #e2e8f0;"
+            "    border-color: #94a3b8;"
+            "}"
+            "QPushButton:pressed {"
+            "    background: #cbd5e1;"
+            "}"
+            "QPushButton:disabled {"
+            "    color: #94a3b8;"
+            "}"
+            "QComboBox {"
+            "    background: #ffffff;"
+            "    border: 1px solid #cbd5e1;"
+            "    border-radius: 6px;"
+            "    padding: 4px 10px;"
+            "    color: #1e293b;"
+            "    font-size: 12px;"
+            "}"
+            "QComboBox::drop-down { border: none; width: 20px; }"
+            "QComboBox QAbstractItemView {"
+            "    background: #ffffff;"
+            "    color: #1e293b;"
+            "    selection-background-color: #0284c7;"
+            "    selection-color: #ffffff;"
+            "}"
+        );
+    }
+
+    if (m_vuMeter) {
+        m_vuMeter->update();
+    }
+}
+
+void EqualizerWidget::refreshTheme()
+{
+    applyTheme();
 }
 
 EqualizerPreset EqualizerWidget::currentPreset() const
@@ -467,6 +565,21 @@ bool EqualizerWidget::isBypassed() const
     return m_chkBypass->isChecked();
 }
 
+void EqualizerWidget::setBypassed(bool bypassed)
+{
+    if (!m_chkBypass) return;
+    const bool prevBlocked = m_chkBypass->blockSignals(true);
+    m_chkBypass->setChecked(bypassed);
+    m_chkBypass->blockSignals(prevBlocked);
+
+    m_sliderPreAmp->setEnabled(!bypassed);
+    for (auto *slider : m_bandSliders) {
+        slider->setEnabled(!bypassed);
+    }
+    m_chkLimiter->setEnabled(!bypassed);
+    m_sliderWidth->setEnabled(!bypassed);
+}
+
 void EqualizerWidget::updateVuMeter(float left, float right)
 {
     if (m_vuMeter) {
@@ -489,9 +602,9 @@ void EqualizerWidget::onPresetSelected(int index)
 void EqualizerWidget::onSavePresetClicked()
 {
     bool ok = false;
-    QString name = QInputDialog::getText(this, tr("Save Custom Preset"),
-                                         tr("Enter preset name:"),
-                                         QLineEdit::Normal, "", &ok);
+    QString name = FramelessDialog::getTextInput(this, tr("Save Custom Preset"),
+                                                 tr("Enter preset name:"),
+                                                 QString(), false, &ok);
     if (!ok || name.trimmed().isEmpty()) return;
     name = name.trimmed();
 
@@ -506,8 +619,12 @@ void EqualizerWidget::onSavePresetClicked()
             m_comboPresets->setCurrentIndex(idx);
         }
     } else {
-        QMessageBox::warning(this, tr("Save Error"),
-                             tr("Could not save preset. Name may already exist or be reserved by a factory preset."));
+        FramelessDialog::showMessage(
+            this,
+            tr("Save Error"),
+            tr("Could not save preset. Name may already exist or be reserved by a factory preset."),
+            FramelessDialog::MessageSeverity::Warning
+        );
     }
 }
 
@@ -517,10 +634,13 @@ void EqualizerWidget::onDeletePresetClicked()
     if (idx < 0) return;
 
     QString name = m_comboPresets->itemData(idx).toString();
-    auto reply = QMessageBox::question(this, tr("Delete Preset"),
-                                       tr("Are you sure you want to delete custom preset '%1'?").arg(name),
-                                       QMessageBox::Yes | QMessageBox::No);
-    if (reply == QMessageBox::Yes) {
+    if (FramelessDialog::askConfirmation(
+            this,
+            tr("Delete Preset"),
+            tr("Are you sure you want to delete custom preset '%1'?").arg(name),
+            tr("Delete"),
+            tr("Cancel"),
+            true)) {
         if (EqualizerManager::instance().deleteCustomPreset(name)) {
             refreshPresetsCombo();
         }
@@ -529,11 +649,19 @@ void EqualizerWidget::onDeletePresetClicked()
 
 void EqualizerWidget::onResetFlatClicked()
 {
-    int flatIdx = m_comboPresets->findText(tr("Flat"));
-    if (flatIdx >= 0) {
-        m_comboPresets->setCurrentIndex(flatIdx);
+    if (m_chkBypass && m_chkBypass->isChecked()) {
+        setBypassed(false);
+    }
+    if (m_comboPresets && m_comboPresets->count() > 0) {
+        m_updatingUi = true;
+        m_comboPresets->setCurrentIndex(0);
+        m_btnDeletePreset->setEnabled(false);
+        m_updatingUi = false;
+        const QString flatName = m_comboPresets->itemData(0).toString();
+        applyPreset(EqualizerManager::instance().presetByName(flatName));
     } else {
         EqualizerPreset flatPreset;
+        flatPreset.limiterEnabled = false;
         applyPreset(flatPreset);
     }
 }

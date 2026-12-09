@@ -33,11 +33,14 @@ public:
     /**
      * @brief Enables or disables syntax highlighting.
      * @param enabled True to highlight tokens; false to render plain text.
+     * @param rehighlightNow True to immediately re-run highlighting on the current document;
+     *                       pass false when updating before replacing document contents.
      */
-    void setHighlightingEnabled(bool enabled);
+    void setHighlightingEnabled(bool enabled, bool rehighlightNow = true);
 
     /**
      * @brief Checks if highlighting is currently active.
+     * @return True if syntax highlighting is enabled.
      */
     bool isHighlightingEnabled() const { return m_enabled; }
 
@@ -60,7 +63,8 @@ private:
     bool m_isDark = true;
     QList<HighlightingRule> m_rules;
 
-    QRegularExpression m_commentStartRegex;
-    QRegularExpression m_commentEndRegex;
+    QTextCharFormat m_stringFormat;
+    QTextCharFormat m_singleLineCommentFormat;
     QTextCharFormat m_multiLineCommentFormat;
+    QTextCharFormat m_preprocessorFormat;
 };

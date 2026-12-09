@@ -31,6 +31,22 @@ public:
     virtual void togglePlayPause() = 0;
 
     /**
+     * @brief Checks whether media playback is currently active.
+     * @return True if actively playing, false if paused or stopped.
+     */
+    virtual bool isPlaying() const { return false; }
+
+    /**
+     * @brief Sets a one-shot flag controlling whether the next loadFile() starts playback immediately.
+     *
+     * Consumed and reset to false on the next loadFile() call so initial opens stay paused
+     * while track-to-track transitions can preserve an active playing state.
+     *
+     * @param autoPlay True to start playback automatically on the next loadFile(); false to load paused.
+     */
+    virtual void setAutoPlayNextLoad(bool autoPlay) { Q_UNUSED(autoPlay); }
+
+    /**
      * @brief Determines whether current track is purely audio (no video stream).
      * @return True if audio-only.
      */
@@ -71,26 +87,36 @@ public:
     virtual void openAudioTagDialog() = 0;
 
     /**
+     * @brief Reverts/undoes the most recent edit in the active Audio Studio workspace.
+     */
+    virtual void undoActiveWorkspace() {}
+
+    /**
+     * @brief Discards all uncommitted edits in Audio Studio (trim, filters, DSP, EQ).
+     */
+    virtual void resetAudioStudioEdits() {}
+
+    /**
+     * @brief Returns true if Audio Studio currently holds uncommitted edits.
+     */
+    virtual bool hasAudioStudioModifications() const { return false; }
+
+    /**
+     * @brief Saves active Audio Studio edits (overwrites original or prompts Save As if transcoding).
+     * @return True if the audio was saved successfully, false if cancelled or failed.
+     */
+    virtual bool saveAudioStudio() { return false; }
+
+    /**
+     * @brief Opens Save As dialog to export active Audio Studio edits to a new file.
+     * @return True if the audio was exported successfully, false if cancelled or failed.
+     */
+    virtual bool saveAsAudioStudio() { return false; }
+
+    /**
      * @brief Extracts audio stream from currently playing video into standalone audio file.
      */
     virtual void extractAudioTrack() = 0;
-
-    /**
-     * @brief Checks if bit-perfect direct ALSA hardware stream is active.
-     * @return True if bit-perfect.
-     */
-    virtual bool isBitPerfect() const = 0;
-
-    /**
-     * @brief Returns current active audio output device string identifier.
-     * @return Output device string (e.g. "alsa/hw:0,0").
-     */
-    virtual QString currentAudioDevice() const = 0;
-
-    /**
-     * @brief Resets audio mixer stream routing and releases exclusive hardware lock.
-     */
-    virtual void resetMixer() {}
 
     /**
      * @brief Registers callback invoked when track change is requested.

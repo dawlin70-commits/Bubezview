@@ -28,9 +28,12 @@ namespace Poppler {
 #include "core/interfaces/i_pdf_viewer.h"
 
 class QLabel;
+class QFrame;
 class QPushButton;
 class QToolButton;
 class QSpinBox;
+class QListWidget;
+class QListWidgetItem;
 class QGraphicsOpacityEffect;
 class QPropertyAnimation;
 class QTimer;
@@ -56,6 +59,9 @@ public:
      * @return True if opened and unlocked successfully; false on error.
      */
     bool loadFile(const QString &filePath) override;
+    bool wasLastLoadCancelledByUser() const override { return m_lastLoadCancelledByUser; }
+    QString activePassword() const override { return m_activePassword; }
+    void setNextLoadPassword(const QString &password) override { m_nextLoadPassword = password; }
 
     /**
      * @brief Closes active document and releases page memory caches.
@@ -70,7 +76,12 @@ public:
     void nextPage() override;
     void prevPage() override;
     void goToPage(int page) override;
-    void scrollToPage(int page);
+    /**
+     * @brief Scrolls the viewport to @p page and optionally to a normalized vertical offset within it.
+     * @param page 0-based page index.
+     * @param topNormalized Optional normalized vertical position (0.0..1.0) on the target page, or < 0 for page top.
+     */
+    void scrollToPage(int page, double topNormalized = -1.0);
 
     // --- Zoom ---
     void zoomIn() override;
@@ -112,6 +123,8 @@ public:
 
     // --- Core Read-Only Actions ---
     void showDocumentInfo() override;
+    QList<QPair<QString, QString>> documentInfoFields() const override;
+    void setOnShowDocumentInfoRequested(std::function<void()> cb) override { m_showInfoCallback = std::move(cb); }
     void printDocument();
 
     // --- IPdfViewer Studio Stubs / Delegations ---
@@ -147,9 +160,16 @@ public:
 
     void setEditorOverlay(QWidget *overlay);
     QWidget *editorOverlay() const { return m_editorOverlay; }
-    bool save() override { return false; }
+    bool save() override;
     bool saveAs(const QString &targetFilePath) override;
-    bool isModified() const override { return false; }
+    bool isModified() const override { return m_formModified; }
+    void flushPendingEdits() override;
+
+    /**
+     * @brief Marks this viewer as an embedded read-only preview (e.g. inside OfficeViewer).
+     * @param readOnly True to suppress AcroForm/signature banners and PDF signing context actions.
+     */
+    void setEmbeddedReadOnlyMode(bool readOnly);
     bool saveCurrentPageAsPdf(const QString &, QString * = nullptr) override;
     bool saveCurrentPageAsImage(const QString &outputPath, const QString &format = QStringLiteral("PNG"), int dpi = 300, QString *errorMsg = nullptr);
     void undo() override {}
@@ -164,10 +184,24 @@ signals:
     void outlineAvailabilityChanged(bool available);
     void selectionChanged(bool hasSelection);
     void requestStudio();
-    void savePageAsPdfRequested();
+
+    /**
+     * @brief Emitted when the user initiates signing from the View banner or context menu.
+     */
+    void signDocumentRequested();
+
+    /**
+     * @brief Emitted when the user initiates signature verification or cryptographic signing from View.
+     */
+    void cryptoSignatureRequested();
+
+    /**
+     * @brief Emitted when the user clicks an AcroForm signature field or triggers banner signing targeting a signature box.
+     * @param pageIndex 0-based page index containing the signature field.
+     * @param normalizedRect Normalized [0..1] signature field rectangle in unrotated page space.
+     */
+    void signatureFieldClicked(int pageIndex, const QRectF &normalizedRect);
     void savePageAsImageRequested();
-    void saveAsRequested();
-    void exportRequested();
     void scanTextRequested();
     void scanSnippetRequested(const QImage &snippet);
 
@@ -180,6 +214,8 @@ private slots:
     void onTocItemActivated(const QModelIndex &index);
     void onCanvasPageScrolled(int pageIndex);
     void onCanvasSelectionChanged(bool hasSelection);
+    void toggleThumbnailStrip();
+    void onThumbnailClicked(QListWidgetItem *item);
 
 private:
     void populateOutline();
@@ -190,7 +226,54 @@ private:
     void showHud(bool autoHide = true);
     void hideHud();
 
+    /**
+     * @brief Populates lightweight placeholder entries in the thumbnail strip for all pages.
+     */
+    void rebuildThumbnailList();
+
+    /**
+     * @brief Lazily renders thumbnails only for items currently visible in the horizontal strip viewport.
+     */
+    void renderVisibleThumbnails();
+
+    /**
+     * @brief Synchronizes the active highlight in the thumbnail strip with @p pageIndex.
+     */
+    void syncThumbnailSelection(int pageIndex);
+
+    /**
+     * @brief Closes the floating thumbnail strip overlay if currently open.
+     */
+    void hideThumbnailStrip();
+
+    /**
+     * @brief Updates the Okular-style AcroForm banner text and action buttons to match current state.
+     */
+    void updateFormBannerState(const QString &statusOverride = QString());
+
+    /**
+     * @brief Activates or deactivates direct AcroForm filling mode in View.
+     */
+    void setFormFillingMode(bool active);
+
+    /**
+     * @brief Saves form changes directly (or prompts Save As if the file is read-only).
+     */
+    void onSaveFormClicked();
+
+    /**
+     * @brief Prompts the user for a target PDF path and saves the filled form there.
+     * @return True if a destination path was selected and the file was saved successfully.
+     */
+    bool onSaveFormAsClicked();
+
+    /**
+     * @brief Exits form-filling mode, prompting to save or discard if fields were modified.
+     */
+    void onCloseFormClicked();
+
     QString m_filePath;
+    QString m_extractedP7mTempPath;
     std::unique_ptr<Poppler::Document> m_doc;
     int m_currentPage = 0;
     int m_pageCount = 0;
@@ -219,16 +302,42 @@ private:
 
     // Floating HUD Navigation Capsule
     QWidget *m_hudPill = nullptr;
+    QToolButton *m_btnThumbnails = nullptr;
     QToolButton *m_btnPrev = nullptr;
     QLabel *m_lblPageText = nullptr;
     QSpinBox *m_spinPage = nullptr;
     QLabel *m_lblPageCount = nullptr;
     QToolButton *m_btnNext = nullptr;
 
+    // Floating Horizontal Page Thumbnail Strip (anchored above m_hudPill)
+    QWidget *m_thumbStripPanel = nullptr;
+    QListWidget *m_thumbList = nullptr;
+    bool m_thumbnailsPopulated = false;
+
     QGraphicsOpacityEffect *m_hudOpacity = nullptr;
     QPropertyAnimation *m_hudAnim = nullptr;
     QTimer *m_hudTimer = nullptr;
 
     bool m_isEditMode = false;
+    bool m_lastLoadCancelledByUser = false;
+    QString m_activePassword;
+    QString m_nextLoadPassword;
     QWidget *m_editorOverlay = nullptr;
+    std::function<void()> m_showInfoCallback;
+
+    // Okular-style interactive AcroForm banner and state
+    QFrame *m_formBanner = nullptr;
+    QLabel *m_lblFormBanner = nullptr;
+    QPushButton *m_btnFillForm = nullptr;
+    QPushButton *m_btnSignForm = nullptr;
+    QPushButton *m_btnVerifySigs = nullptr;
+    QPushButton *m_btnSaveForm = nullptr;
+    QPushButton *m_btnSaveFormAs = nullptr;
+    QPushButton *m_btnCloseForm = nullptr;
+    QToolButton *m_btnDismissFormBanner = nullptr;
+    bool m_hasInteractiveForms = false;
+    bool m_hasSignatureFields = false;
+    bool m_formFillingActive = false;
+    bool m_formModified = false;
+    bool m_embeddedReadOnly = false;
 };

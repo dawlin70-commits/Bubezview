@@ -135,12 +135,27 @@ public:
                                   double scaleY);
 
     /**
+     * @brief Maps a Poppler normalized [0..1] unrotated page rectangle into rendered page pixel coordinates.
+     * @param normRect Normalized rectangle in unrotated page space.
+     * @param pagePixelSize Rendered page dimensions in logical pixels.
+     * @param rotationDegrees Clockwise page rotation in degrees (0, 90, 180, or 270).
+     * @return Pixel rectangle relative to the page top-left corner.
+     */
+    static QRect mapNormalizedRectToPixels(const QRectF &normRect,
+                                           const QSize &pagePixelSize,
+                                           int rotationDegrees = 0);
+
+    /**
      * @brief Renders interactive visual dashed boundaries over interactive AcroForms fields.
+     * @param painter Active QPainter translated to the page origin.
+     * @param formFields Form fields extracted from Poppler for the active page.
+     * @param pagePixelSize Rendered page dimensions in logical pixels.
+     * @param rotationDegrees Clockwise page rotation in degrees (0, 90, 180, or 270).
      */
     static void drawAcroFormHighlights(QPainter &painter,
                                        const std::vector<std::unique_ptr<Poppler::FormField>> &formFields,
-                                       double scaleX,
-                                       double scaleY);
+                                       const QSize &pagePixelSize,
+                                       int rotationDegrees = 0);
 
     /**
      * @brief Finds the text box closest to the specified canvas coordinate.

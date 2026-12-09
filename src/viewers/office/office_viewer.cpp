@@ -1,7 +1,11 @@
 #include "office_viewer.h"
 #include "core/interfaces/i_pdf_viewer.h"
 #include "core/services/plugin_manager.h"
+#include "core/services/preload_cache_manager.h"
 #include "theme_manager.h"
+#ifdef HAVE_POPPLER_QT6
+#include "pdf_base_viewer.h"
+#endif
 #ifdef HAVE_LIBARCHIVE
 #include <archive.h>
 #include <archive_entry.h>
@@ -17,14 +21,20 @@
 #include <QMessageBox>
 #include <QStandardPaths>
 #include <QDateTime>
+#include <QCryptographicHash>
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QUrl>
 #include <QDebug>
+
+namespace {
 
 /**
  * @brief Fast single-pass word counter operating on a QStringView.
  * Avoids any heap allocation or regex overhead by iterating through code points
  * and tracking transitions between whitespace and non-whitespace characters.
  */
-static inline int countWordsFast(QStringView sv)
+inline int countWordsFast(QStringView sv)
 {
     int count = 0;
     bool inWord = false;
@@ -39,15 +49,281 @@ static inline int countWordsFast(QStringView sv)
     return count;
 }
 
-// --- OfficeConvertWorker Implementation ---
-// Executes LibreOffice in a separate background thread with '--headless --convert-to pdf'
-// to avoid freezing the GUI during complex conversions. Supports graceful atomic cancellation.
-OfficeConvertWorker::OfficeConvertWorker(const QString &sourcePath, QObject *parent)
-    : QThread(parent)
-    , m_sourcePath(sourcePath)
+/**
+ * @brief Returns a per-process temporary workspace root for converted Office PDFs and LibreOffice profile.
+ * Isolating by PID prevents concurrent BubezView instances from deleting each other's cache or clashing on locks.
+ */
+QString sessionTempRoot()
 {
+    return QStandardPaths::writableLocation(QStandardPaths::TempLocation) +
+           QStringLiteral("/bubez_office_pdf_%1").arg(QCoreApplication::applicationPid());
 }
 
+/**
+ * @brief Returns a collision-free output directory for a given source file using a short SHA-1 hash of its path.
+ */
+QString cacheDirForFile(const QString &absFilePath)
+{
+    const QByteArray hash = QCryptographicHash::hash(absFilePath.toUtf8(), QCryptographicHash::Sha1).toHex().left(12);
+    return sessionTempRoot() + QStringLiteral("/cache_") + QString::fromLatin1(hash);
+}
+
+/**
+ * @brief Returns the reusable per-session LibreOffice user profile directory.
+ */
+QString libreOfficeProfileDir()
+{
+    return sessionTempRoot() + QStringLiteral("/lo_profile");
+}
+
+/**
+ * @brief Returns a separate per-session LibreOffice user profile directory for background prefetching
+ *        so prefetch conversions never contend on locks with foreground conversions.
+ */
+QString libreOfficePrefetchProfileDir()
+{
+    return sessionTempRoot() + QStringLiteral("/lo_profile_prefetch");
+}
+
+/**
+ * @brief Dynamically locates the LibreOffice executable (libreoffice or soffice).
+ */
+QString findLibreOfficeExecutable()
+{
+    QString bin = QStandardPaths::findExecutable(QStringLiteral("libreoffice"));
+    if (bin.isEmpty()) {
+        bin = QStandardPaths::findExecutable(QStringLiteral("soffice"));
+    }
+    return bin;
+}
+
+/**
+ * @brief Checks whether @p filePath is an Office document suitable for headless LibreOffice prefetching.
+ */
+bool isLibreOfficeConvertibleFile(const QString &filePath)
+{
+    const QString ext = QFileInfo(filePath).suffix().toLower();
+    if (ext == QLatin1String("pptx") || ext == QLatin1String("ppt") || ext == QLatin1String("odp")) {
+        return true;
+    }
+    if (!ThemeManager::useLibreOffice()) {
+        return false;
+    }
+    return ext == QLatin1String("docx") || ext == QLatin1String("doc") ||
+           ext == QLatin1String("odt")  || ext == QLatin1String("xlsx") ||
+           ext == QLatin1String("xls")  || ext == QLatin1String("ods") ||
+           ext == QLatin1String("rtf");
+}
+
+/**
+ * @brief Lightweight single-slot background queue that pre-converts adjacent (+1 / -1) Office files
+ *        into the per-session /tmp cache while the user views the current file.
+ */
+class OfficePrefetchController : public QObject
+{
+public:
+    static OfficePrefetchController &instance()
+    {
+        static OfficePrefetchController s_inst;
+        return s_inst;
+    }
+
+    void schedule(const QStringList &siblingFiles, int currentIndex)
+    {
+        if (m_shuttingDown || siblingFiles.isEmpty() || currentIndex < 0) return;
+        if (!PreloadCacheManager::instance().isEnabled() ||
+            PreloadCacheManager::instance().prefetchDistance() <= 0) {
+            return;
+        }
+        if (findLibreOfficeExecutable().isEmpty()) return;
+
+        // Collect immediate adjacent (+1, then -1) Office files not yet freshly cached
+        QStringList candidates;
+        const int nextIdx = currentIndex + 1;
+        const int prevIdx = currentIndex - 1;
+        if (nextIdx >= 0 && nextIdx < siblingFiles.size()) candidates.append(siblingFiles.at(nextIdx));
+        if (prevIdx >= 0 && prevIdx < siblingFiles.size()) candidates.append(siblingFiles.at(prevIdx));
+
+        m_queue.clear();
+        for (const QString &rawPath : candidates) {
+            const QFileInfo fi(rawPath);
+            if (!fi.exists() || !fi.isFile()) continue;
+            const QString absPath = fi.absoluteFilePath();
+            if (!isLibreOfficeConvertibleFile(absPath)) continue;
+
+            const QString expectedPdf = cacheDirForFile(absPath) + QLatin1Char('/') +
+                                        fi.completeBaseName() + QStringLiteral(".pdf");
+            if (QFile::exists(expectedPdf) && QFileInfo(expectedPdf).lastModified() >= fi.lastModified()) {
+                continue; // Already freshly cached
+            }
+            if (absPath == m_activePath) {
+                continue; // Already being prefetched right now
+            }
+            m_queue.append(absPath);
+        }
+
+        // If an active prefetch is for a file no longer adjacent, cancel it to free CPU
+        if (m_worker && !m_activePath.isEmpty() && !candidates.contains(m_activePath)) {
+            stopActiveWorker();
+        }
+
+        if (!m_foregroundBusy && !m_worker) {
+            startNext();
+        }
+    }
+
+    void cancelForPath(const QString &absPath)
+    {
+        m_queue.removeAll(absPath);
+        if (m_worker && m_activePath == absPath) {
+            stopActiveWorker();
+        }
+    }
+
+    void setForegroundBusy(bool busy)
+    {
+        m_foregroundBusy = busy;
+        if (!busy && !m_shuttingDown && !m_worker && !m_queue.isEmpty()) {
+            startNext();
+        }
+    }
+
+    void shutdown()
+    {
+        m_shuttingDown = true;
+        m_queue.clear();
+        stopActiveWorker();
+
+        const QString rootDir = sessionTempRoot();
+        if (QDir(rootDir).exists()) {
+            QDir(rootDir).removeRecursively();
+        }
+    }
+
+private:
+    OfficePrefetchController()
+        : QObject(nullptr)
+    {
+        if (auto *app = QCoreApplication::instance()) {
+            connect(app, &QCoreApplication::aboutToQuit, this, [this]() {
+                shutdown();
+            });
+        }
+    }
+
+    ~OfficePrefetchController() override
+    {
+        shutdown();
+    }
+
+    void stopActiveWorker()
+    {
+        if (m_worker) {
+            m_worker->disconnect(this);
+            m_worker->cancel();
+            m_worker->wait();
+            delete m_worker.data();
+            m_worker = nullptr;
+        }
+        m_activePath.clear();
+    }
+
+    void startNext()
+    {
+        if (m_shuttingDown || m_foregroundBusy || m_worker || m_queue.isEmpty()) return;
+
+        while (!m_queue.isEmpty()) {
+            const QString nextPath = m_queue.takeFirst();
+            const QFileInfo fi(nextPath);
+            if (!fi.exists()) continue;
+
+            const QString outDir = cacheDirForFile(nextPath);
+            const QString expectedPdf = outDir + QLatin1Char('/') + fi.completeBaseName() + QStringLiteral(".pdf");
+            if (QFile::exists(expectedPdf) && QFileInfo(expectedPdf).lastModified() >= fi.lastModified()) {
+                continue;
+            }
+
+            m_activePath = nextPath;
+            m_worker = new OfficeConvertWorker(nextPath, outDir, libreOfficePrefetchProfileDir(), this);
+            auto onDone = [this](const QString &, const QString &) {
+                if (m_worker) {
+                    m_worker->wait();
+                    delete m_worker.data();
+                    m_worker = nullptr;
+                }
+                m_activePath.clear();
+                if (!m_shuttingDown && !m_foregroundBusy) {
+                    startNext();
+                }
+            };
+            connect(m_worker, &OfficeConvertWorker::conversionFinished, this, onDone);
+            connect(m_worker, &OfficeConvertWorker::conversionFailed, this, onDone);
+            m_worker->start(QThread::LowPriority);
+            return;
+        }
+    }
+
+    QStringList m_queue;
+    QString m_activePath;
+    QPointer<OfficeConvertWorker> m_worker;
+    bool m_foregroundBusy = false;
+    bool m_shuttingDown = false;
+};
+
+struct HtmlThemeColors {
+    QString bg;
+    QString fg;
+    QString heading;
+    QString muted;
+    QString border;
+    QString rowEven;
+    QString rowHeaderBg;
+};
+
+/**
+ * @brief Returns theme-appropriate colors for internal HTML fallback renderers.
+ */
+HtmlThemeColors currentHtmlColors()
+{
+    const ThemePreset preset = ThemeManager::effectivePreset(ThemeManager::currentPreset());
+    if (ThemeManager::isDark(preset)) {
+        return {
+            QStringLiteral("#1b1e20"),
+            QStringLiteral("#e2e8f0"),
+            QStringLiteral("#38bdf8"),
+            QStringLiteral("#94a3b8"),
+            QStringLiteral("#334155"),
+            QStringLiteral("#232629"),
+            QStringLiteral("#27272a")
+        };
+    }
+    return {
+        QStringLiteral("#ffffff"),
+        QStringLiteral("#1d1d1f"),
+        QStringLiteral("#0284c7"),
+        QStringLiteral("#64748b"),
+        QStringLiteral("#cbd5e1"),
+        QStringLiteral("#f8fafc"),
+        QStringLiteral("#f1f5f9")
+    };
+}
+
+} // namespace
+
+// --- OfficeConvertWorker Implementation ---
+// Executes LibreOffice in a separate background thread with an isolated user profile
+// ('-env:UserInstallation') and fast-start flags so conversions succeed even when
+// desktop LibreOffice is already open, with atomic cancellation and a 30s timeout.
+OfficeConvertWorker::OfficeConvertWorker(const QString &sourcePath,
+                                         const QString &outDir,
+                                         const QString &profileDir,
+                                         QObject *parent)
+    : QThread(parent)
+    , m_sourcePath(sourcePath)
+    , m_outDir(outDir)
+    , m_profileDir(profileDir)
+{
+}
 
 void OfficeConvertWorker::cancel()
 {
@@ -58,49 +334,70 @@ void OfficeConvertWorker::run()
 {
     if (m_cancelled.load(std::memory_order_acquire) || m_sourcePath.isEmpty()) return;
 
-    QString outDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation) + "/bubez_office_pdf";
-    QDir().mkpath(outDir);
+    QDir().mkpath(m_outDir);
+    QDir().mkpath(m_profileDir);
 
-    QFileInfo fi(m_sourcePath);
-    QString expectedPdf = outDir + "/" + fi.completeBaseName() + ".pdf";
+    const QFileInfo fi(m_sourcePath);
+    const QString expectedPdf = m_outDir + QLatin1Char('/') + fi.completeBaseName() + QStringLiteral(".pdf");
 
     // Remove stale file if any
     if (QFile::exists(expectedPdf)) {
         QFile::remove(expectedPdf);
     }
 
-    QString loBin = QStandardPaths::findExecutable("libreoffice");
-    if (loBin.isEmpty()) loBin = QStandardPaths::findExecutable("soffice");
+    const QString loBin = findLibreOfficeExecutable();
     if (loBin.isEmpty()) {
         emit conversionFailed(m_sourcePath, tr("LibreOffice not found or cannot be launched."));
         return;
     }
 
+    // Use an isolated per-session user profile so headless conversion never collides
+    // with an already-running desktop LibreOffice instance.
+    const QString profileUrl = QUrl::fromLocalFile(m_profileDir).toString();
+
     QProcess proc;
     QStringList args;
-    args << "--headless" << "--convert-to" << "pdf" << "--outdir" << outDir << m_sourcePath;
+    args << QStringLiteral("--headless")
+         << QStringLiteral("--nologo")
+         << QStringLiteral("--nodefault")
+         << QStringLiteral("--norestore")
+         << QStringLiteral("--nolockcheck")
+         << QStringLiteral("--nofirststartwizard")
+         << QStringLiteral("-env:UserInstallation=%1").arg(profileUrl)
+         << QStringLiteral("--convert-to") << QStringLiteral("pdf")
+         << QStringLiteral("--outdir") << m_outDir
+         << m_sourcePath;
 
     proc.start(loBin, args);
-    if (!proc.waitForStarted(2000)) {
+    if (!proc.waitForStarted(3000)) {
         emit conversionFailed(m_sourcePath, tr("Unable to launch LibreOffice."));
         return;
     }
 
-    // Wait for conversion with responsive cancellation check on the owning thread
+    // Wait for conversion with responsive cancellation check and a 30s safety timeout
+    constexpr qint64 kConversionTimeoutMs = 30000;
+    QElapsedTimer timer;
+    timer.start();
     while (!proc.waitForFinished(50)) {
         if (m_cancelled.load(std::memory_order_acquire)) {
             proc.kill();
-            proc.waitForFinished(300);
+            proc.waitForFinished(500);
+            return;
+        }
+        if (timer.elapsed() >= kConversionTimeoutMs) {
+            proc.kill();
+            proc.waitForFinished(500);
+            emit conversionFailed(m_sourcePath, tr("LibreOffice conversion timed out (the file may be corrupted or password-protected)."));
             return;
         }
     }
 
     if (m_cancelled.load(std::memory_order_acquire)) return;
 
-    if (proc.exitCode() == 0 && QFile::exists(expectedPdf)) {
+    if (proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0 && QFile::exists(expectedPdf)) {
         emit conversionFinished(m_sourcePath, expectedPdf);
     } else {
-        QString err = QString::fromUtf8(proc.readAllStandardError());
+        const QString err = QString::fromUtf8(proc.readAllStandardError()).trimmed();
         emit conversionFailed(m_sourcePath, err.isEmpty() ? tr("Conversion failed.") : err);
     }
 }
@@ -118,12 +415,7 @@ OfficeViewer::OfficeViewer(QWidget *parent)
 OfficeViewer::~OfficeViewer()
 {
     clear();
-
-    // Clean up temporary converted office PDFs on exit to prevent /tmp accumulation
-    QString outDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation) + QStringLiteral("/bubez_office_pdf");
-    if (QDir(outDir).exists()) {
-        QDir(outDir).removeRecursively();
-    }
+    OfficePrefetchController::instance().shutdown();
 }
 
 void OfficeViewer::setupUi()
@@ -197,14 +489,9 @@ void OfficeViewer::setupUi()
     loadLayout->addWidget(m_lblLoading);
     m_stack->addWidget(m_loadingWidget);
 
-    // View 1: High-Definition PDF Viewer (Poppler via plugin)
-    auto *viewer = PluginManager::instance().createViewer(FileCategory::Pdf, m_stack);
-    m_pdfViewer = dynamic_cast<IPdfViewer*>(viewer);
-    if (m_pdfViewer) {
-        m_stack->addWidget(m_pdfViewer->widget());
-    } else {
-        m_stack->addWidget(new QWidget(m_stack));
-    }
+    // View 1: High-Definition PDF Viewer (lazily initialized on first PDF display via ensurePdfViewer())
+    m_pdfViewer = nullptr;
+    m_stack->addWidget(new QWidget(m_stack));
 
     // View 2: Internal Fallback QTextBrowser
     m_textBrowser = new QTextBrowser(m_stack);
@@ -217,11 +504,47 @@ void OfficeViewer::setupUi()
     updateTheme();
 }
 
+IPdfViewer *OfficeViewer::ensurePdfViewer()
+{
+    if (m_pdfViewer) {
+        return m_pdfViewer;
+    }
+
+#ifdef HAVE_POPPLER_QT6
+    // Prefer the built-in lightweight Core Poppler viewer so LibreOffice previews work
+    // immediately even when optional Edit Studio plugins (.so) are not installed.
+    auto *basePdf = new PdfBaseViewer(m_stack);
+    basePdf->setEmbeddedReadOnlyMode(true);
+    m_pdfViewer = basePdf;
+#else
+    if (IViewerWidget *v = PluginManager::instance().createViewer(FileCategory::Pdf, m_stack)) {
+        m_pdfViewer = dynamic_cast<IPdfViewer*>(v);
+        if (!m_pdfViewer) {
+            delete v;
+        }
+    }
+#endif
+
+    if (m_pdfViewer) {
+        QWidget *oldW = m_stack->widget(1);
+        m_stack->removeWidget(oldW);
+        delete oldW;
+        m_stack->insertWidget(1, m_pdfViewer->widget());
+        m_pdfViewer->updateTheme();
+    }
+    return m_pdfViewer;
+}
+
 void OfficeViewer::setEditMode(bool editMode)
 {
     if (m_pdfViewer) {
         m_pdfViewer->setEditMode(editMode);
     }
+}
+
+void OfficeViewer::prefetchAdjacentOfficeFiles(const QStringList &siblingFiles, int currentIndex)
+{
+    OfficePrefetchController::instance().schedule(siblingFiles, currentIndex);
 }
 
 void OfficeViewer::updateTheme()
@@ -318,8 +641,8 @@ bool OfficeViewer::loadFile(const QString &filePath)
     m_currentFilePath = fi.absoluteFilePath();
     m_lblDocInfo->setText("📄 " + fi.fileName());
 
-    QString outDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation) + "/bubez_office_pdf";
-    QString expectedPdf = outDir + "/" + fi.completeBaseName() + ".pdf";
+    const QString outDir = cacheDirForFile(m_currentFilePath);
+    const QString expectedPdf = outDir + QLatin1Char('/') + fi.completeBaseName() + QStringLiteral(".pdf");
 
     // 1. If LibreOffice mode is active (or if it's a presentation format pptx/ppt/odp) and cached converted PDF is ready, load it immediately!
     QString ext = fi.suffix().toLower();
@@ -336,20 +659,10 @@ bool OfficeViewer::loadFile(const QString &filePath)
 #endif
 
     if (tryLibreOffice && QFile::exists(expectedPdf) && QFileInfo(expectedPdf).lastModified() >= fi.lastModified()) {
-        if (!m_pdfViewer) {
-            auto *v = PluginManager::instance().createViewer(FileCategory::Pdf, m_stack);
-            m_pdfViewer = dynamic_cast<IPdfViewer*>(v);
-            if (m_pdfViewer) {
-                QWidget *oldW = m_stack->widget(1);
-                m_stack->removeWidget(oldW);
-                delete oldW;
-                m_stack->insertWidget(1, m_pdfViewer->widget());
-            }
-        }
-        if (m_pdfViewer && m_pdfViewer->loadFile(expectedPdf)) {
+        if (IPdfViewer *pdf = ensurePdfViewer(); pdf && pdf->loadFile(expectedPdf)) {
             m_convertedPdfPath = expectedPdf;
             m_isPdfMode = true;
-            m_stack->setCurrentWidget(m_pdfViewer->widget());
+            m_stack->setCurrentWidget(pdf->widget());
             return true;
         }
     }
@@ -369,15 +682,18 @@ bool OfficeViewer::loadFile(const QString &filePath)
     }
 
     // 3. If LibreOffice conversion is requested or required, launch background convert worker
+    bool workerStarted = false;
     if (tryLibreOffice) {
-        static bool s_hasLo = !QStandardPaths::findExecutable("libreoffice").isEmpty() ||
-                              !QStandardPaths::findExecutable("soffice").isEmpty();
-        if (s_hasLo) {
-            m_worker = new OfficeConvertWorker(m_currentFilePath, nullptr);
+        if (!findLibreOfficeExecutable().isEmpty()) {
+            // Cancel any in-flight prefetch for this exact file to avoid concurrent writes to the same PDF
+            OfficePrefetchController::instance().cancelForPath(m_currentFilePath);
+            OfficePrefetchController::instance().setForegroundBusy(true);
+            // Owned directly by OfficeViewer and deterministically cleaned up in clear()
+            m_worker = new OfficeConvertWorker(m_currentFilePath, outDir, libreOfficeProfileDir(), this);
             connect(m_worker, &OfficeConvertWorker::conversionFinished, this, &OfficeViewer::onConversionFinished);
             connect(m_worker, &OfficeConvertWorker::conversionFailed, this, &OfficeViewer::onConversionFailed);
-            connect(m_worker, &QThread::finished, m_worker, &QObject::deleteLater);
             m_worker->start();
+            workerStarted = true;
         } else {
 #ifndef ENABLE_INTERNAL_OFFICE
             m_lblLoading->setText(tr("⚠️ LibreOffice is not installed and the Internal Office module is disabled.<br>Please install LibreOffice or enable the internal module in Settings → Extensions."));
@@ -392,7 +708,7 @@ bool OfficeViewer::loadFile(const QString &filePath)
         }
     }
 
-    return parsed || isPresentation;
+    return parsed || isPresentation || workerStarted;
 }
 
 bool OfficeViewer::loadFileInternal(const QString &filePath)
@@ -451,33 +767,30 @@ bool OfficeViewer::parseInternal(const QString &filePath)
 
 void OfficeViewer::onConversionFinished(const QString &sourcePath, const QString &pdfPath)
 {
+    OfficePrefetchController::instance().setForegroundBusy(false);
     if (sourcePath != m_currentFilePath) return;
 
     m_convertedPdfPath = pdfPath;
-    if (!m_pdfViewer) {
-        auto *v = PluginManager::instance().createViewer(FileCategory::Pdf, m_stack);
-        m_pdfViewer = dynamic_cast<IPdfViewer*>(v);
-        if (m_pdfViewer) {
-            QWidget *oldW = m_stack->widget(1);
-            m_stack->removeWidget(oldW);
-            delete oldW;
-            m_stack->insertWidget(1, m_pdfViewer->widget());
-        }
-    }
-    if (m_pdfViewer && m_pdfViewer->loadFile(pdfPath)) {
+    if (IPdfViewer *pdf = ensurePdfViewer(); pdf && pdf->loadFile(pdfPath)) {
         m_isPdfMode = true;
-        m_stack->setCurrentWidget(m_pdfViewer->widget());
+        m_stack->setCurrentWidget(pdf->widget());
+    } else if (m_stack->currentWidget() == m_loadingWidget) {
+        m_lblLoading->setText(tr("⚠️ Document converted to PDF, but no PDF viewer engine is available."));
     }
 }
 
 void OfficeViewer::onConversionFailed(const QString &sourcePath, const QString &errorMsg)
 {
-    Q_UNUSED(errorMsg);
+    OfficePrefetchController::instance().setForegroundBusy(false);
     if (sourcePath != m_currentFilePath) return;
 
     if (m_stack->currentWidget() == m_loadingWidget) {
-        parseInternal(m_currentFilePath);
-        m_stack->setCurrentWidget(m_textBrowser);
+        if (parseInternal(m_currentFilePath)) {
+            m_stack->setCurrentWidget(m_textBrowser);
+        } else {
+            m_lblLoading->setText(tr("⚠️ Unable to convert document with LibreOffice.<br>%1").arg(errorMsg.toHtmlEscaped()));
+            m_stack->setCurrentWidget(m_loadingWidget);
+        }
     }
 }
 
@@ -485,8 +798,7 @@ void OfficeViewer::onOpenInLibreOffice()
 {
     if (m_currentFilePath.isEmpty()) return;
 
-    QString bin = QStandardPaths::findExecutable("libreoffice");
-    if (bin.isEmpty()) bin = QStandardPaths::findExecutable("soffice");
+    const QString bin = findLibreOfficeExecutable();
     if (!bin.isEmpty()) {
         QProcess::startDetached(bin, QStringList() << m_currentFilePath);
     } else {
@@ -537,27 +849,40 @@ void OfficeViewer::onExtractImages()
 
     struct archive_entry *entry;
     int count = 0;
+    constexpr la_int64_t kMaxImageBytes = 64LL * 1024 * 1024; // 64 MB safety cap per image
     while (archive_read_next_header(a, &entry) == ARCHIVE_OK) {
-        QString p = QString::fromUtf8(archive_entry_pathname(entry));
-        if (p.startsWith("word/media/") || p.startsWith("ppt/media/") || p.startsWith("Pictures/")) {
-            QFileInfo entryFi(p);
-            QString outName = entryFi.fileName();
-            if (!outName.isEmpty()) {
-                QString outPath = targetDir + "/" + outName;
-                QFile outFile(outPath);
-                if (outFile.open(QIODevice::WriteOnly)) {
-                    la_int64_t size = archive_entry_size(entry);
-                    if (size > 0) {
-                        QByteArray b(size, Qt::Uninitialized);
-                        archive_read_data(a, b.data(), size);
-                        outFile.write(b);
-                    }
-                    outFile.close();
+        const char *rawPath = archive_entry_pathname(entry);
+        if (!rawPath) continue;
+        const QString p = QString::fromUtf8(rawPath);
+        if (p.startsWith(QLatin1String("word/media/")) ||
+            p.startsWith(QLatin1String("ppt/media/")) ||
+            p.startsWith(QLatin1String("xl/media/")) ||
+            p.startsWith(QLatin1String("Pictures/"))) {
+            const QString outName = QFileInfo(p).fileName();
+            if (outName.isEmpty() || outName == QLatin1String(".") || outName == QLatin1String("..")) {
+                continue;
+            }
+            const QString outPath = QDir(targetDir).filePath(outName);
+            QFile outFile(outPath);
+            if (outFile.open(QIODevice::WriteOnly)) {
+                char buf[16384];
+                la_int64_t written = 0;
+                ssize_t r = 0;
+                while ((r = archive_read_data(a, buf, sizeof(buf))) > 0) {
+                    if (written + r > kMaxImageBytes) break;
+                    outFile.write(buf, r);
+                    written += r;
+                }
+                outFile.close();
+                if (written > 0) {
                     count++;
+                } else {
+                    QFile::remove(outPath);
                 }
             }
         }
     }
+    archive_read_close(a);
     archive_read_free(a);
 
     if (count > 0) {
@@ -579,6 +904,7 @@ void OfficeViewer::clear()
         delete m_worker.data();
         m_worker = nullptr;
     }
+    OfficePrefetchController::instance().setForegroundBusy(false);
 
     if (m_pdfViewer) m_pdfViewer->clear();
     m_textBrowser->clear();
@@ -668,15 +994,17 @@ bool OfficeViewer::parseDocx(const QString &filePath)
 QString OfficeViewer::parseWordXmlToHtml(const QByteArray &xmlData)
 {
     QXmlStreamReader xml(xmlData);
+    const HtmlThemeColors c = currentHtmlColors();
     QString html;
     html.reserve(32 * 1024);
-    html += "<html><head><style>"
-            "body { line-height: 1.6; color: #e2e8f0; max-width: 800px; margin: auto; }"
-            "h1, h2, h3 { color: #38bdf8; margin-top: 18px; margin-bottom: 8px; }"
-            "p { margin-bottom: 12px; }"
-            "table { border-collapse: collapse; width: 100%; margin: 16px 0; border: 1px solid #3f3f46; }"
-            "td, th { border: 1px solid #3f3f46; padding: 6px 10px; }"
-            "</style></head><body>";
+    html += QStringLiteral(
+                "<html><head><style>"
+                "body { line-height: 1.6; color: %1; background-color: %2; max-width: 800px; margin: auto; }"
+                "h1, h2, h3 { color: %3; margin-top: 18px; margin-bottom: 8px; }"
+                "p { margin-bottom: 12px; }"
+                "table { border-collapse: collapse; width: 100%; margin: 16px 0; border: 1px solid %4; }"
+                "td, th { border: 1px solid %4; padding: 6px 10px; }"
+                "</style></head><body>").arg(c.fg, c.bg, c.heading, c.border);
 
     bool isBold = false;
     bool isItalic = false;
@@ -751,13 +1079,15 @@ bool OfficeViewer::parseOdt(const QString &filePath)
 QString OfficeViewer::parseOdtXmlToHtml(const QByteArray &xmlData)
 {
     QXmlStreamReader xml(xmlData);
+    const HtmlThemeColors c = currentHtmlColors();
     QString html;
     html.reserve(32 * 1024);
-    html += "<html><head><style>"
-            "body { line-height: 1.6; color: #e2e8f0; max-width: 800px; margin: auto; }"
-            "h1, h2, h3 { color: #38bdf8; margin-top: 18px; margin-bottom: 8px; }"
-            "p { margin-bottom: 12px; }"
-            "</style></head><body>";
+    html += QStringLiteral(
+                "<html><head><style>"
+                "body { line-height: 1.6; color: %1; background-color: %2; max-width: 800px; margin: auto; }"
+                "h1, h2, h3 { color: %3; margin-top: 18px; margin-bottom: 8px; }"
+                "p { margin-bottom: 12px; }"
+                "</style></head><body>").arg(c.fg, c.bg, c.heading);
 
     m_wordCount = 0;
 
@@ -812,15 +1142,17 @@ QString OfficeViewer::parseSpreadsheetXmlToHtml(const QByteArray &sheetData, con
 
     // 2. Read sheet1
     QXmlStreamReader xml(sheetData);
+    const HtmlThemeColors c = currentHtmlColors();
     QString html;
     html.reserve(64 * 1024);
-    html += "<html><head><style>"
-            "body { background-color: #1b1e20; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 16px; }"
-            "table { border-collapse: collapse; border: 1px solid #3f3f46; margin: 8px 0; }"
-            "td, th { border: 1px solid #334155; padding: 6px 14px; white-space: nowrap; font-size: 13px; }"
-            "tr:nth-child(even) { background-color: #232629; }"
-            "tr:first-child { background-color: #27272a; font-weight: bold; color: #38bdf8; }"
-            "</style></head><body><table>";
+    html += QStringLiteral(
+                "<html><head><style>"
+                "body { background-color: %1; color: %2; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 16px; }"
+                "table { border-collapse: collapse; border: 1px solid %3; margin: 8px 0; }"
+                "td, th { border: 1px solid %3; padding: 6px 14px; white-space: nowrap; font-size: 13px; }"
+                "tr:nth-child(even) { background-color: %4; }"
+                "tr:first-child { background-color: %5; font-weight: bold; color: %6; }"
+                "</style></head><body><table>").arg(c.bg, c.fg, c.border, c.rowEven, c.rowHeaderBg, c.heading);
 
     int rowCount = 0;
     while (!xml.atEnd() && !xml.hasError()) {
@@ -880,16 +1212,18 @@ bool OfficeViewer::parseOds(const QString &filePath)
 QString OfficeViewer::parseOdsXmlToHtml(const QByteArray &xmlData)
 {
     QXmlStreamReader xml(xmlData);
+    const HtmlThemeColors c = currentHtmlColors();
     QString html;
     html.reserve(64 * 1024);
-    html += "<html><head><style>"
-            "body { background-color: #1b1e20; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 16px; }"
-            "table { border-collapse: collapse; margin: 12px 0; border: 1px solid #3f3f46; }"
-            "td, th { border: 1px solid #334155; padding: 6px 14px; white-space: nowrap; font-size: 13px; }"
-            "tr:nth-child(even) { background-color: #232629; }"
-            "tr:first-child { background-color: #27272a; font-weight: bold; color: #38bdf8; }"
-            "h2 { color: #38bdf8; margin: 20px 0 8px 0; font-size: 16px; }"
-            "</style></head><body>";
+    html += QStringLiteral(
+                "<html><head><style>"
+                "body { background-color: %1; color: %2; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 16px; }"
+                "table { border-collapse: collapse; margin: 12px 0; border: 1px solid %3; }"
+                "td, th { border: 1px solid %3; padding: 6px 14px; white-space: nowrap; font-size: 13px; }"
+                "tr:nth-child(even) { background-color: %4; }"
+                "tr:first-child { background-color: %5; font-weight: bold; color: %6; }"
+                "h2 { color: %6; margin: 20px 0 8px 0; font-size: 16px; }"
+                "</style></head><body>").arg(c.bg, c.fg, c.border, c.rowEven, c.rowHeaderBg, c.heading);
 
     m_wordCount = 0;
     bool inCell = false;
@@ -986,11 +1320,13 @@ bool OfficeViewer::parseOldDoc(const QString &filePath)
     QByteArray data = f.read(2 * 1024 * 1024);
     f.close();
 
-    QString html = "<html><head><style>"
-                   "body { font-family: 'Segoe UI', sans-serif; line-height: 1.6; color: #e2e8f0; padding: 24px; max-width: 850px; margin: auto; }"
-                   "h2 { color: #38bdf8; margin-top: 16px; margin-bottom: 8px; }"
-                   "p { margin-bottom: 12px; }"
-                   "</style></head><body>";
+    const HtmlThemeColors c = currentHtmlColors();
+    QString html = QStringLiteral(
+                       "<html><head><style>"
+                       "body { font-family: 'Segoe UI', sans-serif; line-height: 1.6; color: %1; background-color: %2; padding: 24px; max-width: 850px; margin: auto; }"
+                       "h2 { color: %3; margin-top: 16px; margin-bottom: 8px; }"
+                       "p { margin-bottom: 12px; }"
+                       "</style></head><body>").arg(c.fg, c.bg, c.heading);
 
     QStringList blocks;
     QString currentU16;
@@ -1036,17 +1372,14 @@ bool OfficeViewer::parseOldDoc(const QString &filePath)
     if (blocks.isEmpty()) return false;
 
     m_wordCount = 0;
+    static const QRegularExpression kLineBreakRx(QStringLiteral("[\\r\\n]+"));
     for (const QString &block : blocks) {
-        QStringList paragraphs = block.split(QRegularExpression("[\\r\\n]+"), Qt::SkipEmptyParts);
+        const QStringList paragraphs = block.split(kLineBreakRx, Qt::SkipEmptyParts);
         for (const QString &p : paragraphs) {
-            QString clean = p.trimmed();
+            const QString clean = p.trimmed();
             if (clean.length() < 3) continue;
-            if (clean.startsWith("Capitolo") || clean.startsWith("Relazione")) {
-                html += "<h2>" + clean.toHtmlEscaped() + "</h2>";
-            } else {
-                html += "<p>" + clean.toHtmlEscaped() + "</p>";
-            }
-            m_wordCount += clean.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts).size();
+            html += QStringLiteral("<p>") + clean.toHtmlEscaped() + QStringLiteral("</p>");
+            m_wordCount += countWordsFast(clean);
         }
     }
 
@@ -1065,10 +1398,12 @@ bool OfficeViewer::parseOldXls(const QString &filePath)
     QByteArray data = f.read(2 * 1024 * 1024);
     f.close();
 
-    QString html = "<html><head><style>"
-                   "body { background-color: #1b1e20; color: #e2e8f0; font-family: sans-serif; padding: 16px; }"
-                   "p { line-height: 1.5; }"
-                   "</style></head><body><h3>📄 Contenuto Rilevato (.xls)</h3>";
+    const HtmlThemeColors c = currentHtmlColors();
+    QString html = QStringLiteral(
+                       "<html><head><style>"
+                       "body { background-color: %1; color: %2; font-family: sans-serif; padding: 16px; }"
+                       "p { line-height: 1.5; }"
+                       "</style></head><body><h3>📄 %3</h3>").arg(c.bg, c.fg, tr("Detected Content (.xls)").toHtmlEscaped());
 
     QString currentWord;
     QStringList lines;
@@ -1146,38 +1481,48 @@ bool OfficeViewer::parseRtf(const QString &filePath)
     raw.replace("\\line", "\n");
     raw.replace("\\tab", "\t");
 
-    // Replace unicode escapes \u232\'e8 or \uXXXX
-    raw.replace(QRegularExpression("\\\\u([0-9]+)\\\\'[0-9a-fA-F]{2}"), "\\u\\1");
-    QRegularExpression uRegex("\\\\u([0-9]+)");
-    QRegularExpressionMatchIterator uIt = uRegex.globalMatch(raw);
-    while (uIt.hasNext()) {
-        QRegularExpressionMatch match = uIt.next();
-        int code = match.captured(1).toInt();
-        raw.replace(match.captured(0), QString(QChar(code)));
+    // Replace unicode escapes \u232\'e8 or \uXXXX in a single non-mutating pass
+    static const QRegularExpression kRtfUniFallbackRx(QStringLiteral("\\\\u(-?[0-9]+)\\\\'[0-9a-fA-F]{2}"));
+    raw.replace(kRtfUniFallbackRx, QStringLiteral("\\u\\1"));
+    static const QRegularExpression kRtfUniRx(QStringLiteral("\\\\u(-?[0-9]+)"));
+    {
+        QString decoded;
+        decoded.reserve(raw.size());
+        int lastPos = 0;
+        QRegularExpressionMatchIterator uIt = kRtfUniRx.globalMatch(raw);
+        while (uIt.hasNext()) {
+            const QRegularExpressionMatch match = uIt.next();
+            decoded.append(QStringView(raw).mid(lastPos, match.capturedStart() - lastPos));
+            int code = match.captured(1).toInt();
+            if (code < 0) code += 65536; // Signed 16-bit RTF Unicode encoding
+            decoded.append(QChar(static_cast<ushort>(code)));
+            lastPos = match.capturedEnd();
+        }
+        decoded.append(QStringView(raw).mid(lastPos));
+        raw = std::move(decoded);
     }
 
     // Remove remaining backslash commands \loch, \f5, \fs20, etc.
-    raw.remove(QRegularExpression("\\\\[a-zA-Z0-9]+"));
-    raw.remove("{");
-    raw.remove("}");
+    static const QRegularExpression kRtfCmdRx(QStringLiteral("\\\\[a-zA-Z0-9]+"));
+    raw.remove(kRtfCmdRx);
+    raw.remove(QLatin1Char('{'));
+    raw.remove(QLatin1Char('}'));
 
-    QStringList paragraphs = raw.split("\n", Qt::SkipEmptyParts);
-    QString html = "<html><head><style>"
-                   "body { font-family: 'Segoe UI', sans-serif; line-height: 1.6; color: #e2e8f0; padding: 24px; max-width: 850px; margin: auto; }"
-                   "h2 { color: #38bdf8; margin-top: 16px; margin-bottom: 8px; }"
-                   "p { margin-bottom: 12px; }"
-                   "</style></head><body>";
+    const QStringList paragraphs = raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    const HtmlThemeColors c = currentHtmlColors();
+    QString html = QStringLiteral(
+                       "<html><head><style>"
+                       "body { font-family: 'Segoe UI', sans-serif; line-height: 1.6; color: %1; background-color: %2; padding: 24px; max-width: 850px; margin: auto; }"
+                       "h2 { color: %3; margin-top: 16px; margin-bottom: 8px; }"
+                       "p { margin-bottom: 12px; }"
+                       "</style></head><body>").arg(c.fg, c.bg, c.heading);
 
     m_wordCount = 0;
     for (const QString &p : paragraphs) {
-        QString clean = p.trimmed();
-        if (clean.isEmpty() || clean.length() <= 1) continue;
-        if (clean.startsWith("Capitolo") || clean.startsWith("Relazione")) {
-            html += "<h2>" + clean.toHtmlEscaped() + "</h2>";
-        } else {
-            html += "<p>" + clean.toHtmlEscaped() + "</p>";
-        }
-        m_wordCount += clean.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts).size();
+        const QString clean = p.trimmed();
+        if (clean.length() <= 1) continue;
+        html += QStringLiteral("<p>") + clean.toHtmlEscaped() + QStringLiteral("</p>");
+        m_wordCount += countWordsFast(clean);
     }
     html += "</body></html>";
 
@@ -1268,25 +1613,27 @@ bool OfficeViewer::parseEpub(const QString &filePath)
         }
     }
 
+    const HtmlThemeColors c = currentHtmlColors();
     QString fullHtml;
     fullHtml.reserve(256 * 1024);
-    fullHtml += "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><style>"
-                "body { font-family: 'Segoe UI', 'Ubuntu', sans-serif; line-height: 1.6; color: #e2e8f0; background-color: #1b1e20; padding: 28px 36px; max-width: 820px; margin: auto; }"
-                ".header { text-align: center; border-bottom: 2px solid #334155; padding-bottom: 20px; margin-bottom: 30px; }"
-                ".book-title { font-size: 26px; font-weight: bold; color: #38bdf8; margin-bottom: 6px; }"
-                ".book-author { font-size: 16px; color: #94a3b8; margin-bottom: 16px; }"
-                ".cover-box { margin: 15px auto; max-width: 280px; }"
-                ".cover-img { width: 100%; border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.5); }"
-                "h1, h2, h3 { color: #60a5fa; margin-top: 24px; margin-bottom: 12px; }"
-                "p { margin-bottom: 14px; text-align: justify; font-size: 14px; }"
-                "img { max-width: 100%; height: auto; display: block; margin: 16px auto; border-radius: 4px; }"
-                "</style></head><body>";
+    fullHtml += QStringLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><style>"
+                    "body { font-family: 'Segoe UI', 'Ubuntu', sans-serif; line-height: 1.6; color: %1; background-color: %2; padding: 28px 36px; max-width: 820px; margin: auto; }"
+                    ".header { text-align: center; border-bottom: 2px solid %3; padding-bottom: 20px; margin-bottom: 30px; }"
+                    ".book-title { font-size: 26px; font-weight: bold; color: %4; margin-bottom: 6px; }"
+                    ".book-author { font-size: 16px; color: %5; margin-bottom: 16px; }"
+                    ".cover-box { margin: 15px auto; max-width: 280px; }"
+                    ".cover-img { width: 100%; border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.5); }"
+                    "h1, h2, h3 { color: %4; margin-top: 24px; margin-bottom: 12px; }"
+                    "p { margin-bottom: 14px; text-align: justify; font-size: 14px; }"
+                    "img { max-width: 100%; height: auto; display: block; margin: 16px auto; border-radius: 4px; }"
+                    "</style></head><body>").arg(c.fg, c.bg, c.border, c.heading, c.muted);
 
     // Header banner with title, author and cover
     fullHtml += "<div class=\"header\">";
     fullHtml += QString("<div class=\"book-title\">📖 %1</div>").arg(bookTitle.toHtmlEscaped());
     if (!bookAuthor.isEmpty()) {
-        fullHtml += QString("<div class=\"book-author\">Autore: %1</div>").arg(bookAuthor.toHtmlEscaped());
+        fullHtml += QString("<div class=\"book-author\">%1</div>").arg(tr("Author: %1").arg(bookAuthor).toHtmlEscaped());
     }
     if (!coverImage.isEmpty()) {
         QString b64 = QString::fromLatin1(coverImage.toBase64());

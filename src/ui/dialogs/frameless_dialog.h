@@ -57,6 +57,76 @@ public:
     /** @brief Applies theme styles to the container, title, and close button. */
     virtual void updateThemeStyles();
 
+    /** @brief Severity level used to style informational, warning, and error message dialogs. */
+    enum class MessageSeverity {
+        Info,
+        Warning,
+        Error
+    };
+
+    /**
+     * @brief Displays a modal theme-consistent message dialog inheriting FramelessDialog.
+     * @param parent Optional parent widget for centering and modality.
+     * @param title Dialog header title.
+     * @param text Message body (supports plain text or Qt rich text).
+     * @param severity Visual severity icon/accent style (Info, Warning, Error).
+     */
+    static void showMessage(QWidget *parent,
+                            const QString &title,
+                            const QString &text,
+                            MessageSeverity severity = MessageSeverity::Info);
+
+    /**
+     * @brief Displays a modal theme-consistent confirmation prompt with Confirm/Cancel actions.
+     * @param parent Optional parent widget for centering and modality.
+     * @param title Dialog header title.
+     * @param text Prompt body (supports plain text or Qt rich text).
+     * @param confirmText Custom label for the accept button (defaults to translated "Yes").
+     * @param cancelText Custom label for the reject button (defaults to translated "No").
+     * @param destructive If true, styles the confirm button with a destructive red accent.
+     * @return True if the user clicked the confirm button, false otherwise.
+     */
+    static bool askConfirmation(QWidget *parent,
+                                const QString &title,
+                                const QString &text,
+                                const QString &confirmText = QString(),
+                                const QString &cancelText = QString(),
+                                bool destructive = false);
+
+    /**
+     * @brief Displays a modal theme-consistent single-line text input dialog.
+     * @param parent Optional parent widget for centering and modality.
+     * @param title Dialog header title.
+     * @param label Descriptive prompt shown above the input field.
+     * @param defaultValue Initial text placed in the input field.
+     * @param passwordMode If true, masks characters using QLineEdit::Password.
+     * @param ok Optional output flag set to true if accepted, false if cancelled.
+     * @return The entered text if accepted, or an empty QString if cancelled.
+     */
+    static QString getTextInput(QWidget *parent,
+                                const QString &title,
+                                const QString &label,
+                                const QString &defaultValue = QString(),
+                                bool passwordMode = false,
+                                bool *ok = nullptr);
+
+    /**
+     * @brief Displays a modal theme-consistent dropdown selection dialog.
+     * @param parent Optional parent widget for centering and modality.
+     * @param title Dialog header title.
+     * @param label Descriptive prompt shown above the selector.
+     * @param items List of selectable item labels.
+     * @param currentIndex Initial selected index (clamped to valid range).
+     * @param ok Optional output flag set to true if accepted, false if cancelled.
+     * @return The selected item string if accepted, or an empty QString if cancelled.
+     */
+    static QString getItemSelection(QWidget *parent,
+                                    const QString &title,
+                                    const QString &label,
+                                    const QStringList &items,
+                                    int currentIndex = 0,
+                                    bool *ok = nullptr);
+
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void showEvent(QShowEvent *event) override;

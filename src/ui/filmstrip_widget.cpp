@@ -23,7 +23,14 @@ FilmstripWidget::FilmstripWidget(QWidget *parent)
 
 FilmstripWidget::~FilmstripWidget()
 {
-    stopWorker();
+    stopWorker(true);
+    for (const QPointer<FilmstripWorker> &retiring : std::as_const(m_retiringWorkers)) {
+        if (retiring) {
+            retiring->cancel();
+            retiring->wait();
+        }
+    }
+    m_retiringWorkers.clear();
 }
 
 void FilmstripWidget::setupUi()
@@ -184,13 +191,29 @@ void FilmstripWidget::updateTheme()
     }
 }
 
-void FilmstripWidget::stopWorker()
+void FilmstripWidget::stopWorker(bool waitForFinish)
 {
+    ++m_generation;
     if (m_worker) {
-        m_worker->cancel();
-        m_worker->wait();
-        delete m_worker;
+        FilmstripWorker *old = m_worker;
         m_worker = nullptr;
+        old->cancel();
+        disconnect(old, nullptr, this, nullptr);
+        if (waitForFinish) {
+            old->wait();
+            delete old;
+        } else {
+            // Detach and self-delete asynchronously once the current file finishes,
+            // avoiding synchronous QThread::wait() UI freezes on slow PDF/image decodes.
+            old->setParent(nullptr);
+            connect(old, &QThread::finished, old, &QObject::deleteLater);
+            if (!old->isRunning()) {
+                old->deleteLater();
+            } else {
+                m_retiringWorkers.removeIf([](const QPointer<FilmstripWorker> &w) { return w.isNull(); });
+                m_retiringWorkers.append(old);
+            }
+        }
     }
 }
 
@@ -206,15 +229,17 @@ void FilmstripWidget::setFiles(const QStringList &files, int currentIndex)
         return;
     }
 
-    stopWorker();
+    stopWorker(false);
     m_fileList = files;
     m_currentIndex = currentIndex;
+    m_pathToItem.clear();
     m_listWidget->clear();
 
     if (files.isEmpty()) return;
 
     QFileIconProvider iconProvider;
     QStringList candidatesForThumbs;
+    m_pathToItem.reserve(files.size());
 
     for (int i = 0; i < files.size(); ++i) {
         const QString &path = files.at(i);
@@ -231,6 +256,7 @@ void FilmstripWidget::setFiles(const QStringList &files, int currentIndex)
         item->setData(Qt::UserRole, path);
         item->setToolTip(fi.fileName());
         item->setTextAlignment(Qt::AlignHCenter | Qt::AlignBottom);
+        m_pathToItem.insert(path, item);
 
         QString ext = fi.suffix().toLower();
         if (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "webp" ||
@@ -241,10 +267,16 @@ void FilmstripWidget::setFiles(const QStringList &files, int currentIndex)
 
     setCurrentIndex(currentIndex);
 
-    // Launch background thumbnail generation
+    // Launch background thumbnail generation guarded by generation token
     if (!candidatesForThumbs.isEmpty()) {
         m_worker = new FilmstripWorker(candidatesForThumbs, this);
-        connect(m_worker, &FilmstripWorker::thumbnailReady, this, &FilmstripWidget::onThumbnailReady);
+        const quint64 gen = m_generation;
+        connect(m_worker, &FilmstripWorker::thumbnailReady, this,
+                [this, gen](const QString &path, const QImage &thumb) {
+                    if (gen == m_generation) {
+                        onThumbnailReady(path, thumb);
+                    }
+                });
         m_worker->start();
     }
 }
@@ -279,12 +311,9 @@ void FilmstripWidget::onThumbnailReady(const QString &filePath, const QImage &th
 {
     if (thumbnail.isNull()) return;
 
-    for (int i = 0; i < m_listWidget->count(); ++i) {
-        QListWidgetItem *item = m_listWidget->item(i);
-        if (item && item->data(Qt::UserRole).toString() == filePath) {
-            item->setIcon(QIcon(QPixmap::fromImage(thumbnail)));
-            break;
-        }
+    QListWidgetItem *item = m_pathToItem.value(filePath, nullptr);
+    if (item) {
+        item->setIcon(QIcon(QPixmap::fromImage(thumbnail)));
     }
 }
 

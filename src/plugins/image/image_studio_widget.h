@@ -11,6 +11,12 @@
 #include <QSlider>
 #include <QComboBox>
 #include <QScrollArea>
+#include <QStackedWidget>
+#include <QLineEdit>
+#include <QDateTimeEdit>
+#include <QListWidget>
+#include <QLabel>
+#include <QPushButton>
 
 /**
  * @class ImageStudioWidget
@@ -30,8 +36,20 @@ public:
     /** @copydoc IImageStudioWidget::setSourceImage */
     void setSourceImage(const QImage &image) override;
 
+    /** @copydoc IImageStudioWidget::setSourceFilePath */
+    void setSourceFilePath(const QString &filePath) override;
+
+    /** @copydoc IImageStudioWidget::setOnMetadataStatus */
+    void setOnMetadataStatus(std::function<void(const QString &statusMsg)> cb) override;
+
     /** @copydoc IImageStudioWidget::updateTheme */
     void updateTheme() override;
+
+    /** @copydoc IImageStudioWidget::setActiveTool */
+    void setActiveTool(int toolIndex) override;
+
+    /** @copydoc IImageStudioWidget::activeTool */
+    int activeTool() const override;
 
     /** @copydoc IImageStudioWidget::setOnApplyImage */
     void setOnApplyImage(std::function<void(const QImage &)> cb) override;
@@ -48,6 +66,13 @@ public:
     /** @copydoc IImageStudioWidget::setOnRequestRemoveTransparency */
     void setOnRequestRemoveTransparency(std::function<void()> cb) override;
 
+    /** @copydoc IImageStudioWidget::setOnRequestResize */
+    void setOnRequestResize(std::function<void()> cb) override;
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+
 private:
     void setupUi();
     void resetColorSliders();
@@ -57,16 +82,27 @@ private:
     void applyAutoEnhance();
     void applySelectedPreset();
     void applyEffects();
+    void refreshMetadataFields();
+    void onCitySearchTextChanged(const QString &text);
+    void applySelectedCityItem(QListWidgetItem *item);
+    void hideCityPopup();
+    void searchLocationWithGoogleLens();
+    void saveMetadataLossless();
+    void stripMetadataLossless();
 
     QImage m_sourceImage;
+    QString m_sourceFilePath;
 
     std::function<void(const QImage &)> m_onApplyImage;
     std::function<void()> m_onRequestCrop;
     std::function<void(bool)> m_onRequestRotate;
     std::function<void(bool)> m_onRequestFlip;
     std::function<void()> m_onRequestRemoveTransparency;
+    std::function<void()> m_onRequestResize;
+    std::function<void(const QString &)> m_onMetadataStatus;
 
     QScrollArea *m_scrollArea = nullptr;
+    QStackedWidget *m_toolStack = nullptr;
 
     // Auto enhance
     QComboBox *m_comboEnhanceProfile = nullptr;
@@ -86,4 +122,19 @@ private:
     QSlider *m_sliderSharpen = nullptr;
     QSlider *m_sliderBlur = nullptr;
     QSlider *m_sliderVignette = nullptr;
+
+    // EXIF / XMP Metadata page
+    QDateTimeEdit *m_editMetaDate = nullptr;
+    QListWidget *m_listCityResults = nullptr;
+    QLineEdit *m_editMetaCity = nullptr;
+    QLineEdit *m_editMetaCountry = nullptr;
+    QLineEdit *m_editMetaLocation = nullptr;
+    QLineEdit *m_editMetaGps = nullptr;
+    QLineEdit *m_editMetaAuthor = nullptr;
+    QLineEdit *m_editMetaDescription = nullptr;
+    QPushButton *m_btnGoogleLens = nullptr;
+    QPushButton *m_btnDownloadCityDb = nullptr;
+    QPushButton *m_btnMetaSave = nullptr;
+    QPushButton *m_btnMetaStrip = nullptr;
+    QLabel *m_lblMetaNotice = nullptr;
 };

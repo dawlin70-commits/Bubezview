@@ -77,6 +77,17 @@ public:
     bool isBypassed() const;
 
     /**
+     * @brief Sets the equalizer bypass state and updates control enabled states.
+     * @param bypassed True to bypass equalizer processing, false to enable.
+     */
+    void setBypassed(bool bypassed);
+
+    /**
+     * @brief Re-applies the current Dark/Light theme stylesheet and refreshes child meters.
+     */
+    void refreshTheme();
+
+    /**
      * @brief Updates VU meter peak levels during live audio playback.
      * @param left Left channel amplitude (0.0 to 1.0+).
      * @param right Right channel amplitude (0.0 to 1.0+).

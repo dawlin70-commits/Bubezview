@@ -100,8 +100,12 @@ public:
      * @param doc The active Poppler document instance.
      * @param sourcePath File path to the active document snapshot.
      * @param initialPageIndex Optional 0-based page index to focus and select initially.
+     * @param password Optional user/owner password if sourcePath is encrypted.
      */
-    void loadDocument(Poppler::Document *doc, const QString &sourcePath, int initialPageIndex = 0);
+    void loadDocument(Poppler::Document *doc,
+                      const QString &sourcePath,
+                      int initialPageIndex = 0,
+                      const QString &password = QString());
 
     /**
      * @brief Executes QPDF to produce an organized PDF temporary snapshot.
@@ -132,7 +136,6 @@ public slots:
     void insertBlankPage();
     void addFromPdf();
     void reverseOrder();
-    void resetOrder();
 
 signals:
     /**
@@ -161,7 +164,6 @@ private slots:
     void onInsertBlankPage();
     void onAddFromPdf();
     void onReverseOrder();
-    void onResetOrder();
     void onSelectionChanged();
 
 private:
@@ -173,6 +175,7 @@ private:
     QImage createBlankPageThumbnail();
 
     QString m_sourcePath;
+    QString m_password;
     bool m_isModified;
     bool m_showInternalToolbar;
     std::vector<std::unique_ptr<Poppler::Document>> m_extraDocs;
@@ -187,7 +190,6 @@ private:
     QPushButton *m_btnInsertBlank;
     QPushButton *m_btnAddPdf;
     QPushButton *m_btnReverse;
-    QPushButton *m_btnReset;
     QProgressBar *m_progressBar;
 };
 

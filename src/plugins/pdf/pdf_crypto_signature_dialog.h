@@ -14,6 +14,9 @@ class QTextBrowser;
 class QLineEdit;
 class QPushButton;
 class QLabel;
+class QRadioButton;
+class QComboBox;
+class QStackedWidget;
 
 /**
  * @struct PdfDigitalSignatureInfo
@@ -79,11 +82,14 @@ public:
 private slots:
     void onBrowseCertClicked();
     void onGenerateSelfSignedClicked();
+    void onScanTokenClicked();
+    void onBrowseNssDirClicked();
     void onSignDocumentClicked();
 
 private:
     void setupUi(int defaultTab);
     void populateVerificationReport();
+    void refreshLocalCertMenu();
 
     QString m_filePath;
     QList<PdfDigitalSignatureInfo> m_signatures;
@@ -91,7 +97,13 @@ private:
 
     QTabWidget *m_tabs;
     QTextBrowser *m_txtVerifyReport;
+    QRadioButton *m_radioFileCert = nullptr;
+    QRadioButton *m_radioTokenCert = nullptr;
+    QStackedWidget *m_certSourceStack = nullptr;
     QLineEdit *m_editCertPath;
+    QPushButton *m_btnLocalCerts = nullptr;
+    QLineEdit *m_editNssDir = nullptr;
+    QComboBox *m_cmbTokenNicks = nullptr;
     QLineEdit *m_editCertPassword;
     QLineEdit *m_editSignReason;
     QLabel *m_lblSignStatus;

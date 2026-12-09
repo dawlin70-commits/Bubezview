@@ -13,6 +13,7 @@ class TextViewer;
 class IPdfViewer;
 class IArchiveViewer;
 class IMediaViewer;
+class SystemMediaViewer;
 class OfficeViewer;
 class FolderViewer;
 class SearchBarWidget;
@@ -123,6 +124,16 @@ public slots:
     void openWithOther();
     void saveCurrentFile();
     bool saveCurrentImage(bool silent = false);
+    /**
+     * @brief Saves an image to disk while preserving EXIF metadata (or synthesizing minimal EXIF
+     *        from the oldest filesystem timestamp for JPEG/WebP photos without EXIF) and restoring
+     *        the original modification timestamp.
+     * @param image Pixel image to write.
+     * @param sourcePath Original file path used as metadata and timestamp source.
+     * @param targetPath Destination file path to write.
+     * @return True if the image was written successfully; false otherwise.
+     */
+    bool saveImageWithMetadata(const QImage &image, const QString &sourcePath, const QString &targetPath);
     void saveAsCurrentFile();
     void saveCurrentPageAsPdf();
     void saveCurrentPageAsImage();
@@ -137,6 +148,16 @@ public slots:
     void showFindReplace();
     void gotoLineInDocument();
     void extractOcrCurrentFile();
+
+    /**
+     * @brief Enters Edit Mode transiently if needed and opens the PDF signature dialog.
+     */
+    void quickSignCurrentPdf();
+
+    /**
+     * @brief Completes a View-initiated signing session by saving changes and returning to View Mode.
+     */
+    void onQuickSignSessionEnded();
     void extractOcrSnippet(const QImage &snippetImage);
     void openSettings();
     void openAppearanceSettings();
@@ -214,6 +235,11 @@ public slots:
     void openCurrentWithExternal();
     void showCurrentHexDump();
 
+    /**
+     * @brief Exits isolated archive mode and restores normal folder-level navigation.
+     */
+    void exitArchiveMode();
+
 protected:
     void closeEvent(QCloseEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
@@ -227,12 +253,43 @@ protected:
 
     IPdfViewer *ensurePdfViewerCreated();
     bool promotePdfViewerToStudio();
+
+    /**
+     * @brief Restores the lightweight core PdfBaseViewer for View Mode after exiting PDF Studio Edit Mode.
+     * @param loadCurrentFile When true, reloads m_currentFilePath while preserving page, zoom, and password.
+     * @return True if PdfBaseViewer is active after the call.
+     */
+    bool ensureBasePdfViewerActive(bool loadCurrentFile = true);
+
+    /**
+     * @brief Connects all View-mode signals on a core PdfBaseViewer instance.
+     * @param basePdf Non-null PdfBaseViewer pointer (passed as QObject* for builds without Poppler in core).
+     */
+    void connectBasePdfViewerSignals(QObject *basePdf);
     IArchiveViewer *ensureArchiveViewerCreated();
     IMediaViewer *ensureMediaViewerCreated();
-    bool promoteMediaViewerToStudio();
+    /**
+     * @brief Ensures the lightweight Core SystemMediaViewer is active in slot 4 (used for all Video files).
+     * @param loadCurrentFile If true, reloads m_currentFilePath after replacing a plugin viewer.
+     * @return Pointer to the active SystemMediaViewer.
+     */
+    SystemMediaViewer *ensureSystemMediaViewerActive(bool loadCurrentFile = false);
+
+    /**
+     * @brief Upgrades the active SystemMediaViewer to the libmpv Audio Studio plugin (bubez_audio.so).
+     * @param loadCurrentFile If true, reloads m_currentFilePath into the new viewer immediately.
+     * @return True if the Audio Studio viewer is active after the call, false on failure/cancel.
+     */
+    bool promoteMediaViewerToStudio(bool loadCurrentFile = true);
     OfficeViewer *ensureOfficeViewerCreated();
     FolderViewer *ensureFolderViewerCreated();
     virtual void onViewerInitialized(FileCategory category) { Q_UNUSED(category); }
+
+    /**
+     * @brief Hook invoked whenever the Zoom & Pan hand tool state changes.
+     * @param active True when Zoom & Pan mode is active, false otherwise.
+     */
+    virtual void onZoomToolStateChanged(bool active) { Q_UNUSED(active); }
 
     /**
      * @brief Hook invoked whenever a new file is loaded.
@@ -286,15 +343,21 @@ protected:
     QStringList m_archiveEntries;
     int m_archiveCurrentEntryIndex = -1;
     bool m_isLoadingArchivePreview = false;
+    bool m_archiveIsolatedMode = false;
     QStringList m_siblingFiles;
     int m_currentIndex;
     FileCategory m_currentCategory;
     bool m_scopedNavigationActive = false;
     bool m_returnToFolderStudio = false;
+    bool m_resumingStudioFromPreview = false;
     QString m_returnStudioFolder;
     int m_returnStudioTool = 0;
 
     void openArchiveFile(const QString &extractedFilePath, const QString &internalEntryPath);
+    /**
+     * @brief Instantly switches back to the already-loaded ArchiveViewer list while staying in isolated archive mode.
+     */
+    void returnToArchiveList();
     void openFileFromGalleryWithZoom(const QString &filePath, const QStringList &contextFiles = QStringList());
     void returnToFolderWithZoom(const QString &dir, const QString &targetFilePath);
     void returnToFolderStudio();
@@ -310,6 +373,24 @@ protected:
     class QTimer *m_slideshowTimer;
     class QTimer *m_backgroundTimer = nullptr;
     class QTimer *m_geometrySaveTimer = nullptr;
+    class QTimer *m_viewRotationSaveTimer = nullptr;
+    int m_pendingViewRotationSteps = 0;
+    QString m_pendingViewRotationPath;
+    QList<int> m_viewRotationUndoSteps;
+    QList<int> m_viewRotationRedoSteps;
     bool m_isDaemonMode = false;
     bool m_isEditMode = false;
+    bool m_returnToViewAfterSign = false;
+
+    /**
+     * @brief Schedules a debounced lossless View-mode rotation save (EXIF Orientation for JPEG/WebP,
+     *        pixel save for lossless formats, in-memory only for read-only RAW/SVG/GIF).
+     * @param deltaStepsCW Quarter-turn steps clockwise (+1 for 90° CW, -1 for 90° CCW).
+     */
+    void scheduleViewRotationSave(int deltaStepsCW);
+
+    /**
+     * @brief Immediately commits any pending debounced View-mode rotation to disk.
+     */
+    void flushPendingViewRotation();
 };

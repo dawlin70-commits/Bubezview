@@ -18,7 +18,6 @@
 #include <QLabel>
 #include <QProgressBar>
 #include <QFileDialog>
-#include <QMessageBox>
 #include <QProcess>
 #include <QFileInfo>
 #include <QDir>
@@ -395,7 +394,6 @@ PdfPageOrganizerWidget::PdfPageOrganizerWidget(QWidget *parent, bool showInterna
     , m_btnInsertBlank(nullptr)
     , m_btnAddPdf(nullptr)
     , m_btnReverse(nullptr)
-    , m_btnReset(nullptr)
     , m_progressBar(nullptr)
 {
     setFocusPolicy(Qt::StrongFocus);
@@ -427,11 +425,6 @@ void PdfPageOrganizerWidget::addFromPdf()
 void PdfPageOrganizerWidget::reverseOrder()
 {
     onReverseOrder();
-}
-
-void PdfPageOrganizerWidget::resetOrder()
-{
-    onResetOrder();
 }
 
 void PdfPageOrganizerWidget::setupUi()
@@ -496,12 +489,6 @@ void PdfPageOrganizerWidget::setupUi()
         m_btnReverse->setCursor(Qt::PointingHandCursor);
         connect(m_btnReverse, &QPushButton::clicked, this, &PdfPageOrganizerWidget::onReverseOrder);
         topLay->addWidget(m_btnReverse);
-
-        m_btnReset = new QPushButton(tr("↺ Reset"), m_topBar);
-        m_btnReset->setToolTip(tr("Revert all pages and rotations to their original state"));
-        m_btnReset->setCursor(Qt::PointingHandCursor);
-        connect(m_btnReset, &QPushButton::clicked, this, &PdfPageOrganizerWidget::onResetOrder);
-        topLay->addWidget(m_btnReset);
 
         topLay->addSpacing(4);
 
@@ -603,9 +590,13 @@ int PdfPageOrganizerWidget::selectedPageIndex() const
     return 0;
 }
 
-void PdfPageOrganizerWidget::loadDocument(Poppler::Document *doc, const QString &sourcePath, int initialPageIndex)
+void PdfPageOrganizerWidget::loadDocument(Poppler::Document *doc,
+                                          const QString &sourcePath,
+                                          int initialPageIndex,
+                                          const QString &password)
 {
     m_sourcePath = sourcePath;
+    m_password = password;
     m_isModified = false;
     m_extraDocs.clear();
     m_listWidget->clear();
@@ -630,12 +621,14 @@ void PdfPageOrganizerWidget::loadDocument(Poppler::Document *doc, const QString 
 
         QImage img = page->renderToImage(72.0, 72.0);
         if (img.isNull()) continue;
+        // Downscale immediately to thumbnail bounds so large PDFs never hold full-page bitmaps in RAM
+        QImage thumbBase = img.scaled(200, 260, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 
         auto *item = new QListWidgetItem(m_listWidget);
         item->setData(ROLE_SOURCE_PATH, m_sourcePath);
         item->setData(ROLE_ORIGINAL_PAGE, i + 1);
         item->setData(ROLE_ROTATION_DEG, 0);
-        item->setData(ROLE_BASE_IMAGE, QVariant::fromValue(img));
+        item->setData(ROLE_BASE_IMAGE, QVariant::fromValue(thumbBase));
         item->setData(ROLE_IS_BLANK, false);
         item->setData(ROLE_SOURCE_LABEL, QString());
         item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
@@ -783,11 +776,12 @@ void PdfPageOrganizerWidget::onAddFromPdf()
 
         auto doc = std::unique_ptr<Poppler::Document>(Poppler::Document::load(filePath));
         if (!doc || doc->isLocked()) {
-            QMessageBox::warning(
+            FramelessDialog::showMessage(
                 this,
                 tr("Cannot Load PDF"),
                 tr("Could not read document or document is password protected:<br><b>%1</b>")
-                    .arg(QFileInfo(filePath).fileName().toHtmlEscaped())
+                    .arg(QFileInfo(filePath).fileName().toHtmlEscaped()),
+                FramelessDialog::MessageSeverity::Warning
             );
             continue;
         }
@@ -803,12 +797,13 @@ void PdfPageOrganizerWidget::onAddFromPdf()
 
             QImage img = page->renderToImage(72.0, 72.0);
             if (img.isNull()) continue;
+            QImage thumbBase = img.scaled(200, 260, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 
             auto *item = new QListWidgetItem();
             item->setData(ROLE_SOURCE_PATH, filePath);
             item->setData(ROLE_ORIGINAL_PAGE, p + 1);
             item->setData(ROLE_ROTATION_DEG, 0);
-            item->setData(ROLE_BASE_IMAGE, QVariant::fromValue(img));
+            item->setData(ROLE_BASE_IMAGE, QVariant::fromValue(thumbBase));
             item->setData(ROLE_IS_BLANK, false);
             item->setData(ROLE_SOURCE_LABEL, fileName);
             item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
@@ -881,10 +876,11 @@ void PdfPageOrganizerWidget::onDeleteSelected()
     if (items.isEmpty()) return;
 
     if (items.count() >= m_listWidget->count()) {
-        QMessageBox::warning(
+        FramelessDialog::showMessage(
             this,
             tr("Action Denied"),
-            tr("A PDF document must contain at least one page. You cannot delete all pages.")
+            tr("A PDF document must contain at least one page. You cannot delete all pages."),
+            FramelessDialog::MessageSeverity::Warning
         );
         return;
     }
@@ -920,24 +916,6 @@ void PdfPageOrganizerWidget::onReverseOrder()
     emit documentStructureChanged();
 }
 
-void PdfPageOrganizerWidget::onResetOrder()
-{
-    QMessageBox::StandardButton ask = QMessageBox::question(
-        this,
-        tr("Reset Changes"),
-        tr("Are you sure you want to revert all changes, reordering, and rotations?"),
-        QMessageBox::Yes | QMessageBox::No
-    );
-    if (ask == QMessageBox::Yes) {
-        std::unique_ptr<Poppler::Document> origDoc(Poppler::Document::load(m_sourcePath));
-        if (origDoc && !origDoc->isLocked()) {
-            loadDocument(origDoc.get(), m_sourcePath);
-            m_isModified = true;
-            emit documentStructureChanged();
-        }
-    }
-}
-
 bool PdfPageOrganizerWidget::applyChanges(QString &outTempPath)
 {
     if (m_listWidget->count() == 0) {
@@ -967,19 +945,21 @@ bool PdfPageOrganizerWidget::executeQpdfReorder(const QString &destinationPath)
 {
     int count = m_listWidget->count();
     if (count == 0) {
-        QMessageBox::warning(this, tr("Empty Document"), tr("Cannot save a PDF with no pages."));
+        FramelessDialog::showMessage(
+            this,
+            tr("Empty Document"),
+            tr("Cannot save a PDF with no pages."),
+            FramelessDialog::MessageSeverity::Warning
+        );
         return false;
     }
 
     QString qpdfExe = BuildConfig::qpdfExecutable();
     if (qpdfExe.isEmpty()) {
-        QMessageBox::StandardButton ask = QMessageBox::question(
-            this,
-            tr("QPDF Not Installed"),
-            tr("Page reorganization requires the system utility <b>qpdf</b>.<br>Would you like to install it now?"),
-            QMessageBox::Yes | QMessageBox::No
-        );
-        if (ask == QMessageBox::Yes) {
+        if (FramelessDialog::askConfirmation(
+                this,
+                tr("QPDF Not Installed"),
+                tr("Page reorganization requires the system utility <b>qpdf</b>.<br>Would you like to install it now?"))) {
             if (PackageManagerHelper::installComponentInteractive("qpdf", this)) {
                 qpdfExe = BuildConfig::qpdfExecutable();
             }
@@ -1016,7 +996,20 @@ bool PdfPageOrganizerWidget::executeQpdfReorder(const QString &destinationPath)
     }
 
     // Build QPDF page specification:
-    // qpdf --empty --pages <file1> <range1> <file2> <range2> ... -- [rotate args] destinationPath
+    // qpdf --empty --pages <file1> [--password-file=...] <range1> <file2> <range2> ... -- [rotate args] destinationPath
+    std::unique_ptr<QTemporaryFile> tempPwFile;
+    QString sourcePwArg;
+    if (!m_password.isEmpty()) {
+        tempPwFile = std::make_unique<QTemporaryFile>(QDir::tempPath() + QStringLiteral("/bubez_org_pw_XXXXXX"));
+        tempPwFile->setAutoRemove(true);
+        if (tempPwFile->open()) {
+            tempPwFile->setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            tempPwFile->write(m_password.toUtf8());
+            tempPwFile->flush();
+            sourcePwArg = QStringLiteral("--password-file=%1").arg(tempPwFile->fileName());
+        }
+    }
+
     QStringList pagesArgs;
     QStringList rotateArgs;
 
@@ -1026,6 +1019,9 @@ bool PdfPageOrganizerWidget::executeQpdfReorder(const QString &destinationPath)
     auto flushRange = [&]() {
         if (!currentSource.isEmpty() && !currentRanges.isEmpty()) {
             pagesArgs.append(currentSource);
+            if (!sourcePwArg.isEmpty() && currentSource == m_sourcePath) {
+                pagesArgs.append(sourcePwArg);
+            }
             pagesArgs.append(currentRanges.join(","));
             currentRanges.clear();
             currentSource.clear();
@@ -1076,11 +1072,12 @@ bool PdfPageOrganizerWidget::executeQpdfReorder(const QString &destinationPath)
         return true;
     }
 
-    QMessageBox::critical(
+    FramelessDialog::showMessage(
         this,
         tr("QPDF Processing Error"),
         tr("<p>Failed to generate the organized PDF.</p>"
-           "<p><i>Details:</i><br><code>%1</code></p>").arg(stdErr.isEmpty() ? tr("Unknown error") : stdErr.toHtmlEscaped())
+           "<p><i>Details:</i><br><code>%1</code></p>").arg(stdErr.isEmpty() ? tr("Unknown error") : stdErr.toHtmlEscaped()),
+        FramelessDialog::MessageSeverity::Error
     );
     return false;
 }

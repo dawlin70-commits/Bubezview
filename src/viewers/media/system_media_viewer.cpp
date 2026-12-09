@@ -4,6 +4,7 @@
  */
 
 #include "system_media_viewer.h"
+#include "audio_tag_dialog.h"
 #include "core/interfaces/i_video_studio_plugin.h"
 #include "ui/vector_icons.h"
 #include "core/audio/audio_processor.h"
@@ -228,35 +229,33 @@ void SystemMediaViewer::setupUi()
     m_tagsBadgeContainer = new QWidget(m_metaCard);
     m_tagsBadgeContainer->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_tagsBadgeContainer->setMinimumWidth(0);
-    m_tagsBadgeLayout = new QHBoxLayout(m_tagsBadgeContainer);
+    m_tagsBadgeLayout = new QVBoxLayout(m_tagsBadgeContainer);
     m_tagsBadgeLayout->setContentsMargins(0, 4, 0, 0);
-    m_tagsBadgeLayout->setSpacing(6);
-    m_tagsBadgeLayout->setAlignment(Qt::AlignLeft);
+    m_tagsBadgeLayout->setSpacing(5);
 
-    const QString badgeStyle = "QLabel {"
-                               "  background-color: rgba(255, 255, 255, 0.08);"
-                               "  border: 1px solid rgba(255, 255, 255, 0.12);"
-                               "  border-radius: 9px;"
-                               "  padding: 2px 8px;"
-                               "  font-size: 11px;"
-                               "  color: #cbd5e1;"
-                               "  font-weight: 500;"
-                               "}";
+    m_tagsBadgeRow1Layout = new QHBoxLayout();
+    m_tagsBadgeRow1Layout->setContentsMargins(0, 0, 0, 0);
+    m_tagsBadgeRow1Layout->setSpacing(6);
+    m_tagsBadgeRow1Layout->setAlignment(Qt::AlignLeft);
 
-    m_badgeGenre = new QLabel(m_tagsBadgeContainer);
-    m_badgeGenre->setStyleSheet(badgeStyle);
-    m_badgeGenre->setVisible(false);
-    m_badgeGenre->setMinimumWidth(0);
+    m_tagsBadgeRow2Layout = new QHBoxLayout();
+    m_tagsBadgeRow2Layout->setContentsMargins(0, 0, 0, 0);
+    m_tagsBadgeRow2Layout->setSpacing(6);
+    m_tagsBadgeRow2Layout->setAlignment(Qt::AlignLeft);
 
-    m_badgeTrack = new QLabel(m_tagsBadgeContainer);
-    m_badgeTrack->setStyleSheet(badgeStyle);
-    m_badgeTrack->setVisible(false);
-    m_badgeTrack->setMinimumWidth(0);
+    auto createTagBadge = [this]() -> QLabel* {
+        auto *lbl = new QLabel(m_tagsBadgeContainer);
+        lbl->setVisible(false);
+        lbl->setMinimumWidth(0);
+        return lbl;
+    };
 
-    m_badgeDate = new QLabel(m_tagsBadgeContainer);
-    m_badgeDate->setStyleSheet(badgeStyle);
-    m_badgeDate->setVisible(false);
-    m_badgeDate->setMinimumWidth(0);
+    m_badgeTitle = createTagBadge();
+    m_badgeArtist = createTagBadge();
+    m_badgeAlbumArtist = createTagBadge();
+    m_badgeDate = createTagBadge();
+    m_badgeGenre = createTagBadge();
+    m_badgeTrack = createTagBadge();
 
     m_badgeTech = new QLabel(m_tagsBadgeContainer);
     m_badgeTech->setStyleSheet("QLabel {"
@@ -271,16 +270,17 @@ void SystemMediaViewer::setupUi()
     m_badgeTech->setVisible(false);
     m_badgeTech->setMinimumWidth(0);
 
-    m_badgeComment = new QLabel(m_tagsBadgeContainer);
-    m_badgeComment->setStyleSheet(badgeStyle);
-    m_badgeComment->setVisible(false);
-    m_badgeComment->setMinimumWidth(0);
+    m_tagsBadgeRow1Layout->addWidget(m_badgeTitle);
+    m_tagsBadgeRow1Layout->addWidget(m_badgeArtist);
+    m_tagsBadgeRow1Layout->addWidget(m_badgeAlbumArtist);
 
-    m_tagsBadgeLayout->addWidget(m_badgeGenre);
-    m_tagsBadgeLayout->addWidget(m_badgeTrack);
-    m_tagsBadgeLayout->addWidget(m_badgeDate);
-    m_tagsBadgeLayout->addWidget(m_badgeTech);
-    m_tagsBadgeLayout->addWidget(m_badgeComment);
+    m_tagsBadgeRow2Layout->addWidget(m_badgeDate);
+    m_tagsBadgeRow2Layout->addWidget(m_badgeGenre);
+    m_tagsBadgeRow2Layout->addWidget(m_badgeTrack);
+    m_tagsBadgeRow2Layout->addWidget(m_badgeTech);
+
+    m_tagsBadgeLayout->addLayout(m_tagsBadgeRow1Layout);
+    m_tagsBadgeLayout->addLayout(m_tagsBadgeRow2Layout);
 
     m_metaLayout->addWidget(m_tagsBadgeContainer);
     m_audioTopLayout->addWidget(m_metaCard, 1, Qt::AlignVCenter);
@@ -619,6 +619,10 @@ void SystemMediaViewer::setupUi()
         if (!item) return;
         QString path = item->data(Qt::UserRole).toString();
         if (!path.isEmpty() && path != m_currentFilePath) {
+            // Preserve current playback state across track selection
+            if (isPlaying()) {
+                m_autoPlayNextLoad = true;
+            }
             if (m_trackChangeCallback) {
                 m_trackChangeCallback(path);
             } else {
@@ -776,30 +780,54 @@ bool SystemMediaViewer::loadFile(const QString &filePath)
             }
         }
 
-        // Update Tag Inspector Badges
-        if (!meta.genre.isEmpty()) {
-            m_badgeGenre->setText(QString("🏷 %1").arg(meta.genre));
-            m_badgeGenre->setVisible(true);
-        } else {
-            m_badgeGenre->clear();
-            m_badgeGenre->setVisible(false);
-        }
+        // Update at-a-glance Tag Health Badges (present = green, missing = amber warning)
+        static const QString kTagOkStyle = QStringLiteral(
+            "QLabel {"
+            "  background-color: rgba(34, 197, 94, 0.12);"
+            "  border: 1px solid rgba(34, 197, 94, 0.28);"
+            "  border-radius: 9px;"
+            "  padding: 2px 8px;"
+            "  font-size: 11px;"
+            "  color: #86efac;"
+            "  font-weight: 500;"
+            "}");
+        static const QString kTagMissingStyle = QStringLiteral(
+            "QLabel {"
+            "  background-color: rgba(245, 158, 11, 0.16);"
+            "  border: 1px solid rgba(245, 158, 11, 0.45);"
+            "  border-radius: 9px;"
+            "  padding: 2px 8px;"
+            "  font-size: 11px;"
+            "  color: #fbbf24;"
+            "  font-weight: 600;"
+            "}");
 
-        if (!meta.trackNumber.isEmpty()) {
-            m_badgeTrack->setText(QString("#%1").arg(meta.trackNumber));
-            m_badgeTrack->setVisible(true);
-        } else {
-            m_badgeTrack->clear();
-            m_badgeTrack->setVisible(false);
-        }
+        auto applyTagBadge = [](QLabel *badge, const QString &fieldName, const QString &rawVal,
+                                const QString &valuePrefix = QString(), int maxLen = 18) {
+            if (!badge) return;
+            const QString val = rawVal.trimmed();
+            if (!val.isEmpty()) {
+                QString shown = val;
+                if (shown.length() > maxLen) {
+                    shown = shown.left(maxLen - 1) + QStringLiteral("…");
+                }
+                badge->setText(QStringLiteral("✓ %1%2").arg(valuePrefix, shown));
+                badge->setToolTip(QStringLiteral("%1: %2").arg(fieldName, val));
+                badge->setStyleSheet(kTagOkStyle);
+            } else {
+                badge->setText(QStringLiteral("⚠ %1").arg(fieldName));
+                badge->setToolTip(SystemMediaViewer::tr("Missing %1 tag").arg(fieldName));
+                badge->setStyleSheet(kTagMissingStyle);
+            }
+            badge->setVisible(true);
+        };
 
-        if (!yearStr.isEmpty()) {
-            m_badgeDate->setText(QString("📅 %1").arg(yearStr));
-            m_badgeDate->setVisible(true);
-        } else {
-            m_badgeDate->clear();
-            m_badgeDate->setVisible(false);
-        }
+        applyTagBadge(m_badgeTitle, tr("Title"), meta.title, QString(), 18);
+        applyTagBadge(m_badgeArtist, tr("Artist"), meta.artist, QString(), 18);
+        applyTagBadge(m_badgeAlbumArtist, tr("Album Artist"), meta.albumArtist, QString(), 18);
+        applyTagBadge(m_badgeDate, tr("Year"), yearStr, QString(), 10);
+        applyTagBadge(m_badgeGenre, tr("Genre"), meta.genre, QString(), 16);
+        applyTagBadge(m_badgeTrack, tr("Track #"), meta.trackNumber, QStringLiteral("#"), 10);
 
         QStringList techInfo;
         if (meta.channels > 0) {
@@ -817,19 +845,6 @@ bool SystemMediaViewer::loadFile(const QString &filePath)
         } else {
             m_badgeTech->clear();
             m_badgeTech->setVisible(false);
-        }
-
-        if (m_badgeComment) {
-            if (!meta.comment.isEmpty()) {
-                QString commentPreview = meta.comment;
-                if (commentPreview.length() > 30) commentPreview = commentPreview.left(27) + "...";
-                m_badgeComment->setText(QString("💬 %1").arg(commentPreview));
-                m_badgeComment->setToolTip(meta.comment);
-                m_badgeComment->setVisible(true);
-            } else {
-                m_badgeComment->clear();
-                m_badgeComment->setVisible(false);
-            }
         }
 
         // 2. Extract album cover art and vinyl label
@@ -922,19 +937,30 @@ bool SystemMediaViewer::loadFile(const QString &filePath)
     }
     updateTimeLabel(0, m_durationMs);
 
+    // Consume one-shot autoplay flag: initial opens stay paused, while track-to-track
+    // transitions preserve an active playing state (or auto-advance on EndOfMedia).
+    const bool shouldPlay = m_autoPlayNextLoad;
+    m_autoPlayNextLoad = false;
+
     if (m_player) {
         m_player->setPlaybackRate(m_playbackRate);
         m_player->setSource(QUrl::fromLocalFile(filePath));
-        m_player->play();
+        if (shouldPlay) {
+            m_player->play();
+        } else {
+            // Preroll paused so video displays its first frame and seeking works immediately
+            m_player->pause();
+        }
     }
 
-    updatePlayPauseUi(true);
+    updatePlayPauseUi(shouldPlay);
     updateAudioResponsiveLayout();
     return true;
 }
 
 void SystemMediaViewer::clear()
 {
+    m_autoPlayNextLoad = false;
     if (m_videoStudioWidget) {
         m_videoStudioWidget->cancelActiveOperations();
         m_videoStudioWidget->setTargetVideo(QString(), 0);
@@ -960,18 +986,19 @@ void SystemMediaViewer::clear()
     m_audioArtistLabel->clear();
     m_audioAlbumLabel->clear();
     m_audioSpecsLabel->clear();
-    m_badgeGenre->clear();
-    m_badgeGenre->setVisible(false);
-    m_badgeTrack->clear();
-    m_badgeTrack->setVisible(false);
-    m_badgeDate->clear();
-    m_badgeDate->setVisible(false);
-    m_badgeTech->clear();
-    m_badgeTech->setVisible(false);
-    if (m_badgeComment) {
-        m_badgeComment->clear();
-        m_badgeComment->setVisible(false);
-    }
+    auto clearBadge = [](QLabel *badge) {
+        if (!badge) return;
+        badge->clear();
+        badge->setToolTip(QString());
+        badge->setVisible(false);
+    };
+    clearBadge(m_badgeTitle);
+    clearBadge(m_badgeArtist);
+    clearBadge(m_badgeAlbumArtist);
+    clearBadge(m_badgeGenre);
+    clearBadge(m_badgeTrack);
+    clearBadge(m_badgeDate);
+    clearBadge(m_badgeTech);
     if (m_sliderPosition) {
         QSignalBlocker blocker(m_sliderPosition);
         m_sliderPosition->setValue(0);
@@ -1003,25 +1030,34 @@ void SystemMediaViewer::togglePlayPause()
     }
 }
 
+bool SystemMediaViewer::isPlaying() const
+{
+    return m_player && m_player->playbackState() == QMediaPlayer::PlayingState;
+}
+
 void SystemMediaViewer::setSiblingFiles(const QStringList &files)
 {
     m_siblingFiles = files;
     m_audioSiblingFiles.clear();
+    m_audioSiblingFiles.reserve(files.size());
+    QSet<QString> seen;
+    seen.reserve(files.size());
     for (const QString &f : files) {
-        QFileInfo fi(f);
-        if (isAudioExtension(fi.suffix())) {
-            QString clean = fi.canonicalFilePath();
-            if (clean.isEmpty()) clean = fi.absoluteFilePath();
-            if (!m_audioSiblingFiles.contains(clean)) {
+        const int dot = f.lastIndexOf(QLatin1Char('.'));
+        if (dot < 0) continue;
+        if (isAudioExtension(f.mid(dot + 1))) {
+            const QString clean = QDir::cleanPath(f);
+            if (!seen.contains(clean)) {
+                seen.insert(clean);
                 m_audioSiblingFiles.append(clean);
             }
         }
     }
     if (!m_currentFilePath.isEmpty()) {
         const QStringList &activeList = (m_isAudioOnly && !m_audioSiblingFiles.isEmpty()) ? m_audioSiblingFiles : m_siblingFiles;
-        int idx = activeList.indexOf(m_currentFilePath);
+        int idx = activeList.indexOf(QDir::cleanPath(m_currentFilePath));
         if (idx < 0) {
-            QString canon = QFileInfo(m_currentFilePath).canonicalFilePath();
+            const QString canon = QFileInfo(m_currentFilePath).canonicalFilePath();
             if (!canon.isEmpty()) idx = activeList.indexOf(canon);
         }
         if (idx >= 0) {
@@ -1101,14 +1137,6 @@ void SystemMediaViewer::updateTracklistDrawer()
 
     if (currentIndex >= 0) {
         m_tracklistWidget->setCurrentRow(currentIndex);
-    }
-}
-
-void SystemMediaViewer::resetMixer()
-{
-    if (m_audioOutput) {
-        m_audioOutput->setMuted(false);
-        m_audioOutput->setVolume(1.0f);
     }
 }
 
@@ -1236,7 +1264,50 @@ void SystemMediaViewer::openAudioTrimDialog()
 
 void SystemMediaViewer::openAudioTagDialog()
 {
-    promptMpvRequired(tr("Audio Tag Editor"));
+    if (!m_isAudioOnly || m_currentFilePath.isEmpty()) return;
+    if (m_audioSiblingFiles.isEmpty()) {
+        scanAudioSiblings();
+    }
+
+    const bool wasPlaying = isPlaying();
+    QString renamedPath;
+    bool tagsUpdated = false;
+
+    AudioTagDialog dlg(m_currentFilePath, m_audioSiblingFiles, this, false);
+    connect(&dlg, &AudioTagDialog::pathsRenamed, this, [this, &renamedPath](const QString &newCurrentPath, const QStringList &updatedSiblings) {
+        if (!newCurrentPath.isEmpty()) {
+            renamedPath = newCurrentPath;
+            m_currentFilePath = newCurrentPath;
+        }
+        if (!updatedSiblings.isEmpty()) {
+            m_audioSiblingFiles = updatedSiblings;
+        }
+    });
+    connect(&dlg, &AudioTagDialog::tagsSaved, this, [&tagsUpdated]() {
+        tagsUpdated = true;
+    });
+    connect(&dlg, &AudioTagDialog::coverArtChanged, this, [&tagsUpdated](const QString &) {
+        tagsUpdated = true;
+    });
+
+    dlg.exec();
+
+    if (!renamedPath.isEmpty()) {
+        if (wasPlaying) m_autoPlayNextLoad = true;
+        if (m_trackChangeCallback) {
+            m_trackChangeCallback(renamedPath);
+        } else {
+            loadFile(renamedPath);
+        }
+    } else if (tagsUpdated && !m_currentFilePath.isEmpty()) {
+        // Reload track metadata, tag health badges, and album artwork in place
+        const qint64 savedPos = m_currentPositionMs;
+        m_autoPlayNextLoad = wasPlaying;
+        loadFile(m_currentFilePath);
+        if (savedPos > 0) {
+            requestSeek(savedPos, true);
+        }
+    }
 }
 
 void SystemMediaViewer::extractAudioTrack()
@@ -1382,24 +1453,24 @@ void SystemMediaViewer::updateAudioResponsiveLayout(int forceW, int forceH)
         }
 
         if (m_tagsBadgeLayout) {
-            m_tagsBadgeLayout->setAlignment(Qt::AlignCenter);
             m_tagsBadgeLayout->setContentsMargins(0, 2, 0, 0);
         }
+        if (m_tagsBadgeRow1Layout) m_tagsBadgeRow1Layout->setAlignment(Qt::AlignCenter);
+        if (m_tagsBadgeRow2Layout) m_tagsBadgeRow2Layout->setAlignment(Qt::AlignCenter);
 
-        // Adaptive priority badges in compact height
+        // Adaptive tag health badges in compact height
         const bool lowHeight = (h > 0 && h < 420);
+        const bool showRow2 = !lowHeight && (h >= 460);
         if (m_tagsBadgeContainer) {
             m_tagsBadgeContainer->setVisible(!lowHeight);
         }
-        if (m_badgeGenre) {
-            m_badgeGenre->setVisible(!lowHeight && !m_badgeGenre->text().isEmpty());
-        }
-        if (m_badgeDate) {
-            m_badgeDate->setVisible(!lowHeight && (h >= 460) && !m_badgeDate->text().isEmpty());
-        }
-        if (m_badgeTrack) m_badgeTrack->setVisible(false);
+        if (m_badgeTitle) m_badgeTitle->setVisible(!lowHeight && !m_badgeTitle->text().isEmpty());
+        if (m_badgeArtist) m_badgeArtist->setVisible(!lowHeight && !m_badgeArtist->text().isEmpty());
+        if (m_badgeAlbumArtist) m_badgeAlbumArtist->setVisible(!lowHeight && !m_badgeAlbumArtist->text().isEmpty());
+        if (m_badgeDate) m_badgeDate->setVisible(showRow2 && !m_badgeDate->text().isEmpty());
+        if (m_badgeGenre) m_badgeGenre->setVisible(showRow2 && !m_badgeGenre->text().isEmpty());
+        if (m_badgeTrack) m_badgeTrack->setVisible(showRow2 && !m_badgeTrack->text().isEmpty());
         if (m_badgeTech) m_badgeTech->setVisible(false);
-        if (m_badgeComment) m_badgeComment->setVisible(false);
     } else {
         m_isCompactAudioLayout = false;
         m_audioTopLayout->setDirection(QBoxLayout::LeftToRight);
@@ -1463,15 +1534,18 @@ void SystemMediaViewer::updateAudioResponsiveLayout(int forceW, int forceH)
             m_tagsBadgeContainer->setVisible(true);
         }
         if (m_tagsBadgeLayout) {
-            m_tagsBadgeLayout->setAlignment(Qt::AlignLeft);
             m_tagsBadgeLayout->setContentsMargins(0, 4, 0, 0);
         }
+        if (m_tagsBadgeRow1Layout) m_tagsBadgeRow1Layout->setAlignment(Qt::AlignLeft);
+        if (m_tagsBadgeRow2Layout) m_tagsBadgeRow2Layout->setAlignment(Qt::AlignLeft);
 
+        if (m_badgeTitle) m_badgeTitle->setVisible(!m_badgeTitle->text().isEmpty());
+        if (m_badgeArtist) m_badgeArtist->setVisible(!m_badgeArtist->text().isEmpty());
+        if (m_badgeAlbumArtist) m_badgeAlbumArtist->setVisible(!m_badgeAlbumArtist->text().isEmpty());
+        if (m_badgeDate) m_badgeDate->setVisible(!m_badgeDate->text().isEmpty());
         if (m_badgeGenre) m_badgeGenre->setVisible(!m_badgeGenre->text().isEmpty());
         if (m_badgeTrack) m_badgeTrack->setVisible(!m_badgeTrack->text().isEmpty());
-        if (m_badgeDate) m_badgeDate->setVisible(!m_badgeDate->text().isEmpty());
         if (m_badgeTech) m_badgeTech->setVisible(!m_badgeTech->text().isEmpty());
-        if (m_badgeComment) m_badgeComment->setVisible(!m_badgeComment->text().isEmpty());
     }
 
     if (m_audioCoverWidget) {
@@ -1539,6 +1613,8 @@ void SystemMediaViewer::onMediaStatusChanged(QMediaPlayer::MediaStatus status)
                 requestSeek(0, true);
                 m_player->play();
             } else if (!m_isAudioOnly || m_isAutoAdvance) {
+                // Track finished naturally while playing: auto-advance must continue playback
+                m_autoPlayNextLoad = true;
                 playNextTrack();
             } else {
                 stop();
@@ -1695,6 +1771,9 @@ void SystemMediaViewer::playNextTrack()
 
     QString nextTrack = activeList.value(m_currentIndex);
     if (!nextTrack.isEmpty()) {
+        if (isPlaying()) {
+            m_autoPlayNextLoad = true;
+        }
         if (m_trackChangeCallback) {
             m_trackChangeCallback(nextTrack);
         } else {
@@ -1753,6 +1832,9 @@ void SystemMediaViewer::playPreviousTrack()
 
     QString prevTrack = activeList.value(m_currentIndex);
     if (!prevTrack.isEmpty()) {
+        if (isPlaying()) {
+            m_autoPlayNextLoad = true;
+        }
         if (m_trackChangeCallback) {
             m_trackChangeCallback(prevTrack);
         } else {

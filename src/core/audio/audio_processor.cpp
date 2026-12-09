@@ -12,10 +12,46 @@
 #include <QImage>
 #include <QRegularExpression>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <cerrno>
 #include <complex>
 #include <vector>
 #include <algorithm>
+
+namespace {
+/**
+ * @brief Safely replaces targetPath with tempPath without ever losing targetPath on failure.
+ * Uses POSIX atomic rename() when on the same filesystem, falling back to a .bubez_bak
+ * backup swap across filesystems.
+ */
+bool atomicReplaceFile(const QString &tempPath, const QString &targetPath)
+{
+    const QByteArray srcEnc = QFile::encodeName(tempPath);
+    const QByteArray dstEnc = QFile::encodeName(targetPath);
+    if (std::rename(srcEnc.constData(), dstEnc.constData()) == 0) {
+        return true;
+    }
+
+    // Cross-device fallback (EXDEV): keep a backup of targetPath until copy succeeds
+    const QString backupPath = targetPath + QStringLiteral(".bubez_bak");
+    QFile::remove(backupPath);
+    if (!QFile::rename(targetPath, backupPath)) {
+        QFile::remove(tempPath);
+        return false;
+    }
+    if (QFile::copy(tempPath, targetPath)) {
+        QFile::remove(tempPath);
+        QFile::remove(backupPath);
+        return true;
+    }
+    // Restore original file on failure so user data is never lost
+    QFile::remove(targetPath);
+    QFile::rename(backupPath, targetPath);
+    QFile::remove(tempPath);
+    return false;
+}
+} // namespace
 
 AudioProcessor::AudioProcessor(QObject *parent)
     : QObject(parent)
@@ -33,6 +69,23 @@ bool AudioProcessor::isFfmpegAvailable()
 
     QProcess proc;
     proc.start("ffmpeg", QStringList() << "-version");
+    if (proc.waitForFinished(1000) && proc.exitCode() == 0) {
+        s_available = 1;
+    } else {
+        s_available = 0;
+    }
+    return s_available == 1;
+}
+
+bool AudioProcessor::isFfprobeAvailable()
+{
+    static int s_available = -1;
+    if (s_available != -1) {
+        return s_available == 1;
+    }
+
+    QProcess proc;
+    proc.start("ffprobe", QStringList() << "-version");
     if (proc.waitForFinished(1000) && proc.exitCode() == 0) {
         s_available = 1;
     } else {
@@ -66,9 +119,61 @@ AudioMetadata AudioProcessor::readMetadata(const QString &filePath)
     QJsonDocument doc = QJsonDocument::fromJson(output);
     if (!doc.isObject()) return meta;
 
+    meta.probeSucceeded = true;
+
     QJsonObject root = doc.object();
     QJsonObject formatObj = root["format"].toObject();
     QJsonObject tagsObj = formatObj["tags"].toObject();
+
+    // Helper to map a tag object (container or stream) into standard fields and extraTags
+    auto ingestTags = [&meta](const QJsonObject &obj) {
+        for (auto it = obj.begin(); it != obj.end(); ++it) {
+            const QString rawKey = it.key().trimmed();
+            const QString key = rawKey.toLower();
+            const QString val = it.value().toString().trimmed();
+            if (rawKey.isEmpty() || val.isEmpty()) continue;
+
+            if (key == "title") {
+                if (meta.title.isEmpty()) meta.title = val;
+            } else if (key == "artist") {
+                if (meta.artist.isEmpty()) meta.artist = val;
+            } else if (key == "album") {
+                if (meta.album.isEmpty()) meta.album = val;
+            } else if (key == "album_artist" || key == "albumartist") {
+                if (meta.albumArtist.isEmpty()) meta.albumArtist = val;
+            } else if (key == "genre") {
+                if (meta.genre.isEmpty()) meta.genre = val;
+            } else if (key == "date") {
+                if (meta.date.isEmpty()) meta.date = val;
+                if (meta.year.isEmpty()) meta.year = val.left(4);
+            } else if (key == "year") {
+                if (meta.year.isEmpty()) meta.year = val;
+                if (meta.date.isEmpty()) meta.date = val;
+            } else if (key == "track") {
+                if (meta.trackNumber.isEmpty()) meta.trackNumber = val;
+            } else if (key == "disc" || key == "discnumber" || key == "tpos") {
+                if (meta.discNumber.isEmpty()) meta.discNumber = val;
+            } else if (key == "compilation" || key == "tcmp") {
+                if (val == QLatin1String("1") || val.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0) {
+                    meta.isCompilation = true;
+                }
+            } else if (key == "comment" || key == "description") {
+                if (meta.comment.isEmpty()) meta.comment = val;
+            } else if (!meta.extraTags.contains(rawKey)) {
+                // Avoid case-insensitive duplicates across container and stream tags
+                bool alreadyPresent = false;
+                for (auto et = meta.extraTags.cbegin(); et != meta.extraTags.cend(); ++et) {
+                    if (et.key().compare(rawKey, Qt::CaseInsensitive) == 0) {
+                        alreadyPresent = true;
+                        break;
+                    }
+                }
+                if (!alreadyPresent) {
+                    meta.extraTags.insert(rawKey, val);
+                }
+            }
+        }
+    };
 
     // Duration & Bitrate from format container
     if (formatObj.contains("duration")) {
@@ -78,7 +183,10 @@ AudioMetadata AudioProcessor::readMetadata(const QString &filePath)
         meta.bitRate = static_cast<int>(formatObj["bit_rate"].toString().toLongLong() / 1000);
     }
 
-    // Stream properties (Sample rate, channels, bit depth)
+    // Read container-level format tags first (authoritative when present)
+    ingestTags(tagsObj);
+
+    // Stream properties (Sample rate, channels, bit depth) and stream-level tags (e.g. OGG Vorbis)
     QJsonArray streams = root["streams"].toArray();
     for (const QJsonValue &v : streams) {
         QJsonObject st = v.toObject();
@@ -108,45 +216,8 @@ AudioMetadata AudioProcessor::readMetadata(const QString &filePath)
 
         // Check tags within the stream itself (e.g. OGG Vorbis streams)
         if (st.contains("tags")) {
-            QJsonObject streamTags = st["tags"].toObject();
-            for (auto it = streamTags.begin(); it != streamTags.end(); ++it) {
-                QString key = it.key().toLower();
-                QString val = it.value().toString().trimmed();
-                if (key == "title" && meta.title.isEmpty()) meta.title = val;
-                else if (key == "artist" && meta.artist.isEmpty()) meta.artist = val;
-                else if (key == "album" && meta.album.isEmpty()) meta.album = val;
-                else if ((key == "album_artist" || key == "albumartist") && meta.albumArtist.isEmpty()) meta.albumArtist = val;
-                else if (key == "date") {
-                    if (meta.date.isEmpty()) meta.date = val;
-                    if (meta.year.isEmpty()) meta.year = val.left(4);
-                } else if (key == "year") {
-                    if (meta.year.isEmpty()) meta.year = val;
-                    if (meta.date.isEmpty()) meta.date = val;
-                }
-                else if (key == "track" && meta.trackNumber.isEmpty()) meta.trackNumber = val;
-                else if ((key == "comment" || key == "description") && meta.comment.isEmpty()) meta.comment = val;
-            }
+            ingestTags(st["tags"].toObject());
         }
-    }
-
-    // Read format tags case-insensitively
-    for (auto it = tagsObj.begin(); it != tagsObj.end(); ++it) {
-        QString key = it.key().toLower();
-        QString val = it.value().toString().trimmed();
-        if (key == "title" && meta.title.isEmpty()) meta.title = val;
-        else if (key == "artist" && meta.artist.isEmpty()) meta.artist = val;
-        else if (key == "album" && meta.album.isEmpty()) meta.album = val;
-        else if ((key == "album_artist" || key == "albumartist") && meta.albumArtist.isEmpty()) meta.albumArtist = val;
-        else if (key == "genre" && meta.genre.isEmpty()) meta.genre = val;
-        else if (key == "date") {
-            if (meta.date.isEmpty()) meta.date = val;
-            if (meta.year.isEmpty()) meta.year = val.left(4);
-        } else if (key == "year") {
-            if (meta.year.isEmpty()) meta.year = val;
-            if (meta.date.isEmpty()) meta.date = val;
-        }
-        else if (key == "track" && meta.trackNumber.isEmpty()) meta.trackNumber = val;
-        else if ((key == "comment" || key == "description") && meta.comment.isEmpty()) meta.comment = val;
     }
 
     return meta;
@@ -274,6 +345,74 @@ QPixmap AudioProcessor::extractCoverArt(const QString &filePath, int maxDimensio
     }
     QFile::remove(tempPath);
     return QPixmap();
+}
+
+QList<EmbeddedCoverInfo> AudioProcessor::extractAllEmbeddedCovers(const QString &filePath, int maxDimension)
+{
+    QList<EmbeddedCoverInfo> result;
+    if (filePath.isEmpty() || !QFileInfo::exists(filePath)) return result;
+
+    // 1. Enumerate all embedded video / attached_pic streams via ffprobe
+    QProcess probe;
+    probe.start("ffprobe", {
+        "-v", "quiet",
+        "-print_format", "json",
+        "-show_streams",
+        "-select_streams", "v",
+        filePath
+    });
+    if (!probe.waitForFinished(3000) || probe.exitCode() != 0) {
+        return result;
+    }
+
+    const QJsonObject root = QJsonDocument::fromJson(probe.readAllStandardOutput()).object();
+    const QJsonArray streams = root.value(QStringLiteral("streams")).toArray();
+    const int streamCount = qMin(streams.size(), 12);
+
+    for (int vIdx = 0; vIdx < streamCount; ++vIdx) {
+        const QJsonObject st = streams.at(vIdx).toObject();
+        EmbeddedCoverInfo info;
+        info.videoStreamIndex = vIdx;
+        info.codecName = st.value(QStringLiteral("codec_name")).toString();
+        info.width = st.value(QStringLiteral("width")).toInt();
+        info.height = st.value(QStringLiteral("height")).toInt();
+
+        const QJsonObject tags = st.value(QStringLiteral("tags")).toObject();
+        QString role = tags.value(QStringLiteral("comment")).toString().trimmed();
+        if (role.isEmpty()) role = tags.value(QStringLiteral("title")).toString().trimmed();
+        if (role.isEmpty()) {
+            role = (vIdx == 0) ? QStringLiteral("Cover (front)") : QStringLiteral("Image #%1").arg(vIdx + 1);
+        }
+        info.roleLabel = role;
+
+        // Extract this specific stream 0:v:<vIdx> into a temporary image
+        QTemporaryFile tempFile(QDir::tempPath() + QStringLiteral("/bubez_cover_%1_XXXXXX.jpg").arg(vIdx));
+        tempFile.setAutoRemove(false);
+        if (!tempFile.open()) continue;
+        const QString tempPath = tempFile.fileName();
+        tempFile.close();
+
+        QProcess extProc;
+        extProc.start("ffmpeg", {
+            "-y", "-v", "quiet",
+            "-i", filePath,
+            "-map", QStringLiteral("0:v:%1").arg(vIdx),
+            "-frames:v", "1",
+            "-f", "image2",
+            tempPath
+        });
+        if (extProc.waitForFinished(2500) && extProc.exitCode() == 0 && QFileInfo::exists(tempPath)) {
+            info.pixmap = tryLoadScaledCover(tempPath, maxDimension);
+        }
+        QFile::remove(tempPath);
+
+        if (!info.pixmap.isNull()) {
+            if (info.width <= 0) info.width = info.pixmap.width();
+            if (info.height <= 0) info.height = info.pixmap.height();
+            result.append(info);
+        }
+    }
+    return result;
 }
 
 static QString findVinylLabelInDir(const QDir &dir, const QString &primaryCoverPath)
@@ -667,15 +806,16 @@ bool AudioProcessor::trimAudio(const QString &inputPath,
         double dDepth = options.deessDepthDb < 0 ? options.deessDepthDb : -6.0;
         filters << QString("equalizer=f=%1:width_type=q:w=1.5:g=%2").arg(dFreq).arg(dDepth, 0, 'f', 1);
     }
-    // 6. Noise gate (suppresses background ambient hiss during pauses between words)
+    // 6. Noise gate (suppresses background ambient hiss during pauses between words;
+    //    FFmpeg agate expects linear 0..1 values: -35 dB ~= 0.0178, -40 dB = 0.01)
     if (options.noiseGate) {
-        filters << "agate=threshold=-35dB:ratio=3:range=-40dB:attack=10:release=150";
+        filters << "agate=threshold=0.0178:ratio=3:range=0.01:attack=10:release=150";
     }
-    // 7. Speech clarity & vocal presence enhancement (speech normalization + parametric presence bump)
+    // 7. Speech clarity & vocal presence enhancement (parametric presence boost)
     if (options.voiceEnhancer) {
         int vFreq = options.voiceFreqHz > 0 ? options.voiceFreqHz : 3000;
         double vGain = options.voiceGainDb > 0 ? options.voiceGainDb : 3.5;
-        filters << QString("speechnorm=e=4:r=0.0001:l=1,equalizer=f=%1:width_type=q:w=1:g=%2").arg(vFreq).arg(vGain, 0, 'f', 1);
+        filters << QString("equalizer=f=%1:width_type=q:w=1:g=%2").arg(vFreq).arg(vGain, 0, 'f', 1);
     } else if (options.voiceFilter && options.lowCutHz == 0 && options.denoiseDb == 0) {
         // Fallback for legacy caller
         filters << "highpass=f=80,lowpass=f=8000";
@@ -723,9 +863,12 @@ bool AudioProcessor::trimAudio(const QString &inputPath,
         filters << "areverse";
     }
 
-    // 13. Automatic silence removal
+    // 13. Automatic silence removal (stop_periods=-1 removes ALL internal pauses, not just the first)
     if (options.removeSilence) {
-        filters << "silenceremove=start_periods=1:start_duration=0.1:start_threshold=-50dB:stop_periods=1:stop_duration=0.5:stop_threshold=-50dB";
+        const int db = qBound(-70, options.removeSilenceDb, -15);
+        const double dur = qBound(0.1, options.removeSilenceMinSec, 5.0);
+        filters << QString("silenceremove=start_periods=1:start_duration=0.1:start_threshold=%1dB:stop_periods=-1:stop_duration=%2:stop_threshold=%1dB")
+                       .arg(db).arg(dur, 0, 'f', 2);
     }
 
     // 14. 10-Band Graphic Equalizer, Pre-Amp, True-Peak Limiter, & Stereo Widener
@@ -740,6 +883,19 @@ bool AudioProcessor::trimAudio(const QString &inputPath,
     if (!hasAudioFilters && options.losslessCopy && options.outputFormat == "copy") {
         args << "-c" << "copy";
     } else {
+        QString outFmt = options.outputFormat.toLower();
+        if (outFmt.isEmpty() || outFmt == QLatin1String("copy")) {
+            outFmt = QFileInfo(outputPath).suffix().toLower();
+        }
+
+        // Preserve attached cover art on containers that support it; strip video streams on WAV/OGG/Opus
+        if (outFmt == QLatin1String("mp3") || outFmt == QLatin1String("flac") ||
+            outFmt == QLatin1String("aac") || outFmt == QLatin1String("m4a")) {
+            args << "-map" << "0:a" << "-map" << "0:v?" << "-c:v" << "copy" << "-disposition:v:0" << "attached_pic";
+        } else {
+            args << "-vn";
+        }
+
         if (hasAudioFilters) {
             args << "-af" << filters.join(",");
         }
@@ -752,7 +908,6 @@ bool AudioProcessor::trimAudio(const QString &inputPath,
         // Custom Bitrate determination
         int bitrate = options.targetBitrateKbps > 0 ? options.targetBitrateKbps : 320;
 
-        QString outFmt = options.outputFormat.toLower();
         if (outFmt == "mp3") {
             args << "-c:a" << "libmp3lame" << "-b:a" << QString("%1k").arg(bitrate);
         } else if (outFmt == "flac") {
@@ -769,6 +924,9 @@ bool AudioProcessor::trimAudio(const QString &inputPath,
             } else {
                 args << "-q:a" << "6";
             }
+        } else if (outFmt == "opus") {
+            int opusBitrate = options.targetBitrateKbps > 0 ? options.targetBitrateKbps : 192;
+            args << "-c:a" << "libopus" << "-b:a" << QString("%1k").arg(opusBitrate);
         }
     }
 
@@ -798,8 +956,7 @@ bool AudioProcessor::trimAudio(const QString &inputPath,
     }
 
     if (isSameFile) {
-        if (!QFile::remove(outputPath) || !QFile::rename(actualOutPath, outputPath)) {
-            QFile::remove(actualOutPath);
+        if (!atomicReplaceFile(actualOutPath, outputPath)) {
             return false;
         }
     }
@@ -853,7 +1010,8 @@ bool AudioProcessor::extractAudioFromVideo(const QString &videoPath,
 bool AudioProcessor::writeMetadata(const QString &filePath,
                                   const AudioMetadata &metadata,
                                   const QString &coverImagePath,
-                                  bool removeCover)
+                                  bool removeCover,
+                                  int targetCoverStreamIndex)
 {
     if (filePath.isEmpty() || !QFileInfo::exists(filePath)) {
         return false;
@@ -875,42 +1033,104 @@ bool AudioProcessor::writeMetadata(const QString &filePath,
         }
     }
 
+    bool embeddingCover = (!coverImagePath.isEmpty() && QFileInfo::exists(coverImagePath));
+
+    // Probe existing embedded image stream count so replacing/removing one image preserves all others
+    int existingVStreams = 0;
+    if (embeddingCover || (removeCover && targetCoverStreamIndex >= 0)) {
+        QProcess probe;
+        probe.start("ffprobe", {
+            "-v", "quiet",
+            "-select_streams", "v",
+            "-show_entries", "stream=index",
+            "-of", "csv=p=0",
+            filePath
+        });
+        if (probe.waitForFinished(2000) && probe.exitCode() == 0) {
+            const QString out = QString::fromUtf8(probe.readAllStandardOutput()).trimmed();
+            if (!out.isEmpty()) {
+                existingVStreams = out.split(QLatin1Char('\n'), Qt::SkipEmptyParts).size();
+            }
+        }
+    }
+
     QProcess proc;
     QStringList args;
     args << "-y" << "-i" << filePath;
 
-    bool embeddingCover = (!coverImagePath.isEmpty() && QFileInfo::exists(coverImagePath));
     if (embeddingCover) {
         args << "-i" << coverImagePath;
-        args << "-map" << "0:a" << "-map" << "1:0";
+        args << "-map" << "0:a";
+        int outVCount = 0;
+        if (targetCoverStreamIndex == -2) {
+            // Append new image as an additional embedded cover stream while keeping all existing ones
+            for (int j = 0; j < existingVStreams; ++j) {
+                args << "-map" << QStringLiteral("0:v:%1").arg(j);
+                ++outVCount;
+            }
+            args << "-map" << "1:0";
+            ++outVCount;
+        } else {
+            // Replace target stream (default 0 = Front Cover) while preserving all other embedded images
+            const int replaceIdx = qMax(0, targetCoverStreamIndex);
+            if (existingVStreams == 0 || replaceIdx >= existingVStreams) {
+                for (int j = 0; j < existingVStreams; ++j) {
+                    args << "-map" << QStringLiteral("0:v:%1").arg(j);
+                    ++outVCount;
+                }
+                args << "-map" << "1:0";
+                ++outVCount;
+            } else {
+                for (int j = 0; j < existingVStreams; ++j) {
+                    if (j == replaceIdx) {
+                        args << "-map" << "1:0";
+                    } else {
+                        args << "-map" << QStringLiteral("0:v:%1").arg(j);
+                    }
+                    ++outVCount;
+                }
+            }
+        }
         args << "-c" << "copy";
-        args << "-disposition:v:0" << "attached_pic";
+        for (int j = 0; j < outVCount; ++j) {
+            args << QStringLiteral("-disposition:v:%1").arg(j) << "attached_pic";
+        }
     } else if (removeCover) {
-        args << "-vn" << "-c:a" << "copy";
+        if (targetCoverStreamIndex >= 0 && existingVStreams > 1 && targetCoverStreamIndex < existingVStreams) {
+            // Remove ONLY the targeted embedded image stream, preserving all other embedded images
+            args << "-map" << "0:a";
+            int outVCount = 0;
+            for (int j = 0; j < existingVStreams; ++j) {
+                if (j == targetCoverStreamIndex) continue;
+                args << "-map" << QStringLiteral("0:v:%1").arg(j);
+                ++outVCount;
+            }
+            args << "-c" << "copy";
+            for (int j = 0; j < outVCount; ++j) {
+                args << QStringLiteral("-disposition:v:%1").arg(j) << "attached_pic";
+            }
+        } else {
+            args << "-vn" << "-c:a" << "copy";
+        }
     } else {
-        args << "-c" << "copy";
+        // Preserve audio AND all existing embedded image streams untouched
+        args << "-map" << "0:a" << "-map" << "0:v?" << "-c" << "copy";
     }
 
-    // Metadata tags
-    if (!metadata.title.isEmpty()) args << "-metadata" << QString("title=%1").arg(metadata.title);
-    if (!metadata.artist.isEmpty()) args << "-metadata" << QString("artist=%1").arg(metadata.artist);
-    if (!metadata.album.isEmpty()) args << "-metadata" << QString("album=%1").arg(metadata.album);
-    if (!metadata.albumArtist.isEmpty()) args << "-metadata" << QString("album_artist=%1").arg(metadata.albumArtist);
-    if (!metadata.genre.isEmpty()) args << "-metadata" << QString("genre=%1").arg(metadata.genre);
-    if (!metadata.date.isEmpty()) {
-        args << "-metadata" << QString("date=%1").arg(metadata.date);
-        if (metadata.year.isEmpty()) {
-            args << "-metadata" << QString("year=%1").arg(metadata.date.left(4));
-        }
-    }
-    if (!metadata.year.isEmpty()) {
-        args << "-metadata" << QString("year=%1").arg(metadata.year);
-        if (metadata.date.isEmpty()) {
-            args << "-metadata" << QString("date=%1").arg(metadata.year);
-        }
-    }
-    if (!metadata.trackNumber.isEmpty()) args << "-metadata" << QString("track=%1").arg(metadata.trackNumber);
-    if (!metadata.comment.isEmpty()) args << "-metadata" << QString("comment=%1").arg(metadata.comment);
+    // Metadata tags (always emit standard keys so clearing a field in the editor removes the tag)
+    args << "-metadata" << QString("title=%1").arg(metadata.title);
+    args << "-metadata" << QString("artist=%1").arg(metadata.artist);
+    args << "-metadata" << QString("album=%1").arg(metadata.album);
+    args << "-metadata" << QString("album_artist=%1").arg(metadata.albumArtist);
+    args << "-metadata" << QString("genre=%1").arg(metadata.genre);
+    const QString effDate = !metadata.date.isEmpty() ? metadata.date : metadata.year;
+    const QString effYear = !metadata.year.isEmpty() ? metadata.year : metadata.date.left(4);
+    args << "-metadata" << QString("date=%1").arg(effDate);
+    args << "-metadata" << QString("year=%1").arg(effYear);
+    args << "-metadata" << QString("track=%1").arg(metadata.trackNumber);
+    args << "-metadata" << QString("disc=%1").arg(metadata.discNumber);
+    args << "-metadata" << QString("compilation=%1").arg(metadata.isCompilation ? QStringLiteral("1") : QString());
+    args << "-metadata" << QString("comment=%1").arg(metadata.comment);
 
     args << tempOut;
 
@@ -920,13 +1140,8 @@ bool AudioProcessor::writeMetadata(const QString &filePath,
         return false;
     }
 
-    // Replace original file safely with updated version
-    if (QFile::remove(filePath)) {
-        if (QFile::rename(tempOut, filePath)) {
-            return true;
-        }
-    }
-    return false;
+    // Atomically replace original file without risking data loss on rename failure
+    return atomicReplaceFile(tempOut, filePath);
 }
 
 bool AudioProcessor::renameAudioFile(const QString &oldPath,
@@ -975,7 +1190,9 @@ bool AudioProcessor::renameAudioFile(const QString &oldPath,
 bool AudioProcessor::detectAudioBoundaries(const QString &filePath,
                                           qint64 &outStartMs,
                                           qint64 &outEndMs,
-                                          int silenceThresholdDb)
+                                          int silenceThresholdDb,
+                                          double minSilenceDurationSec,
+                                          int paddingMs)
 {
     if (filePath.isEmpty() || !QFileInfo::exists(filePath)) {
         return false;
@@ -989,10 +1206,14 @@ bool AudioProcessor::detectAudioBoundaries(const QString &filePath,
     outStartMs = 0;
     outEndMs = meta.durationMs;
 
+    const double clampedDur = qBound(0.05, minSilenceDurationSec, 10.0);
+    const int clampedDb = qBound(-80, silenceThresholdDb, -10);
+    const int clampedPad = qBound(0, paddingMs, 1000);
+
     QProcess proc;
     QStringList args;
     args << "-i" << filePath
-         << "-af" << QString("silencedetect=noise=%1dB:d=0.2").arg(silenceThresholdDb)
+         << "-af" << QString("silencedetect=noise=%1dB:d=%2").arg(clampedDb).arg(clampedDur, 0, 'f', 2)
          << "-f" << "null" << "-";
 
     proc.start("ffmpeg", args);
@@ -1001,38 +1222,65 @@ bool AudioProcessor::detectAudioBoundaries(const QString &filePath,
         return false;
     }
 
-    QString output = QString::fromUtf8(proc.readAllStandardError());
-    QStringList lines = output.split('\n');
+    const QString output = QString::fromUtf8(proc.readAllStandardError());
+    const QStringList lines = output.split('\n');
 
-    double firstSilenceEnd = -1.0;
-    double lastSilenceStart = -1.0;
+    struct SilenceInterval {
+        double startSec = -1.0;
+        double endSec = -1.0; // -1.0 means open until EOF
+    };
+    QVector<SilenceInterval> intervals;
 
-    static const QRegularExpression reStart("silence_start:\\s*([0-9.]+)");
-    static const QRegularExpression reEnd("silence_end:\\s*([0-9.]+)");
+    static const QRegularExpression reStart(QStringLiteral("silence_start:\\s*(-?[0-9.]+)"));
+    static const QRegularExpression reEnd(QStringLiteral("silence_end:\\s*([0-9.]+)"));
 
     for (const QString &line : lines) {
-        auto mEnd = reEnd.match(line);
-        if (mEnd.hasMatch() && firstSilenceEnd < 0.0) {
-            firstSilenceEnd = mEnd.captured(1).toDouble();
-        }
-
         auto mStart = reStart.match(line);
         if (mStart.hasMatch()) {
-            lastSilenceStart = mStart.captured(1).toDouble();
+            SilenceInterval iv;
+            iv.startSec = qMax(0.0, mStart.captured(1).toDouble());
+            intervals.append(iv);
+        }
+        auto mEnd = reEnd.match(line);
+        if (mEnd.hasMatch()) {
+            const double endVal = mEnd.captured(1).toDouble();
+            if (!intervals.isEmpty() && intervals.last().endSec < 0.0) {
+                intervals.last().endSec = endVal;
+            } else {
+                // FFmpeg occasionally emits silence_end without silence_start when silence starts at 0.0
+                SilenceInterval iv;
+                iv.startSec = 0.0;
+                iv.endSec = endVal;
+                intervals.append(iv);
+            }
         }
     }
 
-    if (firstSilenceEnd > 0.0) {
-        outStartMs = static_cast<qint64>(firstSilenceEnd * 1000.0);
+    if (intervals.isEmpty()) {
+        return false;
     }
-    if (lastSilenceStart > 0.0) {
-        qint64 endMsCandidate = static_cast<qint64>(lastSilenceStart * 1000.0);
-        if (endMsCandidate > outStartMs) {
-            outEndMs = endMsCandidate;
+
+    const double totalSec = static_cast<double>(meta.durationMs) / 1000.0;
+
+    // 1. Trim leading silence ONLY if the first silent interval actually starts at the beginning of the track
+    const SilenceInterval &firstIv = intervals.first();
+    if (firstIv.startSec <= 0.15 && firstIv.endSec > 0.0 && firstIv.endSec < totalSec - 0.1) {
+        const qint64 detectedStartMs = static_cast<qint64>(firstIv.endSec * 1000.0);
+        outStartMs = qMax<qint64>(0, detectedStartMs - clampedPad);
+    }
+
+    // 2. Trim trailing silence ONLY if the last silent interval reaches the end of the track
+    const SilenceInterval &lastIv = intervals.last();
+    const bool reachesEnd = (lastIv.endSec < 0.0) || (lastIv.endSec >= totalSec - 0.25);
+    if (reachesEnd && lastIv.startSec > 0.0) {
+        const qint64 detectedEndMs = static_cast<qint64>(lastIv.startSec * 1000.0);
+        const qint64 candidateEndMs = qMin<qint64>(meta.durationMs, detectedEndMs + clampedPad);
+        if (candidateEndMs > outStartMs + 100) {
+            outEndMs = candidateEndMs;
         }
     }
 
-    return true;
+    return (outStartMs > 0 || outEndMs < meta.durationMs) && (outStartMs < outEndMs);
 }
 
 QList<CueTrack> AudioProcessor::parseCueSheet(const QString &cuePath, qint64 totalAudioDurationMs)
@@ -1126,15 +1374,63 @@ bool AudioProcessor::splitCueSheet(const QString &audioPath,
         return false;
     }
 
-    QDir outDir(outputDir);
-    if (!outDir.exists()) {
-        outDir.mkpath(".");
-    }
-
     AudioMetadata meta = readMetadata(audioPath);
     QList<CueTrack> tracks = parseCueSheet(cuePath, meta.durationMs);
     if (tracks.isEmpty()) {
         return false;
+    }
+
+    // Parse album-level metadata from CUE header (PERFORMER, TITLE, REM DATE, REM GENRE)
+    QString cuePerformer;
+    QString cueAlbum;
+    QString cueYear;
+    QString cueGenre;
+    {
+        QFile cueFile(cuePath);
+        if (cueFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            QTextStream in(&cueFile);
+            static const QRegularExpression rePerf("^\\s*PERFORMER\\s+\"?(.*?)\"?\\s*$", QRegularExpression::CaseInsensitiveOption);
+            static const QRegularExpression reTit("^\\s*TITLE\\s+\"?(.*?)\"?\\s*$", QRegularExpression::CaseInsensitiveOption);
+            static const QRegularExpression reDate("^\\s*REM\\s+DATE\\s+\"?(\\d{4}).*?\"?\\s*$", QRegularExpression::CaseInsensitiveOption);
+            static const QRegularExpression reGenre("^\\s*REM\\s+GENRE\\s+\"?(.*?)\"?\\s*$", QRegularExpression::CaseInsensitiveOption);
+            static const QRegularExpression reTrack("^\\s*TRACK\\s+\\d+\\s+AUDIO", QRegularExpression::CaseInsensitiveOption);
+            while (!in.atEnd()) {
+                const QString line = in.readLine().trimmed();
+                if (reTrack.match(line).hasMatch()) break; // Header ends at first TRACK
+                if (auto m = rePerf.match(line); m.hasMatch() && cuePerformer.isEmpty()) cuePerformer = m.captured(1).trimmed();
+                else if (auto m = reTit.match(line); m.hasMatch() && cueAlbum.isEmpty()) cueAlbum = m.captured(1).trimmed();
+                else if (auto m = reDate.match(line); m.hasMatch() && cueYear.isEmpty()) cueYear = m.captured(1).trimmed();
+                else if (auto m = reGenre.match(line); m.hasMatch() && cueGenre.isEmpty()) cueGenre = m.captured(1).trimmed();
+            }
+        }
+    }
+
+    // Automatically create an album-named subfolder using CUE header info (avoiding double-nesting)
+    auto sanitizeName = [](QString s) {
+        s.remove(QRegularExpression(R"([<>:"/\\|?*])"));
+        return s.simplified();
+    };
+    const QString safePerf = sanitizeName(cuePerformer);
+    const QString safeAlbum = sanitizeName(cueAlbum);
+    const QString safeYear = sanitizeName(cueYear);
+
+    QString subFolderName;
+    if (!safePerf.isEmpty() && !safeYear.isEmpty() && !safeAlbum.isEmpty()) {
+        subFolderName = QStringLiteral("%1 - (%2) %3").arg(safePerf, safeYear, safeAlbum);
+    } else if (!safePerf.isEmpty() && !safeAlbum.isEmpty()) {
+        subFolderName = QStringLiteral("%1 - %2").arg(safePerf, safeAlbum);
+    } else if (!safeAlbum.isEmpty()) {
+        subFolderName = safeAlbum;
+    } else {
+        subFolderName = sanitizeName(QFileInfo(cuePath).completeBaseName());
+    }
+
+    QDir outDir(outputDir);
+    if (!subFolderName.isEmpty() && outDir.dirName().compare(subFolderName, Qt::CaseInsensitive) != 0) {
+        outDir = QDir(outDir.filePath(subFolderName));
+    }
+    if (!outDir.exists()) {
+        outDir.mkpath(".");
     }
 
     QFileInfo audioFi(audioPath);
@@ -1165,17 +1461,28 @@ bool AudioProcessor::splitCueSheet(const QString &audioPath,
 
         double startSec = static_cast<double>(trk.startMs) / 1000.0;
         args << "-ss" << QString::number(startSec, 'f', 3);
+        args << "-i" << audioPath;
 
         if (trk.durationMs > 0) {
             double durSec = static_cast<double>(trk.durationMs) / 1000.0;
             args << "-t" << QString::number(durSec, 'f', 3);
         }
 
-        args << "-i" << audioPath;
-        args << "-c" << "copy";
+        // For FLAC, re-encode losslessly with -c:a flac so STREAMINFO writes the exact per-track
+        // duration instead of copying the full-album duration from the source image header.
+        if (ext == QLatin1String("flac")) {
+            args << "-vn" << "-c:a" << "flac";
+        } else {
+            args << "-vn" << "-c" << "copy";
+        }
+
         args << "-metadata" << QString("title=%1").arg(trk.title)
-             << "-metadata" << QString("artist=%1").arg(trk.performer)
-             << "-metadata" << QString("track=%1").arg(trk.trackNumber);
+             << "-metadata" << QString("artist=%1").arg(trk.performer.isEmpty() ? cuePerformer : trk.performer)
+             << "-metadata" << QString("track=%1").arg(trk.trackNumber, 2, 10, QChar('0'));
+        if (!cuePerformer.isEmpty()) args << "-metadata" << QString("album_artist=%1").arg(cuePerformer);
+        if (!cueAlbum.isEmpty()) args << "-metadata" << QString("album=%1").arg(cueAlbum);
+        if (!cueYear.isEmpty()) args << "-metadata" << QString("date=%1").arg(cueYear);
+        if (!cueGenre.isEmpty()) args << "-metadata" << QString("genre=%1").arg(cueGenre);
         args << outFilePath;
 
         proc.start("ffmpeg", args);

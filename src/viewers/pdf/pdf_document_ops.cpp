@@ -32,11 +32,33 @@
 #include <algorithm>
 #include <cmath>
 
+namespace {
+/**
+ * @brief Writes a PDF password to a 0600 auto-removed temporary file so QPDF never receives passwords via CLI args.
+ */
+std::unique_ptr<QTemporaryFile> createQpdfPasswordFile(const QString &password)
+{
+    if (password.isEmpty()) {
+        return nullptr;
+    }
+    auto pwFile = std::make_unique<QTemporaryFile>(QDir::tempPath() + QStringLiteral("/bubez_qpdf_pw_XXXXXX"));
+    pwFile->setAutoRemove(true);
+    if (!pwFile->open()) {
+        return nullptr;
+    }
+    pwFile->setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    pwFile->write(password.toUtf8());
+    pwFile->flush();
+    return pwFile;
+}
+} // namespace
+
 bool PdfDocumentOps::insertBlankPage(const QString &sourceFilePath,
                                      int totalPages,
                                      int targetIndex,
                                      QString &outFilePath,
-                                     QString &errorMessage)
+                                     QString &errorMessage,
+                                     const QString &password)
 {
     if (sourceFilePath.isEmpty() || !QFile::exists(sourceFilePath)) {
         errorMessage = QObject::tr("Source PDF file does not exist.");
@@ -72,20 +94,26 @@ bool PdfDocumentOps::insertBlankPage(const QString &sourceFilePath,
     outFilePath = outFile.fileName();
     outFile.close();
 
+    std::unique_ptr<QTemporaryFile> pwFile = createQpdfPasswordFile(password);
+    const QString pwArg = pwFile ? QStringLiteral("--password-file=%1").arg(pwFile->fileName()) : QString();
+
     QStringList args;
-    args << sourceFilePath << "--pages";
+    if (!pwArg.isEmpty()) {
+        args << pwArg;
+    }
+    args << sourceFilePath << QStringLiteral("--pages");
 
     int after1Based = targetIndex + 1;
     if (after1Based <= 0) {
-        args << blankPath << "1" << sourceFilePath << "1-z";
+        args << blankPath << QStringLiteral("1") << QStringLiteral(".") << QStringLiteral("1-z");
     } else if (after1Based >= totalPages) {
-        args << sourceFilePath << "1-z" << blankPath << "1";
+        args << QStringLiteral(".") << QStringLiteral("1-z") << blankPath << QStringLiteral("1");
     } else {
-        args << sourceFilePath << QString("1-%1").arg(after1Based)
-             << blankPath << "1"
-             << sourceFilePath << QString("%1-z").arg(after1Based + 1);
+        args << QStringLiteral(".") << QStringLiteral("1-%1").arg(after1Based)
+             << blankPath << QStringLiteral("1")
+             << QStringLiteral(".") << QStringLiteral("%1-z").arg(after1Based + 1);
     }
-    args << "--" << outFilePath;
+    args << QStringLiteral("--") << outFilePath;
 
     QString qpdfBin = BuildConfig::qpdfExecutable();
     if (qpdfBin.isEmpty()) qpdfBin = QStringLiteral("qpdf");
@@ -106,7 +134,8 @@ bool PdfDocumentOps::deletePage(const QString &sourceFilePath,
                                 int totalPages,
                                 int pageIndex,
                                 QString &outFilePath,
-                                QString &errorMessage)
+                                QString &errorMessage,
+                                const QString &password)
 {
     if (sourceFilePath.isEmpty() || !QFile::exists(sourceFilePath)) {
         errorMessage = QObject::tr("Source PDF file does not exist.");
@@ -126,9 +155,15 @@ bool PdfDocumentOps::deletePage(const QString &sourceFilePath,
     outFilePath = outFile.fileName();
     outFile.close();
 
+    std::unique_ptr<QTemporaryFile> pwFile = createQpdfPasswordFile(password);
+    const QString pwArg = pwFile ? QStringLiteral("--password-file=%1").arg(pwFile->fileName()) : QString();
+
     int del1Based = pageIndex + 1;
     QStringList args;
-    args << sourceFilePath << QStringLiteral("--pages") << sourceFilePath;
+    if (!pwArg.isEmpty()) {
+        args << pwArg;
+    }
+    args << sourceFilePath << QStringLiteral("--pages") << QStringLiteral(".");
 
     if (del1Based <= 1) {
         args << QStringLiteral("2-z");
@@ -183,7 +218,8 @@ bool PdfDocumentOps::exportPage(Poppler::Page *page,
 bool PdfDocumentOps::extractSinglePageToPdf(const QString &sourceFilePath,
                                            int pageIndex0Based,
                                            const QString &outFilePath,
-                                           QString &errorMessage)
+                                           QString &errorMessage,
+                                           const QString &password)
 {
     if (sourceFilePath.isEmpty() || !QFile::exists(sourceFilePath)) {
         errorMessage = QObject::tr("Source PDF file does not exist.");
@@ -196,10 +232,18 @@ bool PdfDocumentOps::extractSinglePageToPdf(const QString &sourceFilePath,
         return false;
     }
 
+    std::unique_ptr<QTemporaryFile> pwFile = createQpdfPasswordFile(password);
+    const QString pwArg = pwFile ? QStringLiteral("--password-file=%1").arg(pwFile->fileName()) : QString();
+
     int pageNum1Based = pageIndex0Based + 1;
     QProcess proc;
     QStringList args;
-    args << "--warning-exit-0" << sourceFilePath << "--pages" << sourceFilePath << QString::number(pageNum1Based) << "--" << outFilePath;
+    args << QStringLiteral("--warning-exit-0");
+    if (!pwArg.isEmpty()) {
+        args << pwArg;
+    }
+    args << sourceFilePath << QStringLiteral("--pages") << QStringLiteral(".")
+         << QString::number(pageNum1Based) << QStringLiteral("--") << outFilePath;
     proc.start(qpdfExe, args);
     proc.waitForFinished(10000);
 
@@ -215,7 +259,9 @@ bool PdfDocumentOps::extractSinglePageToPdf(const QString &sourceFilePath,
     return false;
 }
 
-int PdfDocumentOps::extractEmbeddedImages(const QString &filePath, const QString &targetDir)
+int PdfDocumentOps::extractEmbeddedImages(const QString &filePath,
+                                          const QString &targetDir,
+                                          const QString &password)
 {
     if (filePath.isEmpty() || !QFile::exists(filePath)) {
         return -1;
@@ -231,12 +277,18 @@ int PdfDocumentOps::extractEmbeddedImages(const QString &filePath, const QString
 
     QString prefix = QDir(targetDir).filePath("extracted_img");
     QStringList args;
-    args << "-png" << filePath << prefix;
+    if (!password.isEmpty()) {
+        args << QStringLiteral("-upw") << password;
+    }
+    args << QStringLiteral("-png") << filePath << prefix;
 
     int exitCode = QProcess::execute(exe, args);
     if (exitCode != 0) {
         // Fallback: try without -png (native format)
         args.clear();
+        if (!password.isEmpty()) {
+            args << QStringLiteral("-upw") << password;
+        }
         args << filePath << prefix;
         exitCode = QProcess::execute(exe, args);
     }
@@ -823,39 +875,20 @@ bool PdfDocumentOps::inspectTextFormatByText(const QString &sourceFilePath,
     return true;
 }
 
-void PdfDocumentOps::showDocumentInfoDialog(QWidget *parent,
-                                           Poppler::Document *doc,
-                                           const QString &filePath,
-                                           int currentPage,
-                                           int pageCount)
+QList<QPair<QString, QString>> PdfDocumentOps::collectDocumentMetadata(Poppler::Document *doc,
+                                                                       int currentPage,
+                                                                       int pageCount)
 {
-    if (!doc) return;
+    QList<QPair<QString, QString>> fields;
+    if (!doc) return fields;
 
-    QDialog dlg(parent);
-    dlg.setWindowTitle(QObject::tr("PDF Document Properties & Metadata"));
-    dlg.setMinimumWidth(440);
-
-    QVBoxLayout *dlgLayout = new QVBoxLayout(&dlg);
-    dlgLayout->setContentsMargins(18, 18, 18, 18);
-    dlgLayout->setSpacing(12);
-
-    QFormLayout *form = new QFormLayout();
-    form->setLabelAlignment(Qt::AlignRight);
-    form->setRowWrapPolicy(QFormLayout::DontWrapRows);
-
-    auto addRow = [form](const QString &label, const QString &val) {
-        if (!val.isEmpty()) {
-            QLabel *lblVal = new QLabel(val);
-            lblVal->setTextInteractionFlags(Qt::TextSelectableByMouse);
-            form->addRow(QStringLiteral("<b>") + label + QStringLiteral(":</b>"), lblVal);
+    auto addField = [&fields](const QString &label, const QString &val) {
+        if (!val.trimmed().isEmpty()) {
+            fields.append({label + QStringLiteral(":"), val.trimmed()});
         }
     };
 
-    QFileInfo fi(filePath);
-    addRow(QObject::tr("File Name"), fi.fileName());
-    addRow(QObject::tr("Location"), fi.absolutePath());
-    addRow(QObject::tr("File Size"), QString("%1 KB").arg(fi.size() / 1024));
-    addRow(QObject::tr("Total Pages"), QString::number(pageCount));
+    addField(QObject::tr("Total Pages"), QString::number(pageCount));
 
     if (currentPage >= 0 && currentPage < pageCount) {
         std::unique_ptr<Poppler::Page> p(doc->page(currentPage));
@@ -863,41 +896,96 @@ void PdfDocumentOps::showDocumentInfoDialog(QWidget *parent,
             QSizeF sz = p->pageSize();
             double wMm = sz.width() * 25.4 / 72.0;
             double hMm = sz.height() * 25.4 / 72.0;
-            addRow(QObject::tr("Page Dimensions"), QString("%1 × %2 mm (%3 × %4 pt)")
+            addField(QObject::tr("Page Dimensions"), QString("%1 × %2 mm (%3 × %4 pt)")
                 .arg(wMm, 0, 'f', 1).arg(hMm, 0, 'f', 1)
                 .arg(sz.width(), 0, 'f', 0).arg(sz.height(), 0, 'f', 0));
         }
     }
 
-    addRow(QObject::tr("Title"), doc->info("Title"));
-    addRow(QObject::tr("Author"), doc->info("Author"));
-    addRow(QObject::tr("Subject"), doc->info("Subject"));
-    addRow(QObject::tr("Keywords"), doc->info("Keywords"));
-    addRow(QObject::tr("Creator"), doc->info("Creator"));
-    addRow(QObject::tr("Producer"), doc->info("Producer"));
+    addField(QObject::tr("Title"), doc->info("Title"));
+    addField(QObject::tr("Author"), doc->info("Author"));
+    addField(QObject::tr("Subject"), doc->info("Subject"));
+    addField(QObject::tr("Keywords"), doc->info("Keywords"));
+    addField(QObject::tr("Creator"), doc->info("Creator"));
+    addField(QObject::tr("Producer"), doc->info("Producer"));
 
     QDateTime cDate = doc->creationDate();
-    if (cDate.isValid()) addRow(QObject::tr("Created"), cDate.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+    if (cDate.isValid()) addField(QObject::tr("Created"), cDate.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
 
     QDateTime mDate = doc->modificationDate();
-    if (mDate.isValid()) addRow(QObject::tr("Modified"), mDate.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+    if (mDate.isValid()) addField(QObject::tr("Modified"), mDate.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
 
     auto ver = doc->getPdfVersion();
-    addRow(QObject::tr("PDF Version"), QString("v%1.%2").arg(ver.major).arg(ver.minor));
-    addRow(QObject::tr("Fast Web View"), doc->isLinearized() ? QObject::tr("Yes (Linearized)") : QObject::tr("No"));
-    addRow(QObject::tr("Encrypted"), doc->isEncrypted() ? QObject::tr("Yes (Password Protected)") : QObject::tr("No"));
+    addField(QObject::tr("PDF Version"), QString("v%1.%2").arg(ver.major).arg(ver.minor));
+    addField(QObject::tr("Fast Web View"), doc->isLinearized() ? QObject::tr("Yes (Linearized)") : QObject::tr("No"));
+    addField(QObject::tr("Encrypted"), doc->isEncrypted() ? QObject::tr("Yes (Password Protected)") : QObject::tr("No"));
 
-    dlgLayout->addLayout(form);
-    dlgLayout->addStretch(1);
+    return fields;
+}
 
-    QHBoxLayout *btnRow = new QHBoxLayout();
-    btnRow->addStretch(1);
-    QPushButton *btnClose = new QPushButton(QObject::tr("Close"), &dlg);
-    btnClose->setCursor(Qt::PointingHandCursor);
-    QObject::connect(btnClose, &QPushButton::clicked, &dlg, &QDialog::accept);
-    btnRow->addWidget(btnClose);
-    dlgLayout->addLayout(btnRow);
+bool PdfDocumentOps::extractPdfFromP7m(const QString &p7mPath, const QString &outputPdfPath, QString *verifyOut)
+{
+    if (p7mPath.isEmpty() || outputPdfPath.isEmpty() || !QFile::exists(p7mPath)) {
+        return false;
+    }
 
-    dlg.exec();
+    QString opensslExe = BuildConfig::opensslExecutable();
+    if (opensslExe.isEmpty()) {
+        opensslExe = QStandardPaths::findExecutable(QStringLiteral("openssl"));
+    }
+
+    if (!opensslExe.isEmpty()) {
+        // 1. Standard DER CMS envelope extraction (CAdES .pdf.p7m)
+        {
+            QProcess proc;
+            proc.start(opensslExe, {QStringLiteral("cms"), QStringLiteral("-verify"),
+                                    QStringLiteral("-inform"), QStringLiteral("DER"),
+                                    QStringLiteral("-in"), p7mPath,
+                                    QStringLiteral("-noverify"),
+                                    QStringLiteral("-out"), outputPdfPath});
+            proc.waitForFinished(6000);
+            if (verifyOut) *verifyOut = QString::fromUtf8(proc.readAllStandardError()).trimmed();
+            if (proc.exitCode() == 0 && QFileInfo(outputPdfPath).size() > 10) {
+                return true;
+            }
+        }
+
+        // 2. Fallback: PEM / Base64-encoded S/MIME .p7m envelope
+        {
+            QProcess proc;
+            proc.start(opensslExe, {QStringLiteral("smime"), QStringLiteral("-verify"),
+                                    QStringLiteral("-in"), p7mPath,
+                                    QStringLiteral("-noverify"),
+                                    QStringLiteral("-out"), outputPdfPath});
+            proc.waitForFinished(6000);
+            if (verifyOut) *verifyOut = QString::fromUtf8(proc.readAllStandardError()).trimmed();
+            if (proc.exitCode() == 0 && QFileInfo(outputPdfPath).size() > 10) {
+                return true;
+            }
+        }
+    }
+
+    // 3. Zero-dependency raw byte fallback for contiguous DER-wrapped PDFs
+    QFile inFile(p7mPath);
+    if (inFile.open(QIODevice::ReadOnly)) {
+        const QByteArray raw = inFile.readAll();
+        inFile.close();
+        const qsizetype pdfStart = raw.indexOf("%PDF-");
+        const qsizetype eofPos = raw.lastIndexOf("%%EOF");
+        if (pdfStart >= 0 && eofPos > pdfStart) {
+            qsizetype pdfEnd = eofPos + 5;
+            while (pdfEnd < raw.size() && (raw[pdfEnd] == '\r' || raw[pdfEnd] == '\n')) {
+                ++pdfEnd;
+            }
+            QFile outFile(outputPdfPath);
+            if (outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                outFile.write(raw.constData() + pdfStart, pdfEnd - pdfStart);
+                outFile.close();
+                return QFileInfo(outputPdfPath).size() > 10;
+            }
+        }
+    }
+
+    return false;
 }
 

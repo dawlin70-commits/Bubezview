@@ -8,6 +8,9 @@
 #include <QWidget>
 #include <QListWidget>
 #include <QStringList>
+#include <QHash>
+#include <QList>
+#include <QPointer>
 #include <QThread>
 #include <atomic>
 
@@ -86,13 +89,16 @@ private slots:
 
 private:
     void setupUi();
-    void stopWorker();
+    void stopWorker(bool waitForFinish = false);
 
     QListWidget *m_listWidget;
     QStringList m_fileList;
+    QHash<QString, QListWidgetItem*> m_pathToItem;
     int m_currentIndex;
+    quint64 m_generation = 0;
 
     FilmstripWorker *m_worker;
+    QList<QPointer<FilmstripWorker>> m_retiringWorkers;
 };
 
 /**

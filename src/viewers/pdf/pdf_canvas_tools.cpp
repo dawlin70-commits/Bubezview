@@ -449,24 +449,73 @@ void PdfCanvasTools::drawTextSelection(QPainter &painter,
     }
 }
 
+QRect PdfCanvasTools::mapNormalizedRectToPixels(const QRectF &normRect,
+                                                const QSize &pagePixelSize,
+                                                int rotationDegrees)
+{
+    const QRectF n = normRect.normalized();
+    if (n.isEmpty() || pagePixelSize.isEmpty()) return QRect();
+
+    const int rot = ((rotationDegrees % 360) + 360) % 360;
+    QRectF r = n;
+    if (rot == 90) {
+        r = QRectF(1.0 - n.y() - n.height(), n.x(), n.height(), n.width());
+    } else if (rot == 180) {
+        r = QRectF(1.0 - n.x() - n.width(), 1.0 - n.y() - n.height(), n.width(), n.height());
+    } else if (rot == 270) {
+        r = QRectF(n.y(), 1.0 - n.x() - n.width(), n.height(), n.width());
+    }
+
+    const double w = static_cast<double>(pagePixelSize.width());
+    const double h = static_cast<double>(pagePixelSize.height());
+    return QRect(qRound(r.x() * w),
+                 qRound(r.y() * h),
+                 qMax(1, qRound(r.width() * w)),
+                 qMax(1, qRound(r.height() * h)));
+}
+
 void PdfCanvasTools::drawAcroFormHighlights(QPainter &painter,
                                             const std::vector<std::unique_ptr<Poppler::FormField>> &formFields,
-                                            double scaleX,
-                                            double scaleY)
+                                            const QSize &pagePixelSize,
+                                            int rotationDegrees)
 {
-    if (formFields.empty()) return;
+    if (formFields.empty() || pagePixelSize.isEmpty()) return;
 
     for (const auto &field : formFields) {
         if (!field || !field->isVisible()) continue;
-        QRectF f = field->rect();
-        QRect pixelRect(qRound(f.x() * scaleX),
-                         qRound(f.y() * scaleY),
-                         qRound(f.width() * scaleX),
-                         qRound(f.height() * scaleY));
 
-        painter.setPen(QPen(QColor(59, 130, 246, 140), 1, Qt::DashLine));
-        painter.setBrush(QColor(219, 234, 254, 40));
-        painter.drawRect(pixelRect);
+        bool isRadio = false;
+        bool isSignature = false;
+        // Skip non-fillable push buttons from interactive highlight boxes
+        if (field->type() == Poppler::FormField::FormButton) {
+            const auto *btn = static_cast<const Poppler::FormFieldButton *>(field.get());
+            if (btn->buttonType() == Poppler::FormFieldButton::Push) continue;
+            isRadio = (btn->buttonType() == Poppler::FormFieldButton::Radio);
+        } else if (field->type() == Poppler::FormField::FormSignature) {
+            isSignature = true;
+        } else if (field->type() != Poppler::FormField::FormText &&
+                   field->type() != Poppler::FormField::FormChoice) {
+            continue;
+        }
+
+        const QRect pixelRect = mapNormalizedRectToPixels(field->rect(), pagePixelSize, rotationDegrees);
+        if (pixelRect.isEmpty()) continue;
+
+        if (isSignature) {
+            painter.setPen(QPen(QColor(217, 119, 6, 170), 1.2, Qt::DashLine));
+            painter.setBrush(QColor(251, 191, 36, 36));
+        } else if (field->isReadOnly()) {
+            painter.setPen(QPen(QColor(148, 163, 184, 120), 1, Qt::DotLine));
+            painter.setBrush(QColor(148, 163, 184, 24));
+        } else {
+            painter.setPen(QPen(QColor(59, 130, 246, 150), 1, Qt::DashLine));
+            painter.setBrush(QColor(219, 234, 254, 42));
+        }
+        if (isRadio) {
+            painter.drawEllipse(pixelRect);
+        } else {
+            painter.drawRect(pixelRect);
+        }
     }
 }
 

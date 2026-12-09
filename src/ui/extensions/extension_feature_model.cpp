@@ -532,7 +532,7 @@ QList<ExtensionModuleInfo> ExtensionFeatureRegistry::allModules()
             },
             {
                 tr("High-Fidelity Audio Streaming"),
-                tr("Bit-perfect low-latency PCM playback through PipeWire, PulseAudio, and native ALSA."),
+                tr("Studio-grade 28-bit libsoxr PCM playback through PipeWire, PulseAudio, and ALSA."),
                 "MediaViewer::openFile()",
                 tr("Audio Player Controls"),
                 true

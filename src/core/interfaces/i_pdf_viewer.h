@@ -61,6 +61,23 @@ public:
     virtual int pageCount() const = 0;
 
     /**
+     * @brief Returns true if the last loadFile() call was aborted because the user cancelled a password prompt.
+     * @return True when cancelled by user; false on normal load or structural/IO failure.
+     */
+    virtual bool wasLastLoadCancelledByUser() const { return false; }
+
+    /**
+     * @brief Returns the password used to unlock the currently loaded PDF in this session (empty if none).
+     */
+    virtual QString activePassword() const { return QString(); }
+
+    /**
+     * @brief Supplies a one-shot password to try automatically on the next loadFile() call without prompting.
+     * @param password Plaintext password to attempt before falling back to the interactive prompt.
+     */
+    virtual void setNextLoadPassword(const QString &password) { Q_UNUSED(password); }
+
+    /**
      * @brief Zero-based index of current active page.
      * @return Current page index.
      */
@@ -261,6 +278,18 @@ public:
     virtual void openSignatureDialog() = 0;
 
     /**
+     * @brief Opens the signature dialog and centers the chosen signature inside a target AcroForm signature field.
+     * @param pageIndex 0-based page index containing the signature field.
+     * @param normalizedRect Normalized [0..1] signature field rectangle in unrotated page space.
+     */
+    virtual void openSignatureDialogAt(int /*pageIndex*/, const QRectF & /*normalizedRect*/) { openSignatureDialog(); }
+
+    /**
+     * @brief Flushes any active inline editor (AcroForm field or transform box) so isModified() reflects pending input.
+     */
+    virtual void flushPendingEdits() {}
+
+    /**
      * @brief Opens cryptographic PAdES/CAdES digital signature verification and signing dialog.
      * @param defaultTab 0 for Verification, 1 for Signing.
      */
@@ -338,6 +367,16 @@ public:
      * @brief Displays the comprehensive PDF document properties and metadata dialog.
      */
     virtual void showDocumentInfo() {}
+
+    /**
+     * @brief Returns structured PDF metadata rows for the unified ImageInspectorDialog.
+     */
+    virtual QList<QPair<QString, QString>> documentInfoFields() const { return {}; }
+
+    /**
+     * @brief Registers a host callback to open the unified Inspector dialog when triggered from canvas context menu.
+     */
+    virtual void setOnShowDocumentInfoRequested(std::function<void()> cb) { Q_UNUSED(cb); }
     virtual void openStudioPanel(int tabIndex = 0) { Q_UNUSED(tabIndex); }
     virtual void closeStudioPanel() {}
     virtual bool isStudioPanelVisible() const { return false; }
@@ -448,7 +487,6 @@ public:
     virtual void organizerInsertBlank() {}
     virtual void organizerAddPdf() {}
     virtual void organizerReverse() {}
-    virtual void organizerReset() {}
 
     /**
      * @brief Registers callback invoked when PDF pages are organized and saved.
@@ -519,6 +557,52 @@ public:
      * @brief Commits in-place text editing currently active on the page canvas.
      */
     virtual void commitInPlaceTextEdit() {}
+
+    /**
+     * @brief Proportionally scales the currently active inserted image/signature.
+     */
+    virtual void setInsertedImageScale(int percent) { Q_UNUSED(percent); }
+
+    /**
+     * @brief Fits the currently active inserted image/signature proportionally inside the page.
+     */
+    virtual void fitInsertedImageToPage() {}
+
+    /**
+     * @brief Fits the currently active inserted image/signature inside the largest free space on page.
+     */
+    virtual void smartFitInsertedImage() {}
+
+    /**
+     * @brief Runs OCR on the currently active inserted image/signature.
+     */
+    virtual void ocrInsertedImage() {}
+
+    /**
+     * @brief Commits the currently active inserted image/signature box.
+     */
+    virtual void commitInsertedImage() {}
+
+    /**
+     * @brief Registers callback invoked when an inserted image/signature becomes active.
+     */
+    virtual void setOnImageEditStarted(std::function<void(int)> callback) {
+        m_imageEditStartedCallback = std::move(callback);
+    }
+
+    /**
+     * @brief Registers callback invoked when the active image/signature scale changes on canvas.
+     */
+    virtual void setOnImageEditScaleChanged(std::function<void(int)> callback) {
+        m_imageEditScaleChangedCallback = std::move(callback);
+    }
+
+    /**
+     * @brief Registers callback invoked when an inserted image/signature is applied or dismissed.
+     */
+    virtual void setOnImageEditFinished(std::function<void()> callback) {
+        m_imageEditFinishedCallback = std::move(callback);
+    }
 
     /**
      * @brief Registers callback invoked when text is selected for contextual editing.
@@ -600,4 +684,7 @@ protected:
     std::function<void(const QString &, const QColor &, qreal, int, int)> m_stampSelectedForEditCallback;
     std::function<void()> m_pageOrganizerOpenedCallback;
     std::function<void(int)> m_pageOrganizerClosedCallback;
+    std::function<void(int)> m_imageEditStartedCallback;
+    std::function<void(int)> m_imageEditScaleChangedCallback;
+    std::function<void()> m_imageEditFinishedCallback;
 };

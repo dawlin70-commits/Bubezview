@@ -4,6 +4,7 @@
  */
 
 #include "extension_row_widget.h"
+#include "dialogs/frameless_dialog.h"
 #include "core/services/plugin_manager.h"
 #include "diagnostic_report_dialog.h"
 #include "core/system/package_manager_helper.h"
@@ -612,11 +613,12 @@ void ExtensionRowWidget::runBuildReadinessCheck()
 
 void ExtensionRowWidget::showFeatureDetails()
 {
-    QDialog dlg(this);
+    FramelessDialog dlg(this);
     dlg.setWindowTitle(tr("%1 - Details & C++ Hooks").arg(m_mod.displayName));
     dlg.resize(520, 420);
 
-    QVBoxLayout *lay = new QVBoxLayout(&dlg);
+    QVBoxLayout *lay = dlg.contentLayout();
+    lay->setContentsMargins(16, 12, 16, 16);
     lay->setSpacing(10);
 
     QLabel *hdr = new QLabel(QString("<b>%1</b> (%2)").arg(m_mod.displayName, m_mod.id), &dlg);

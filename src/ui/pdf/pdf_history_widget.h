@@ -8,11 +8,9 @@
 #include <QWidget>
 #include "dialogs/frameless_dialog.h"
 #include <QScrollArea>
-#include <QHBoxLayout>
+#include <QGridLayout>
 #include <QVBoxLayout>
 #include <QLabel>
-#include <QPushButton>
-#include <QToolButton>
 #include <QList>
 #include "core/interfaces/i_pdf_viewer.h"
 
@@ -50,7 +48,7 @@ private:
 
 /**
  * @class PdfHistoryWidget
- * @brief Spacious scrollable carousel of visual snapshots allowing 1-click restore to past edits.
+ * @brief Compact scrollable grid of visual snapshots (newest first) allowing 1-click restore to past edits.
  */
 class PdfHistoryWidget : public FramelessDialog
 {
@@ -60,8 +58,8 @@ public:
     explicit PdfHistoryWidget(QWidget *parent = nullptr);
 
     /**
-     * @brief Populates the carousel with recorded history steps.
-     * @param steps Ordered list of history state entries.
+     * @brief Populates the grid with recorded history steps (displayed newest-first).
+     * @param steps Chronologically ordered list of history state entries.
      */
     void setHistorySteps(const QList<PdfHistoryStep> &steps);
 
@@ -81,11 +79,10 @@ protected:
     void keyPressEvent(QKeyEvent *event) override;
 
 private:
+    static constexpr int kGridColumns = 5;
+
     QScrollArea *m_scrollArea;
     QWidget *m_cardContainer;
-    QHBoxLayout *m_cardLayout;
+    QGridLayout *m_cardLayout;
     QLabel *m_lblEmpty;
-    QLabel *m_lblHeader;
-    QLabel *m_lblSubtitle;
-    QToolButton *m_btnClose;
 };

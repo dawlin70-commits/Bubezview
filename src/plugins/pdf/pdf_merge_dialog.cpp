@@ -9,7 +9,6 @@
 #include <QLabel>
 #include <QProgressBar>
 #include <QFileDialog>
-#include <QMessageBox>
 #include <QFileInfo>
 #include <QProcess>
 #include <QStandardPaths>
@@ -213,7 +212,7 @@ void PdfMergeDialog::onBrowseOutput()
 void PdfMergeDialog::onStartMerge()
 {
     if (m_fileListWidget->count() < 2) {
-        QMessageBox::warning(this, tr("Insufficient Files"), tr("Please select at least 2 PDF files to perform a merge."));
+        FramelessDialog::showMessage(this, tr("Insufficient Files"), tr("Please select at least 2 PDF files to perform a merge."), MessageSeverity::Warning);
         return;
     }
 
@@ -229,8 +228,9 @@ void PdfMergeDialog::onStartMerge()
     for (int i = 0; i < m_fileListWidget->count(); ++i) {
         const QString f = m_fileListWidget->item(i)->text();
         if (QFileInfo(f).absoluteFilePath() == absOut) {
-            QMessageBox::warning(this, tr("Output Path Conflict"),
-                tr("The output file path cannot be one of the input PDF files being merged.\nPlease choose a different output filename."));
+            FramelessDialog::showMessage(this, tr("Output Path Conflict"),
+                tr("The output file path cannot be one of the input PDF files being merged.\nPlease choose a different output filename."),
+                MessageSeverity::Warning);
             return;
         }
         inputFiles << f;
@@ -275,8 +275,9 @@ void PdfMergeDialog::onStartMerge()
     if (!m_process->waitForStarted(2000)) {
         m_progressBar->setVisible(false);
         setUiInteractive(true);
-        QMessageBox::critical(this, tr("Launch Error"),
-            tr("Unable to launch merge tool '%1'. Make sure it is installed on your system.").arg(program));
+        FramelessDialog::showMessage(this, tr("Launch Error"),
+            tr("Unable to launch merge tool '%1'. Make sure it is installed on your system.").arg(program),
+            MessageSeverity::Error);
     }
 }
 
@@ -299,21 +300,18 @@ void PdfMergeDialog::onProcessFinished(int exitCode)
 
         checkSmartTip();
 
-        QMessageBox::StandardButton res = QMessageBox::information(
-            this,
-            tr("Merge Succeeded"),
-            tr("The merged PDF has been successfully generated at:<br><b>%1</b><br><br>Would you like to open it in BubezView now?").arg(m_outPath.toHtmlEscaped()),
-            QMessageBox::Yes | QMessageBox::No
-        );
-
-        if (res == QMessageBox::Yes) {
+        if (FramelessDialog::askConfirmation(
+                this,
+                tr("Merge Succeeded"),
+                tr("The merged PDF has been successfully generated at:<br><b>%1</b><br><br>Would you like to open it in BubezView now?").arg(m_outPath.toHtmlEscaped()))) {
             accept();
         }
     } else {
         QString err = QString::fromUtf8(m_process->readAllStandardError());
         m_lblStatus->setText(tr("Error during merge."));
-        QMessageBox::critical(this, tr("PDF Merge Error"),
-            tr("An error occurred while merging the PDF:<br><pre>%1</pre>").arg(err.toHtmlEscaped()));
+        FramelessDialog::showMessage(this, tr("PDF Merge Error"),
+            tr("An error occurred while merging the PDF:<br><pre>%1</pre>").arg(err.toHtmlEscaped()),
+            MessageSeverity::Error);
     }
 }
 
@@ -323,28 +321,21 @@ void PdfMergeDialog::checkSmartTip()
         const QString distro = PackageManagerHelper::distroDisplayName();
         const QString installCmd = PackageManagerHelper::getInstallCommand(QStringLiteral("qpdf"));
 
-        QMessageBox msgBox(this);
-        msgBox.setWindowTitle(tr("PDF Optimization Tip"));
-        msgBox.setText(tr("<h3>💡 You have merged %1 PDF documents using the base engine!</h3>"
-                          "<p>BubezView noticed you frequently merge PDF files.<br>"
-                          "We recommend installing the <b>QPDF</b> engine to enjoy:</p>"
-                          "<ul>"
-                          "<li><b>Font deduplication:</b> merged files take up significantly less disk space.</li>"
-                          "<li><b>Preserved bookmarks:</b> chapter outlines and bookmarks remain intact and clickable.</li>"
-                          "<li><b>Fast linearization:</b> instant opening across web viewers and mobile devices.</li>"
-                          "</ul>"
-                          "<p>You can install it quickly on <b>%2</b> via terminal:<br>"
-                          "<code>%3</code></p>")
-                          .arg(BuildConfig::pdfMergeCount())
-                          .arg(distro.toHtmlEscaped())
-                          .arg(installCmd.toHtmlEscaped()));
-        
-        QPushButton *btnDismiss = msgBox.addButton(tr("Don't show again"), QMessageBox::DestructiveRole);
-        QPushButton *btnOk = msgBox.addButton(tr("Got it"), QMessageBox::AcceptRole);
-        Q_UNUSED(btnOk);
-        msgBox.exec();
+        const QString tipHtml = tr("<h3>💡 You have merged %1 PDF documents using the base engine!</h3>"
+                                   "<p>BubezView noticed you frequently merge PDF files.<br>"
+                                   "We recommend installing the <b>QPDF</b> engine to enjoy:</p>"
+                                   "<ul>"
+                                   "<li><b>Font deduplication:</b> merged files take up significantly less disk space.</li>"
+                                   "<li><b>Preserved bookmarks:</b> chapter outlines and bookmarks remain intact and clickable.</li>"
+                                   "<li><b>Fast linearization:</b> instant opening across web viewers and mobile devices.</li>"
+                                   "</ul>"
+                                   "<p>You can install it quickly on <b>%2</b> via terminal:<br>"
+                                   "<code>%3</code></p>")
+                                   .arg(BuildConfig::pdfMergeCount())
+                                   .arg(distro.toHtmlEscaped())
+                                   .arg(installCmd.toHtmlEscaped());
 
-        if (msgBox.clickedButton() == btnDismiss) {
+        if (FramelessDialog::askConfirmation(this, tr("PDF Optimization Tip"), tipHtml, tr("Don't show again"), tr("Got it"), true)) {
             BuildConfig::dismissQpdfTip();
         }
     }

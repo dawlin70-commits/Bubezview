@@ -32,13 +32,15 @@ public:
      * @param targetIndex 0-based page index after which the blank page should be inserted.
      * @param outFilePath Path where the modified PDF file was written on success.
      * @param errorMessage Output error string if the operation fails.
+     * @param password Optional PDF password when sourceFilePath is encrypted.
      * @return True if page insertion succeeded; false on failure.
      */
     static bool insertBlankPage(const QString &sourceFilePath,
                                int totalPages,
                                int targetIndex,
                                QString &outFilePath,
-                               QString &errorMessage);
+                               QString &errorMessage,
+                               const QString &password = QString());
 
     /**
      * @brief Deletes a specific 0-based page index from source PDF using QPDF.
@@ -47,13 +49,17 @@ public:
      * @param pageIndex 0-based index of the page to delete.
      * @param outFilePath Output destination.
      * @param errorMessage Output error string if the operation fails.
+     * @param password Optional PDF password when sourceFilePath is encrypted.
      * @return True on success; false on failure.
      */
     static bool deletePage(const QString &sourceFilePath,
                            int totalPages,
                            int pageIndex,
                            QString &outFilePath,
-                           QString &errorMessage);    /**
+                           QString &errorMessage,
+                           const QString &password = QString());
+
+    /**
      * @brief Exports a single Poppler page to text or image formats (png, jpg, webp, bmp, tiff).
      * @param page Poppler page to export.
      * @param format Destination format string ("png", "jpg", "txt", etc.).
@@ -74,20 +80,25 @@ public:
      * @param pageIndex0Based 0-based index of page to extract.
      * @param outFilePath Output file path.
      * @param errorMessage Detailed failure reason on error.
+     * @param password Optional PDF password when sourceFilePath is encrypted.
      * @return True on success; false on failure.
      */
     static bool extractSinglePageToPdf(const QString &sourceFilePath,
                                       int pageIndex0Based,
                                       const QString &outFilePath,
-                                      QString &errorMessage);
+                                      QString &errorMessage,
+                                      const QString &password = QString());
 
     /**
      * @brief Extracts embedded raster images using the system's pdfimages utility.
      * @param filePath Path to the PDF file.
      * @param targetDir Destination folder for extracted images.
+     * @param password Optional user password when filePath is encrypted.
      * @return Number of extracted images, or -1 on error.
      */
-    static int extractEmbeddedImages(const QString &filePath, const QString &targetDir);
+    static int extractEmbeddedImages(const QString &filePath,
+                                     const QString &targetDir,
+                                     const QString &password = QString());
 
     /**
      * @brief Saves document changes to disk, baking viewport rotation if necessary.
@@ -191,11 +202,28 @@ public:
     static QString resolveFontFamily(const QString &rawFontName, bool &outBold, bool &outItalic);
 
     /**
-     * @brief Displays a standardized, rich document properties and metadata dialog.
+     * @brief Collects structured PDF document metadata rows for the unified Inspector dialog.
+     * @param doc Active Poppler document.
+     * @param currentPage Zero-based current page index for dimension inspection.
+     * @param pageCount Total page count of the document.
+     * @return List of (Label, Value) pairs ready for ImageInspectorDialog.
      */
-    static void showDocumentInfoDialog(QWidget *parent,
-                                       Poppler::Document *doc,
-                                       const QString &filePath,
-                                       int currentPage,
-                                       int pageCount);
+    static QList<QPair<QString, QString>> collectDocumentMetadata(Poppler::Document *doc,
+                                                                  int currentPage,
+                                                                  int pageCount);
+
+    /**
+     * @brief Extracts the inner PDF document from a CAdES (.pdf.p7m / .p7m) cryptographic envelope.
+     *
+     * Tries OpenSSL CMS (DER), then OpenSSL S/MIME (PEM/Base64), and finally a lightweight
+     * raw %PDF-...%%EOF byte-slice fallback when OpenSSL is unavailable.
+     *
+     * @param p7mPath Source .p7m file path on disk.
+     * @param outputPdfPath Destination path for the extracted PDF file.
+     * @param verifyOut Optional output string receiving OpenSSL diagnostic output.
+     * @return True if a valid PDF stream was extracted; false otherwise.
+     */
+    static bool extractPdfFromP7m(const QString &p7mPath,
+                                  const QString &outputPdfPath,
+                                  QString *verifyOut = nullptr);
 };

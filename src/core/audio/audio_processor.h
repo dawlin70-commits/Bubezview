@@ -2,6 +2,7 @@
 
 #include <QString>
 #include <QStringList>
+#include <QMap>
 #include <QPixmap>
 #include <QVector>
 #include <QObject>
@@ -10,7 +11,7 @@
 
 /**
  * @struct AudioMetadata
- * @brief Container for standard audio tag metadata and track properties.
+ * @brief Container for standard audio/media tag metadata and track properties.
  */
 struct AudioMetadata {
     QString title;          ///< Song or track title
@@ -21,7 +22,9 @@ struct AudioMetadata {
     QString year;           ///< Release year (e.g. 2024)
     QString date;           ///< Publication / release date (e.g. 2024-05-18)
     QString trackNumber;    ///< Track sequence number
+    QString discNumber;     ///< Disc number (e.g. 1, 1/2)
     QString comment;        ///< Track comment / notes
+    bool isCompilation = false; ///< True if the album is a compilation or soundtrack (TCMP / COMPILATION)
     qint64 durationMs = 0;  ///< Total duration in milliseconds
     int sampleRate = 0;     ///< Audio sample rate in Hz (e.g. 44100, 48000, 96000)
     int channels = 0;       ///< Number of audio channels (1 = mono, 2 = stereo, etc.)
@@ -29,6 +32,8 @@ struct AudioMetadata {
     int bitsPerSample = 0;  ///< Bit depth (e.g. 16, 24, 32)
     QString codecName;      ///< Audio codec identifier (e.g. flac, mp3, aac, opus)
     bool hasEmbeddedCover = false; ///< True if cover art exists inside the file
+    bool probeSucceeded = false;   ///< True if ffprobe successfully inspected the file
+    QMap<QString, QString> extraTags; ///< Additional non-standard container/stream metadata tags
 };
 
 /**
@@ -42,6 +47,19 @@ enum class ChannelMode {
     LeftOnly,       ///< Left channel isolated on both stereo ears
     RightOnly,      ///< Right channel isolated on both stereo ears
     VocalRemover    ///< Center cancellation / Karaoke mode (removes vocals)
+};
+
+/**
+ * @struct EmbeddedCoverInfo
+ * @brief Represents one embedded attached_pic image stream inside an audio file (Front, Back, Media, Booklet, etc.).
+ */
+struct EmbeddedCoverInfo {
+    int videoStreamIndex = 0; ///< 0-based index among attached_pic/video streams (0:v:0, 0:v:1, ...)
+    QString roleLabel;        ///< Human-readable image role/comment (e.g. "Cover (front)", "Cover (back)", "Image #2")
+    QString codecName;        ///< Image codec name (e.g. "mjpeg", "png")
+    int width = 0;            ///< Original image width in pixels
+    int height = 0;           ///< Original image height in pixels
+    QPixmap pixmap;           ///< Scaled preview pixmap
 };
 
 /**
@@ -79,6 +97,8 @@ struct AudioTrimOptions {
     double timeStretch = 1.0;       ///< Time stretch speed factor (0.5 to 2.0, 1.0 = normal)
     bool reverseAudio = false;      ///< Reverse audio playback (areverse)
     bool removeSilence = false;     ///< Intelligent silence removal (silenceremove)
+    int removeSilenceDb = -50;      ///< Threshold in dB for internal silence removal (-70 to -15)
+    double removeSilenceMinSec = 0.5; ///< Minimum pause duration in seconds to trim (0.1 to 5.0)
     int targetSampleRate = 0;       ///< Target sample rate in Hz (0 = keep original, 44100, 48000, 96000, 192000)
     int targetBitrateKbps = 0;      ///< Target bitrate in kbps (0 = auto/default, 128, 192, 256, 320)
     int highCutHz = 0;              ///< High-cut / low-pass filter frequency in Hz (0 = disabled, e.g. 16000)
@@ -114,6 +134,12 @@ public:
     static bool isFfmpegAvailable();
 
     /**
+     * @brief Checks if ffprobe is available in the current execution environment.
+     * @return True if ffprobe executable is found in PATH; false otherwise.
+     */
+    static bool isFfprobeAvailable();
+
+    /**
      * @brief Reads metadata tags and technical properties from an audio or video file.
      * @param filePath Absolute path to the media file.
      * @return Populated AudioMetadata structure.
@@ -127,6 +153,14 @@ public:
      * @return Scaled QPixmap if cover was found; null QPixmap otherwise.
      */
     static QPixmap extractCoverArt(const QString &filePath, int maxDimension = 300);
+
+    /**
+     * @brief Extracts all embedded image streams (attached_pic) from an audio file (Front, Back, Disc, Booklet, etc.).
+     * @param filePath Absolute path to the audio file.
+     * @param maxDimension Maximum width/height for each returned preview pixmap.
+     * @return Ordered list of EmbeddedCoverInfo entries (empty if no embedded images exist).
+     */
+    static QList<EmbeddedCoverInfo> extractAllEmbeddedCovers(const QString &filePath, int maxDimension = 300);
 
     /**
      * @brief Extracts secondary vinyl disc label or CD artwork from adjacent folders, falling back to primary cover art.
@@ -202,12 +236,17 @@ public:
      * @param metadata Updated tags to write.
      * @param coverImagePath Optional path to new cover image (.jpg or .png) to embed, or empty.
      * @param removeCover True if cover art should be stripped.
+     * @param targetCoverStreamIndex Controls multi-image behavior:
+     *        -1 = replace primary cover (0:v:0) while preserving any additional embedded images (or remove ALL if removeCover is true);
+     *        -2 = append coverImagePath as an additional embedded image stream;
+     *        >=0 = replace or remove ONLY that specific 0-based embedded image stream, preserving all others.
      * @return True on success; false on error.
      */
     static bool writeMetadata(const QString &filePath,
                               const AudioMetadata &metadata,
                               const QString &coverImagePath = QString(),
-                              bool removeCover = false);
+                              bool removeCover = false,
+                              int targetCoverStreamIndex = -1);
 
     /**
      * @brief Renames an audio file on disk to a new file name within the same folder.
@@ -230,10 +269,24 @@ public:
      * @param silenceThresholdDb Silence threshold in dB (default -45 dB).
      * @return True if sound boundaries were successfully detected; false otherwise.
      */
+    /**
+     * @brief Detects leading and trailing silence boundaries using FFmpeg silencedetect.
+     * Only trims genuine silence at the start (<= 0.15s) and end (within 0.25s of EOF),
+     * preserving internal pauses inside the track.
+     * @param filePath Absolute path to the audio file.
+     * @param outStartMs Output start trim position in milliseconds.
+     * @param outEndMs Output end trim position in milliseconds.
+     * @param silenceThresholdDb Noise threshold in dB (e.g. -60 gentle, -50 standard, -40 strong).
+     * @param minSilenceDurationSec Minimum silence duration in seconds (e.g. 0.5).
+     * @param paddingMs Safety margin in milliseconds kept around detected boundaries.
+     * @return True if leading and/or trailing silence was detected and trimmed.
+     */
     static bool detectAudioBoundaries(const QString &filePath,
                                       qint64 &outStartMs,
                                       qint64 &outEndMs,
-                                      int silenceThresholdDb = -45);
+                                      int silenceThresholdDb = -50,
+                                      double minSilenceDurationSec = 0.5,
+                                      int paddingMs = 100);
 
     /**
      * @brief Parses a standard CD/Hi-Res CUE sheet (.cue) into individual track markers.

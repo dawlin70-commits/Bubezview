@@ -7,6 +7,8 @@
 
 #include <QWidget>
 #include <QTreeWidget>
+#include <QListWidget>
+#include <QStackedWidget>
 #include <QLabel>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -167,6 +169,9 @@ public:
     void setTopBarVisible(bool visible) override;
     bool isTopBarVisible() const override;
     void filterEntries(const QString &pattern) override;
+    void setGridViewMode(bool grid) override;
+    bool isGridViewMode() const override;
+    bool navigateGridUp() override;
 
     /**
      * @brief Extracts all files from the current archive into a target destination.
@@ -288,13 +293,17 @@ private slots:
     void onArchiveError(const QString &filePath, const QString &errorMsg);
     void onPassphraseRequired(const QString &filePath);
     void onItemDoubleClicked(QTreeWidgetItem *item, int column);
+    void onGridItemActivated(QListWidgetItem *item);
     void onFilterTextChanged(const QString &pattern);
     void onContextMenuRequested(const QPoint &pos);
 
 private:
     void setupUi();
+    void populateGridForDir(const QString &dirPath);
+    void openInternalEntryForPreview(const QString &internalName, bool isEncrypted);
     QString formatSize(qint64 bytes) const;
     QIcon createVectorIcon(IconType type) const;
+    QIcon createGridIcon(IconType type) const;
     IconType detectIconType(const QString &fileName, bool isDir) const;
     void extractFiles(const QStringList &filterPaths, const QString &destDir);
     bool modifyCurrentArchive(const QStringList &pathsToAdd, const QStringList &entriesToRemove);
@@ -307,7 +316,17 @@ private:
     QPushButton *m_addBtn;
     QPushButton *m_extractBtn;
     QPushButton *m_testBtn;
+    QStackedWidget *m_viewStack = nullptr;
     QTreeWidget *m_treeWidget;
+    QWidget *m_gridContainer = nullptr;
+    QWidget *m_gridNavBar = nullptr;
+    QPushButton *m_btnGridUp = nullptr;
+    QLabel *m_lblGridPath = nullptr;
+    QPushButton *m_btnGridToList = nullptr;
+    QListWidget *m_gridWidget = nullptr;
+    QString m_gridCurrentDir;
+    QString m_activeFilter;
+    bool m_gridDirty = true;
 
     QPointer<ArchiveWorker> m_worker;
     QString m_currentArchiveFilePath;

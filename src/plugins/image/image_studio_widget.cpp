@@ -5,6 +5,8 @@
 
 #include "image_studio_widget.h"
 #include "core/services/theme_manager.h"
+#include "core/services/exif_parser.h"
+#include "core/services/geo_locator.h"
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -13,7 +15,19 @@
 #include <QLabel>
 #include <QListView>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QGuiApplication>
+#include <QClipboard>
+#include <QDesktopServices>
+#include <QMessageBox>
+#include <QUrl>
+#include <QEvent>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QHideEvent>
+#include <QRegularExpression>
+#include <QApplication>
+#include <cmath>
 
 namespace {
 
@@ -43,6 +57,17 @@ void ImageStudioWidget::setSourceImage(const QImage &image)
     resetAllSliders();
 }
 
+void ImageStudioWidget::setSourceFilePath(const QString &filePath)
+{
+    m_sourceFilePath = filePath;
+    refreshMetadataFields();
+}
+
+void ImageStudioWidget::setOnMetadataStatus(std::function<void(const QString &statusMsg)> cb)
+{
+    m_onMetadataStatus = std::move(cb);
+}
+
 void ImageStudioWidget::setOnApplyImage(std::function<void(const QImage &)> cb)
 {
     m_onApplyImage = std::move(cb);
@@ -68,6 +93,30 @@ void ImageStudioWidget::setOnRequestRemoveTransparency(std::function<void()> cb)
     m_onRequestRemoveTransparency = std::move(cb);
 }
 
+void ImageStudioWidget::setOnRequestResize(std::function<void()> cb)
+{
+    m_onRequestResize = std::move(cb);
+}
+
+void ImageStudioWidget::setActiveTool(int toolIndex)
+{
+    if (!m_toolStack || m_toolStack->count() == 0) return;
+    hideCityPopup();
+    const int clamped = qBound(0, toolIndex, m_toolStack->count() - 1);
+    m_toolStack->setCurrentIndex(clamped);
+    if (clamped == static_cast<int>(ImageStudioTool::Metadata)) {
+        refreshMetadataFields();
+    }
+    if (m_scrollArea && m_scrollArea->verticalScrollBar()) {
+        m_scrollArea->verticalScrollBar()->setValue(0);
+    }
+}
+
+int ImageStudioWidget::activeTool() const
+{
+    return m_toolStack ? m_toolStack->currentIndex() : 0;
+}
+
 void ImageStudioWidget::setupUi()
 {
     auto *outerLay = new QVBoxLayout(this);
@@ -80,14 +129,20 @@ void ImageStudioWidget::setupUi()
     m_scrollArea->setFrameShape(QFrame::NoFrame);
     m_scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
-    auto *content = new QWidget(m_scrollArea);
-    content->setObjectName(QStringLiteral("ImageStudioCanvas"));
-    auto *lay = new QVBoxLayout(content);
-    lay->setContentsMargins(12, 12, 12, 16);
-    lay->setSpacing(12);
+    m_toolStack = new QStackedWidget(m_scrollArea);
+    m_toolStack->setObjectName(QStringLiteral("ImageStudioCanvas"));
 
-    auto makeSectionCard = [&](const QString &title) -> std::pair<QFrame *, QVBoxLayout *> {
-        auto *card = new QFrame(content);
+    auto makePage = [&]() -> std::pair<QWidget *, QVBoxLayout *> {
+        auto *page = new QWidget(m_toolStack);
+        page->setObjectName(QStringLiteral("ImageStudioCanvas"));
+        auto *lay = new QVBoxLayout(page);
+        lay->setContentsMargins(12, 12, 12, 16);
+        lay->setSpacing(12);
+        return {page, lay};
+    };
+
+    auto makeSectionCard = [&](QWidget *parent, QVBoxLayout *parentLay, const QString &title) -> std::pair<QFrame *, QVBoxLayout *> {
+        auto *card = new QFrame(parent);
         card->setObjectName(QStringLiteral("ImageStudioCard"));
         auto *cardLay = new QVBoxLayout(card);
         cardLay->setContentsMargins(12, 10, 12, 12);
@@ -95,7 +150,7 @@ void ImageStudioWidget::setupUi()
         auto *hdr = new QLabel(title, card);
         hdr->setObjectName(QStringLiteral("ImageStudioSectionTitle"));
         cardLay->addWidget(hdr);
-        lay->addWidget(card);
+        parentLay->addWidget(card);
         return {card, cardLay};
     };
 
@@ -128,9 +183,10 @@ void ImageStudioWidget::setupUi()
         return rowW;
     };
 
-    // 1. Quick Transform & Geometry
+    // --- Page 0: Transform & Geometry ---
     {
-        auto [card, cardLay] = makeSectionCard(tr("Transform"));
+        auto [page, pageLay] = makePage();
+        auto [card, cardLay] = makeSectionCard(page, pageLay, tr("Transform"));
         auto *grid = new QGridLayout();
         grid->setSpacing(6);
 
@@ -150,62 +206,74 @@ void ImageStudioWidget::setupUi()
         grid->addWidget(makeBtn(tr("Flip H"), [this]() { if (m_onRequestFlip) m_onRequestFlip(true); }), 1, 0);
         grid->addWidget(makeBtn(tr("Flip V"), [this]() { if (m_onRequestFlip) m_onRequestFlip(false); }), 1, 1);
         grid->addWidget(makeBtn(tr("Crop"), [this]() { if (m_onRequestCrop) m_onRequestCrop(); }), 2, 0);
-        grid->addWidget(makeBtn(tr("Flatten Alpha"), [this]() { if (m_onRequestRemoveTransparency) m_onRequestRemoveTransparency(); }), 2, 1);
+        grid->addWidget(makeBtn(tr("Resize..."), [this]() { if (m_onRequestResize) m_onRequestResize(); }), 2, 1);
+        grid->addWidget(makeBtn(tr("Flatten Alpha"), [this]() { if (m_onRequestRemoveTransparency) m_onRequestRemoveTransparency(); }), 3, 0, 1, 2);
 
         cardLay->addLayout(grid);
+        pageLay->addStretch(1);
+        m_toolStack->addWidget(page);
     }
 
-    // 2. Auto Enhance
+    // --- Page 1: Light & Color (Auto Enhance + Adjustments) ---
     {
-        auto [card, cardLay] = makeSectionCard(tr("Auto Enhance"));
-        m_comboEnhanceProfile = new QComboBox(card);
-        m_comboEnhanceProfile->setView(new QListView(m_comboEnhanceProfile));
-        m_comboEnhanceProfile->addItem(tr("Natural"), static_cast<int>(ImageProcessor::AutoEnhanceOptions::Profile::Natural));
-        m_comboEnhanceProfile->addItem(tr("Vivid"), static_cast<int>(ImageProcessor::AutoEnhanceOptions::Profile::Vivid));
-        m_comboEnhanceProfile->addItem(tr("Backlight Shadows"), static_cast<int>(ImageProcessor::AutoEnhanceOptions::Profile::BacklightShadows));
-        m_comboEnhanceProfile->addItem(tr("Dehaze & Clear"), static_cast<int>(ImageProcessor::AutoEnhanceOptions::Profile::DehazeClear));
-        m_comboEnhanceProfile->setMinimumHeight(30);
-        cardLay->addWidget(m_comboEnhanceProfile);
+        auto [page, pageLay] = makePage();
 
-        auto *btnEnhance = new QPushButton(tr("Apply Auto Enhance"), card);
-        btnEnhance->setObjectName(QStringLiteral("ImageStudioPrimaryBtn"));
-        btnEnhance->setCursor(Qt::PointingHandCursor);
-        btnEnhance->setMinimumHeight(30);
-        connect(btnEnhance, &QPushButton::clicked, this, &ImageStudioWidget::applyAutoEnhance);
-        cardLay->addWidget(btnEnhance);
+        // Auto Enhance
+        {
+            auto [card, cardLay] = makeSectionCard(page, pageLay, tr("Auto Enhance"));
+            m_comboEnhanceProfile = new QComboBox(card);
+            m_comboEnhanceProfile->setView(new QListView(m_comboEnhanceProfile));
+            m_comboEnhanceProfile->addItem(tr("Natural"), static_cast<int>(ImageProcessor::AutoEnhanceOptions::Profile::Natural));
+            m_comboEnhanceProfile->addItem(tr("Vivid"), static_cast<int>(ImageProcessor::AutoEnhanceOptions::Profile::Vivid));
+            m_comboEnhanceProfile->addItem(tr("Backlight Shadows"), static_cast<int>(ImageProcessor::AutoEnhanceOptions::Profile::BacklightShadows));
+            m_comboEnhanceProfile->addItem(tr("Dehaze & Clear"), static_cast<int>(ImageProcessor::AutoEnhanceOptions::Profile::DehazeClear));
+            m_comboEnhanceProfile->setMinimumHeight(30);
+            cardLay->addWidget(m_comboEnhanceProfile);
+
+            auto *btnEnhance = new QPushButton(tr("Apply Auto Enhance"), card);
+            btnEnhance->setObjectName(QStringLiteral("ImageStudioPrimaryBtn"));
+            btnEnhance->setCursor(Qt::PointingHandCursor);
+            btnEnhance->setMinimumHeight(30);
+            connect(btnEnhance, &QPushButton::clicked, this, &ImageStudioWidget::applyAutoEnhance);
+            cardLay->addWidget(btnEnhance);
+        }
+
+        // Light & Color Adjustments
+        {
+            auto [card, cardLay] = makeSectionCard(page, pageLay, tr("Light & Color"));
+            cardLay->addWidget(makeSliderRow(card, tr("Brightness"), -100, 100, 0, &m_sliderBrightness));
+            cardLay->addWidget(makeSliderRow(card, tr("Contrast"), -100, 100, 0, &m_sliderContrast));
+            cardLay->addWidget(makeSliderRow(card, tr("Saturation"), -100, 100, 0, &m_sliderSaturation));
+            cardLay->addWidget(makeSliderRow(card, tr("Temperature"), -100, 100, 0, &m_sliderTemperature));
+            cardLay->addWidget(makeSliderRow(card, tr("Hue"), -180, 180, 0, &m_sliderHue, QStringLiteral("°")));
+
+            auto *btnRow = new QHBoxLayout();
+            btnRow->setSpacing(6);
+            auto *btnReset = new QPushButton(tr("Reset"), card);
+            btnReset->setObjectName(QStringLiteral("ImageStudioSecBtn"));
+            btnReset->setCursor(Qt::PointingHandCursor);
+            btnReset->setMinimumHeight(28);
+            connect(btnReset, &QPushButton::clicked, this, &ImageStudioWidget::resetColorSliders);
+
+            auto *btnApply = new QPushButton(tr("Apply"), card);
+            btnApply->setObjectName(QStringLiteral("ImageStudioPrimaryBtn"));
+            btnApply->setCursor(Qt::PointingHandCursor);
+            btnApply->setMinimumHeight(28);
+            connect(btnApply, &QPushButton::clicked, this, &ImageStudioWidget::applyColorAdjustments);
+
+            btnRow->addWidget(btnReset);
+            btnRow->addWidget(btnApply, 1);
+            cardLay->addLayout(btnRow);
+        }
+
+        pageLay->addStretch(1);
+        m_toolStack->addWidget(page);
     }
 
-    // 3. Light & Color Adjustments
+    // --- Page 2: Color Presets ---
     {
-        auto [card, cardLay] = makeSectionCard(tr("Light & Color"));
-        cardLay->addWidget(makeSliderRow(card, tr("Brightness"), -100, 100, 0, &m_sliderBrightness));
-        cardLay->addWidget(makeSliderRow(card, tr("Contrast"), -100, 100, 0, &m_sliderContrast));
-        cardLay->addWidget(makeSliderRow(card, tr("Saturation"), -100, 100, 0, &m_sliderSaturation));
-        cardLay->addWidget(makeSliderRow(card, tr("Temperature"), -100, 100, 0, &m_sliderTemperature));
-        cardLay->addWidget(makeSliderRow(card, tr("Hue"), -180, 180, 0, &m_sliderHue, QStringLiteral("°")));
-
-        auto *btnRow = new QHBoxLayout();
-        btnRow->setSpacing(6);
-        auto *btnReset = new QPushButton(tr("Reset"), card);
-        btnReset->setObjectName(QStringLiteral("ImageStudioSecBtn"));
-        btnReset->setCursor(Qt::PointingHandCursor);
-        btnReset->setMinimumHeight(28);
-        connect(btnReset, &QPushButton::clicked, this, &ImageStudioWidget::resetColorSliders);
-
-        auto *btnApply = new QPushButton(tr("Apply"), card);
-        btnApply->setObjectName(QStringLiteral("ImageStudioPrimaryBtn"));
-        btnApply->setCursor(Qt::PointingHandCursor);
-        btnApply->setMinimumHeight(28);
-        connect(btnApply, &QPushButton::clicked, this, &ImageStudioWidget::applyColorAdjustments);
-
-        btnRow->addWidget(btnReset);
-        btnRow->addWidget(btnApply, 1);
-        cardLay->addLayout(btnRow);
-    }
-
-    // 4. Cinematic Presets
-    {
-        auto [card, cardLay] = makeSectionCard(tr("Color Presets"));
+        auto [page, pageLay] = makePage();
+        auto [card, cardLay] = makeSectionCard(page, pageLay, tr("Color Presets"));
         m_comboPresets = new QComboBox(card);
         m_comboPresets->setView(new QListView(m_comboPresets));
         const QList<ImageProcessor::FilterPreset> presets = {
@@ -236,11 +304,15 @@ void ImageStudioWidget::setupUi()
         btnPreset->setMinimumHeight(30);
         connect(btnPreset, &QPushButton::clicked, this, &ImageStudioWidget::applySelectedPreset);
         cardLay->addWidget(btnPreset);
+
+        pageLay->addStretch(1);
+        m_toolStack->addWidget(page);
     }
 
-    // 5. Details & Effects
+    // --- Page 3: Details & Effects ---
     {
-        auto [card, cardLay] = makeSectionCard(tr("Details & Effects"));
+        auto [page, pageLay] = makePage();
+        auto [card, cardLay] = makeSectionCard(page, pageLay, tr("Details & Effects"));
         cardLay->addWidget(makeSliderRow(card, tr("Sharpen"), 0, 100, 0, &m_sliderSharpen));
         cardLay->addWidget(makeSliderRow(card, tr("Blur"), 0, 20, 0, &m_sliderBlur));
         cardLay->addWidget(makeSliderRow(card, tr("Vignette"), 0, 100, 0, &m_sliderVignette));
@@ -270,10 +342,186 @@ void ImageStudioWidget::setupUi()
         btnRow->addWidget(btnInvert);
         btnRow->addWidget(btnFx, 1);
         cardLay->addLayout(btnRow);
+
+        pageLay->addStretch(1);
+        m_toolStack->addWidget(page);
     }
 
-    lay->addStretch(1);
-    m_scrollArea->setWidget(content);
+    // --- Page 4: EXIF & XMP Metadata (100% Lossless) ---
+    {
+        auto [page, pageLay] = makePage();
+        pageLay->setContentsMargins(10, 10, 10, 12);
+        pageLay->setSpacing(8);
+
+        // Card 1: Location & GPS (Offline GeoLocator integrated in City field + Google Lens)
+        {
+            auto [card, cardLay] = makeSectionCard(page, pageLay, tr("Location & GPS"));
+            cardLay->setContentsMargins(10, 8, 10, 10);
+            cardLay->setSpacing(6);
+
+            auto *lblCityRow = new QLabel(tr("City & Country"), card);
+            lblCityRow->setObjectName(QStringLiteral("ImageStudioValLabel"));
+            cardLay->addWidget(lblCityRow);
+
+            auto *cityRow = new QHBoxLayout();
+            cityRow->setSpacing(6);
+
+            m_editMetaCity = new QLineEdit(card);
+            m_editMetaCity->setPlaceholderText(tr("City (e.g. Roma)"));
+            m_editMetaCity->setToolTip(tr("Type at least 2 letters to search cities offline"));
+            m_editMetaCity->setClearButtonEnabled(true);
+            m_editMetaCity->setMinimumHeight(26);
+            m_editMetaCity->installEventFilter(this);
+            // Use textEdited so programmatic setText() never re-opens the suggestion list
+            connect(m_editMetaCity, &QLineEdit::textEdited, this, &ImageStudioWidget::onCitySearchTextChanged);
+
+            m_editMetaCountry = new QLineEdit(card);
+            m_editMetaCountry->setPlaceholderText(tr("IT"));
+            m_editMetaCountry->setFixedWidth(56);
+            m_editMetaCountry->setMinimumHeight(26);
+            m_editMetaCountry->setToolTip(tr("Country code or name (e.g. IT, Italy)"));
+
+            cityRow->addWidget(m_editMetaCity, 1);
+            cityRow->addWidget(m_editMetaCountry);
+            cardLay->addLayout(cityRow);
+
+            // Floating child overlay list inside ImageStudioWidget (not in any QLayout):
+            // never shifts layout, never steals focus, and positions reliably on both Wayland and X11
+            m_listCityResults = new QListWidget(this);
+            m_listCityResults->setObjectName(QStringLiteral("ImageStudioCityList"));
+            m_listCityResults->setFocusPolicy(Qt::NoFocus);
+            m_listCityResults->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            m_listCityResults->setVisible(false);
+            connect(m_listCityResults, &QListWidget::itemClicked, this, &ImageStudioWidget::applySelectedCityItem);
+            if (m_scrollArea && m_scrollArea->verticalScrollBar()) {
+                connect(m_scrollArea->verticalScrollBar(), &QScrollBar::valueChanged, this, [this]() {
+                    hideCityPopup();
+                });
+            }
+
+            auto addLabeledInput = [&](const QString &label, QLineEdit *&field, const QString &placeholder) {
+                auto *lbl = new QLabel(label, card);
+                lbl->setObjectName(QStringLiteral("ImageStudioValLabel"));
+                cardLay->addWidget(lbl);
+                field = new QLineEdit(card);
+                field->setPlaceholderText(placeholder);
+                field->setMinimumHeight(26);
+                cardLay->addWidget(field);
+            };
+
+            addLabeledInput(tr("Place / Landmark"), m_editMetaLocation, tr("e.g. Piazza Garibaldi"));
+            addLabeledInput(tr("GPS Coordinates (lat, lon)"), m_editMetaGps, tr("e.g. 41.891930, 12.511330"));
+
+            m_btnGoogleLens = new QPushButton(tr("Search Place with Google Lens"), card);
+            m_btnGoogleLens->setObjectName(QStringLiteral("ImageStudioSecBtn"));
+            m_btnGoogleLens->setCursor(Qt::PointingHandCursor);
+            m_btnGoogleLens->setMinimumHeight(28);
+            m_btnGoogleLens->setToolTip(tr("Copies a fast preview to clipboard and opens Google Lens — press Ctrl+V there to identify the place"));
+            connect(m_btnGoogleLens, &QPushButton::clicked, this, &ImageStudioWidget::searchLocationWithGoogleLens);
+            cardLay->addWidget(m_btnGoogleLens);
+
+            m_btnDownloadCityDb = new QPushButton(tr("Download Offline Cities DB (~3 MB)"), card);
+            m_btnDownloadCityDb->setObjectName(QStringLiteral("ImageStudioSecBtn"));
+            m_btnDownloadCityDb->setCursor(Qt::PointingHandCursor);
+            m_btnDownloadCityDb->setMinimumHeight(26);
+            m_btnDownloadCityDb->setVisible(!GeoLocator::instance().isDatabaseAvailable());
+            connect(m_btnDownloadCityDb, &QPushButton::clicked, this, [this]() {
+                if (!m_btnDownloadCityDb) return;
+                m_btnDownloadCityDb->setEnabled(false);
+                m_btnDownloadCityDb->setText(tr("Downloading... 0%"));
+                GeoLocator::instance().downloadOrUpdateDatabaseAsync(
+                    this,
+                    [this](int pct, const QString &) {
+                        if (m_btnDownloadCityDb) {
+                            m_btnDownloadCityDb->setText(tr("Downloading... %1%").arg(pct));
+                        }
+                    },
+                    [this](bool ok, const QString &msg) {
+                        if (m_btnDownloadCityDb) {
+                            m_btnDownloadCityDb->setEnabled(true);
+                            m_btnDownloadCityDb->setText(tr("Download Offline Cities DB (~3 MB)"));
+                            m_btnDownloadCityDb->setVisible(!ok || !GeoLocator::instance().isDatabaseAvailable());
+                        }
+                        if (ok) {
+                            refreshMetadataFields();
+                            if (m_onMetadataStatus) {
+                                m_onMetadataStatus(tr("Offline cities database ready"));
+                            }
+                        } else {
+                            QMessageBox::warning(this, tr("Download Error"), msg);
+                        }
+                    });
+            });
+            cardLay->addWidget(m_btnDownloadCityDb);
+        }
+
+        // Card 2: Capture Date & Time
+        {
+            auto [card, cardLay] = makeSectionCard(page, pageLay, tr("Date & Time (EXIF)"));
+            cardLay->setContentsMargins(10, 8, 10, 10);
+            cardLay->setSpacing(6);
+
+            m_editMetaDate = new QDateTimeEdit(QDateTime::currentDateTime(), card);
+            m_editMetaDate->setDisplayFormat(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+            m_editMetaDate->setCalendarPopup(true);
+            m_editMetaDate->setMinimumHeight(28);
+            cardLay->addWidget(m_editMetaDate);
+
+            auto *btnOldest = new QPushButton(tr("Use Oldest File Date"), card);
+            btnOldest->setObjectName(QStringLiteral("ImageStudioSecBtn"));
+            btnOldest->setCursor(Qt::PointingHandCursor);
+            btnOldest->setMinimumHeight(26);
+            connect(btnOldest, &QPushButton::clicked, this, [this]() {
+                const QDateTime dt = ExifParser::oldestFileTimestamp(m_sourceFilePath);
+                if (dt.isValid() && m_editMetaDate) {
+                    m_editMetaDate->setDateTime(dt);
+                }
+            });
+            cardLay->addWidget(btnOldest);
+        }
+
+        // Card 3: Details & Lossless Actions
+        {
+            auto [card, cardLay] = makeSectionCard(page, pageLay, tr("Details & Privacy"));
+            cardLay->setContentsMargins(10, 8, 10, 10);
+            cardLay->setSpacing(6);
+
+            m_editMetaAuthor = new QLineEdit(card);
+            m_editMetaAuthor->setPlaceholderText(tr("Author / photographer"));
+            m_editMetaAuthor->setMinimumHeight(26);
+            cardLay->addWidget(m_editMetaAuthor);
+
+            m_editMetaDescription = new QLineEdit(card);
+            m_editMetaDescription->setPlaceholderText(tr("Description / notes"));
+            m_editMetaDescription->setMinimumHeight(26);
+            cardLay->addWidget(m_editMetaDescription);
+
+            m_lblMetaNotice = new QLabel(tr("Lossless EXIF/XMP editing is supported for JPEG and WebP photos."), card);
+            m_lblMetaNotice->setObjectName(QStringLiteral("ImageStudioValLabel"));
+            m_lblMetaNotice->setWordWrap(true);
+            m_lblMetaNotice->setVisible(false);
+            cardLay->addWidget(m_lblMetaNotice);
+
+            m_btnMetaSave = new QPushButton(tr("Save Metadata (Lossless)"), card);
+            m_btnMetaSave->setObjectName(QStringLiteral("ImageStudioPrimaryBtn"));
+            m_btnMetaSave->setCursor(Qt::PointingHandCursor);
+            m_btnMetaSave->setMinimumHeight(28);
+            connect(m_btnMetaSave, &QPushButton::clicked, this, &ImageStudioWidget::saveMetadataLossless);
+            cardLay->addWidget(m_btnMetaSave);
+
+            m_btnMetaStrip = new QPushButton(tr("Strip All Metadata (Privacy)"), card);
+            m_btnMetaStrip->setObjectName(QStringLiteral("ImageStudioSecBtn"));
+            m_btnMetaStrip->setCursor(Qt::PointingHandCursor);
+            m_btnMetaStrip->setMinimumHeight(26);
+            connect(m_btnMetaStrip, &QPushButton::clicked, this, &ImageStudioWidget::stripMetadataLossless);
+            cardLay->addWidget(m_btnMetaStrip);
+        }
+
+        pageLay->addStretch(1);
+        m_toolStack->addWidget(page);
+    }
+
+    m_scrollArea->setWidget(m_toolStack);
     outerLay->addWidget(m_scrollArea);
 }
 
@@ -377,6 +625,316 @@ void ImageStudioWidget::applyEffects()
     }
 }
 
+void ImageStudioWidget::refreshMetadataFields()
+{
+    if (!m_editMetaDate) return;
+
+    const bool supported = !m_sourceFilePath.isEmpty() && ExifParser::isPhotoExifFormat(m_sourceFilePath);
+    if (m_lblMetaNotice) m_lblMetaNotice->setVisible(!supported);
+    if (m_btnMetaSave) m_btnMetaSave->setEnabled(supported);
+    if (m_btnMetaStrip) m_btnMetaStrip->setEnabled(supported);
+    if (m_listCityResults) {
+        m_listCityResults->clear();
+        m_listCityResults->setVisible(false);
+    }
+    const bool dbAvailable = GeoLocator::instance().isDatabaseAvailable();
+    if (m_btnDownloadCityDb) {
+        m_btnDownloadCityDb->setVisible(!dbAvailable);
+    }
+    if (m_editMetaCity) {
+        m_editMetaCity->setPlaceholderText(tr("City (e.g. Roma)"));
+        if (!dbAvailable) {
+            m_editMetaCity->setToolTip(tr("Offline city DB not installed — click Download below"));
+        } else {
+            m_editMetaCity->setToolTip(tr("Type at least 2 letters to search cities offline"));
+        }
+    }
+
+    if (m_sourceFilePath.isEmpty()) return;
+
+    const ExifData exif = ExifParser::parseFile(m_sourceFilePath);
+
+    QDateTime dt;
+    if (!exif.dateTimeOriginal.isEmpty()) {
+        dt = QDateTime::fromString(exif.dateTimeOriginal.left(19), QStringLiteral("yyyy:MM:dd HH:mm:ss"));
+        if (!dt.isValid()) {
+            dt = QDateTime::fromString(exif.dateTimeOriginal.left(19), QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+        }
+    }
+    if (!dt.isValid()) {
+        dt = ExifParser::oldestFileTimestamp(m_sourceFilePath);
+    }
+    if (!dt.isValid()) {
+        dt = QDateTime::currentDateTime();
+    }
+    m_editMetaDate->setDateTime(dt);
+
+    QString city = exif.city;
+    QString country = exif.country;
+    if (city.isEmpty() && exif.gps.hasGps) {
+        const QString resolved = GeoLocator::instance().resolveLocation(exif.gps.latitude, exif.gps.longitude);
+        if (!resolved.isEmpty()) {
+            // Split "Trieste (IT)" into City="Trieste" and Country="IT" so City never gets polluted with "(XX)"
+            static const QRegularExpression kSuffixRe(QStringLiteral("^(.+?)\\s*\\(([A-Za-z]{2})\\)$"));
+            const QRegularExpressionMatch m = kSuffixRe.match(resolved.trimmed());
+            if (m.hasMatch()) {
+                city = m.captured(1).trimmed();
+                if (country.isEmpty()) {
+                    country = m.captured(2).toUpper();
+                }
+            } else {
+                city = resolved.trimmed();
+            }
+        }
+    }
+    if (m_editMetaCity) m_editMetaCity->setText(city);
+    if (m_editMetaCountry) m_editMetaCountry->setText(country);
+    if (m_editMetaLocation) m_editMetaLocation->setText(exif.location);
+    if (m_editMetaAuthor) m_editMetaAuthor->setText(exif.author);
+    if (m_editMetaDescription) m_editMetaDescription->setText(exif.description);
+
+    if (m_editMetaGps) {
+        if (exif.gps.hasGps) {
+            m_editMetaGps->setText(QStringLiteral("%1, %2")
+                                       .arg(QString::number(exif.gps.latitude, 'f', 6),
+                                            QString::number(exif.gps.longitude, 'f', 6)));
+        } else {
+            m_editMetaGps->clear();
+        }
+    }
+}
+
+void ImageStudioWidget::applySelectedCityItem(QListWidgetItem *item)
+{
+    if (!item) return;
+    const QString city = item->data(Qt::UserRole).toString();
+    const QString country = item->data(Qt::UserRole + 1).toString();
+    const double lat = item->data(Qt::UserRole + 2).toDouble();
+    const double lon = item->data(Qt::UserRole + 3).toDouble();
+    if (m_editMetaCity) m_editMetaCity->setText(city);
+    if (m_editMetaCountry) m_editMetaCountry->setText(country);
+    if (m_editMetaGps) {
+        m_editMetaGps->setText(QStringLiteral("%1, %2")
+                                   .arg(QString::number(lat, 'f', 6),
+                                        QString::number(lon, 'f', 6)));
+    }
+    hideCityPopup();
+}
+
+void ImageStudioWidget::hideCityPopup()
+{
+    if (qApp) {
+        qApp->removeEventFilter(this);
+    }
+    if (m_listCityResults && m_listCityResults->isVisible()) {
+        m_listCityResults->hide();
+    }
+}
+
+void ImageStudioWidget::hideEvent(QHideEvent *event)
+{
+    hideCityPopup();
+    IImageStudioWidget::hideEvent(event);
+}
+
+void ImageStudioWidget::onCitySearchTextChanged(const QString &text)
+{
+    if (!m_listCityResults) return;
+    m_listCityResults->clear();
+
+    const QString q = text.trimmed();
+    if (q.size() < 2) {
+        hideCityPopup();
+        return;
+    }
+
+    const QString prefCountry = m_editMetaCountry ? m_editMetaCountry->text().trimmed() : QString();
+    const QVector<GeoLocator::CityMatch> matches = GeoLocator::instance().searchCities(q, 10, prefCountry);
+    if (matches.isEmpty()) {
+        hideCityPopup();
+        return;
+    }
+
+    for (const auto &m : matches) {
+        auto *item = new QListWidgetItem(
+            QStringLiteral("%1  (%2, %3)")
+                .arg(m.displayName(),
+                     QString::number(m.latitude, 'f', 3),
+                     QString::number(m.longitude, 'f', 3)),
+            m_listCityResults);
+        item->setData(Qt::UserRole, m.name);
+        item->setData(Qt::UserRole + 1, m.countryCode);
+        item->setData(Qt::UserRole + 2, m.latitude);
+        item->setData(Qt::UserRole + 3, m.longitude);
+    }
+    m_listCityResults->setCurrentRow(0);
+
+    if (m_editMetaCity) {
+        const int popupWidth = m_editMetaCity->width() + (m_editMetaCountry ? (m_editMetaCountry->width() + 6) : 0);
+        const int rowH = qMax(22, m_listCityResults->sizeHintForRow(0));
+        const int popupHeight = qMin(156, static_cast<int>(matches.size()) * rowH + 6);
+        const QPoint localPos = m_editMetaCity->mapTo(this, QPoint(0, m_editMetaCity->height() + 2));
+        const int clampedX = qBound(4, localPos.x(), qMax(4, width() - popupWidth - 4));
+        const int clampedY = qBound(4, localPos.y(), qMax(4, height() - popupHeight - 4));
+        m_listCityResults->setGeometry(clampedX, clampedY, popupWidth, popupHeight);
+        m_listCityResults->show();
+        m_listCityResults->raise();
+        if (qApp) {
+            qApp->removeEventFilter(this);
+            qApp->installEventFilter(this);
+        }
+    }
+}
+
+bool ImageStudioWidget::eventFilter(QObject *watched, QEvent *event)
+{
+    if (m_listCityResults && m_listCityResults->isVisible()) {
+        if (watched == m_editMetaCity && event->type() == QEvent::KeyPress) {
+            auto *ke = static_cast<QKeyEvent *>(event);
+            const int count = m_listCityResults->count();
+            if (ke->key() == Qt::Key_Escape) {
+                hideCityPopup();
+                return true;
+            } else if (ke->key() == Qt::Key_Down && count > 0) {
+                const int next = (m_listCityResults->currentRow() + 1) % count;
+                m_listCityResults->setCurrentRow(next);
+                return true;
+            } else if (ke->key() == Qt::Key_Up && count > 0) {
+                const int prev = (m_listCityResults->currentRow() - 1 + count) % count;
+                m_listCityResults->setCurrentRow(prev);
+                return true;
+            } else if ((ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter) && count > 0) {
+                applySelectedCityItem(m_listCityResults->currentItem());
+                return true;
+            }
+        } else if (event->type() == QEvent::MouseButtonPress) {
+            auto *me = static_cast<QMouseEvent *>(event);
+            const QPoint gPos = me->globalPosition().toPoint();
+            const bool insideList = QRect(m_listCityResults->mapToGlobal(QPoint(0, 0)), m_listCityResults->size()).contains(gPos);
+            const bool insideEdit = m_editMetaCity &&
+                                    QRect(m_editMetaCity->mapToGlobal(QPoint(0, 0)), m_editMetaCity->size()).contains(gPos);
+            if (!insideList && !insideEdit) {
+                hideCityPopup();
+            }
+        } else if (event->type() == QEvent::WindowDeactivate) {
+            hideCityPopup();
+        }
+    }
+    return IImageStudioWidget::eventFilter(watched, event);
+}
+
+void ImageStudioWidget::searchLocationWithGoogleLens()
+{
+    if (!m_sourceImage.isNull()) {
+        // Scale down large photos to max 1600 px so clipboard Ctrl+V in the browser is instant
+        QImage preview = m_sourceImage;
+        if (preview.width() > 1600 || preview.height() > 1600) {
+            preview = preview.scaled(1600, 1600, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
+        if (QClipboard *cb = QGuiApplication::clipboard()) {
+            cb->setImage(preview);
+        }
+    }
+    QDesktopServices::openUrl(QUrl(QStringLiteral("https://www.google.com/?olud")));
+    if (m_onMetadataStatus) {
+        m_onMetadataStatus(tr("Image copied! Press Ctrl+V in Google Lens to identify the place."));
+    }
+}
+
+void ImageStudioWidget::saveMetadataLossless()
+{
+    if (m_sourceFilePath.isEmpty() || !ExifParser::isPhotoExifFormat(m_sourceFilePath)) {
+        return;
+    }
+
+    PhotoMetadataUpdate meta;
+    if (m_editMetaDate) meta.dateTimeOriginal = m_editMetaDate->dateTime();
+    if (m_editMetaCity) meta.city = m_editMetaCity->text().trimmed();
+    if (m_editMetaCountry) meta.country = m_editMetaCountry->text().trimmed();
+    if (m_editMetaLocation) meta.location = m_editMetaLocation->text().trimmed();
+    if (m_editMetaAuthor) meta.author = m_editMetaAuthor->text().trimmed();
+    if (m_editMetaDescription) meta.description = m_editMetaDescription->text().trimmed();
+
+    if (m_editMetaGps) {
+        const QString gpsText = m_editMetaGps->text().trimmed();
+        if (!gpsText.isEmpty()) {
+            // Flexible parser: accepts "41.8919, 12.5113", "41.8919 12.5113", "41.8919; 12.5113",
+            // and compass-annotated coordinates like "41.8919° N, 12.5113° E"
+            static const QRegularExpression kCoordRe(
+                QStringLiteral("^\\s*([+-]?\\d+(?:[\\.,]\\d+)?)\\s*°?\\s*([NnSs])?\\s*[,;\\s]+\\s*([+-]?\\d+(?:[\\.,]\\d+)?)\\s*°?\\s*([EeWw])?\\s*$"));
+            const QRegularExpressionMatch m = kCoordRe.match(gpsText);
+            if (m.hasMatch()) {
+                bool okLat = false, okLon = false;
+                double lat = m.captured(1).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&okLat);
+                double lon = m.captured(3).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&okLon);
+                const QString latRef = m.captured(2).toUpper();
+                const QString lonRef = m.captured(4).toUpper();
+                if (latRef == QLatin1String("S")) lat = -std::abs(lat);
+                else if (latRef == QLatin1String("N")) lat = std::abs(lat);
+                if (lonRef == QLatin1String("W")) lon = -std::abs(lon);
+                else if (lonRef == QLatin1String("E")) lon = std::abs(lon);
+
+                if (okLat && okLon && lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0) {
+                    meta.hasGps = true;
+                    meta.latitude = lat;
+                    meta.longitude = lon;
+                }
+            }
+            if (!meta.hasGps) {
+                QMessageBox::warning(this, tr("Invalid GPS Coordinates"),
+                                     tr("Please enter GPS coordinates as \"latitude, longitude\" (e.g. 41.891930, 12.511330)."));
+                return;
+            }
+        }
+    }
+
+    ScopedWaitCursor waitCursor;
+    if (ExifParser::writeMetadataLossless(m_sourceFilePath, meta)) {
+        if (meta.hasGps && !meta.city.isEmpty()) {
+            const QString label = meta.country.isEmpty()
+                ? meta.city
+                : QStringLiteral("%1 (%2)").arg(meta.city, meta.country);
+            GeoLocator::instance().setCachedLocation(meta.latitude, meta.longitude, label);
+        }
+        refreshMetadataFields();
+        if (m_onMetadataStatus) {
+            m_onMetadataStatus(tr("EXIF & XMP metadata saved losslessly"));
+        }
+    } else {
+        QMessageBox::warning(this, tr("Metadata Error"),
+                             tr("Failed to write metadata to this file. Check write permissions."));
+    }
+}
+
+void ImageStudioWidget::stripMetadataLossless()
+{
+    if (m_sourceFilePath.isEmpty() || !ExifParser::isPhotoExifFormat(m_sourceFilePath)) {
+        return;
+    }
+
+    const auto reply = QMessageBox::question(
+        this,
+        tr("Strip All Metadata"),
+        tr("Remove all EXIF, XMP, GPS, and camera metadata from this photo?\n\n"
+           "Image pixels and color profile will not be modified."),
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::No);
+    if (reply != QMessageBox::Yes) {
+        return;
+    }
+
+    ScopedWaitCursor waitCursor;
+    if (ExifParser::stripMetadataLossless(m_sourceFilePath)) {
+        refreshMetadataFields();
+        if (m_onMetadataStatus) {
+            m_onMetadataStatus(tr("All EXIF/XMP/GPS metadata removed losslessly"));
+        }
+    } else {
+        QMessageBox::warning(this, tr("Metadata Error"),
+                             tr("Failed to strip metadata from this file. Check write permissions."));
+    }
+}
+
 void ImageStudioWidget::updateTheme()
 {
     const ThemePreset preset = ThemeManager::effectivePreset(ThemeManager::currentPreset());
@@ -409,10 +967,17 @@ void ImageStudioWidget::updateTheme()
         "QLabel { color: %2; background: transparent; border: none; font-size: 11.5px; }"
         "QLabel#ImageStudioSectionTitle { font-weight: 700; font-size: 12px; color: #38bdf8; }"
         "QLabel#ImageStudioValLabel { color: %5; font-size: 11px; }"
-        "QComboBox {"
-        "   background-color: %6; color: %2; border: 1px solid %4; border-radius: 8px; padding: 3px 10px; font-size: 12px;"
+        "QComboBox, QLineEdit, QDateTimeEdit {"
+        "   background-color: %6; color: %2; border: 1px solid %4; border-radius: 8px; padding: 3px 8px; font-size: 11.5px;"
         "}"
-        "QComboBox::drop-down { border: none; width: 22px; }"
+        "QListWidget#ImageStudioCityList {"
+        "   background-color: %6; color: %2; border: 1px solid %4; border-radius: 8px; font-size: 11px; outline: none;"
+        "}"
+        "QListWidget#ImageStudioCityList::item { padding: 4px 6px; }"
+        "QListWidget#ImageStudioCityList::item:selected, QListWidget#ImageStudioCityList::item:hover {"
+        "   background-color: #0284c7; color: #ffffff;"
+        "}"
+        "QComboBox::drop-down, QDateTimeEdit::drop-down { border: none; width: 22px; }"
         "QComboBox QAbstractItemView {"
         "   background-color: %3; color: %2; border: 1px solid %4; selection-background-color: #0284c7; selection-color: #ffffff; outline: none;"
         "}"
@@ -427,5 +992,20 @@ void ImageStudioWidget::updateTheme()
         "QPushButton#ImageStudioSecBtn:hover { background-color: %8; }"
     ).arg(bg, text, cardBg, border, subText, inputBg, secBtnBg, secBtnHover);
 
-    setStyleSheet(css + ThemeManager::scrollBarStyleSheet(preset));
+    const QString scrollCss = ThemeManager::scrollBarStyleSheet(preset);
+    setStyleSheet(css + scrollCss);
+
+    // Apply explicit styling to the top-level Qt::Tool city suggestion popup
+    if (m_listCityResults) {
+        const QString popupCss = QStringLiteral(
+            "QListWidget#ImageStudioCityList {"
+            "   background-color: %1; color: %2; border: 1px solid %3; border-radius: 8px; font-size: 11.5px; outline: none; padding: 2px;"
+            "}"
+            "QListWidget#ImageStudioCityList::item { padding: 4px 8px; border-radius: 5px; }"
+            "QListWidget#ImageStudioCityList::item:selected, QListWidget#ImageStudioCityList::item:hover {"
+            "   background-color: #0284c7; color: #ffffff;"
+            "}"
+        ).arg(cardBg, text, border);
+        m_listCityResults->setStyleSheet(popupCss + scrollCss);
+    }
 }

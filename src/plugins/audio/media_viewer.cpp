@@ -28,15 +28,14 @@
 #include <QRegularExpression>
 #include <QMouseEvent>
 #include <QDebug>
-#include <QDBusInterface>
-#include <QDBusReply>
-#include <QDBusConnection>
 #include <QCollator>
 #include <QPainter>
 #include <QPainterPath>
 #include <QLinearGradient>
 #include <QRadialGradient>
 #include <QApplication>
+#include <QPointer>
+#include <QTimer>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -73,7 +72,6 @@ public:
 MediaViewer::MediaViewer(QWidget *parent)
     : QWidget(parent)
     , m_mpv(nullptr)
-    , m_videoWidget(nullptr)
     , m_audioCoverWidget(nullptr)
     , m_vinylSleeveWidget(nullptr)
     , m_audioCoverImageLabel(nullptr)
@@ -86,16 +84,11 @@ MediaViewer::MediaViewer(QWidget *parent)
     , m_audioSpecsLabel(nullptr)
     , m_audioFileDetailsLabel(nullptr)
     , m_audioOscilloscope(nullptr)
-    , m_equalizerWidget(nullptr)
     , m_controlsWidget(nullptr)
     , m_waveformContainer(nullptr)
     , m_waveformScrubber(nullptr)
     , m_waveTimeLeftLabel(nullptr)
     , m_waveTimeRightLabel(nullptr)
-    , m_videoSliderWidget(nullptr)
-    , m_sliderPosition(nullptr)
-    , m_timeLeftLabel(nullptr)
-    , m_timeRightLabel(nullptr)
     , m_bottomTitleLabel(nullptr)
     , m_bottomFileLabel(nullptr)
     , m_btnShuffle(nullptr)
@@ -108,15 +101,9 @@ MediaViewer::MediaViewer(QWidget *parent)
     , m_btnVolume(nullptr)
     , m_sliderVolume(nullptr)
     , m_btnSpeed(nullptr)
-    , m_btnBitPerfect(nullptr)
-    , m_btnAudioDevice(nullptr)
-    , m_btnAudioTracks(nullptr)
-    , m_btnSubtitles(nullptr)
     , m_btnTrim(nullptr)
     , m_btnTags(nullptr)
     , m_btnEqualizer(nullptr)
-    , m_btnExtractAudio(nullptr)
-    , m_equalizerDialog(nullptr)
     , m_currentFilePath()
     , m_siblingFiles()
     , m_audioSiblingFiles()
@@ -125,23 +112,19 @@ MediaViewer::MediaViewer(QWidget *parent)
     , m_positionMs(0)
     , m_lastSliderPos(-1)
     , m_lastReportedSec(-1)
-    , m_isAudioOnly(false)
+    , m_isAudioOnly(true)
     , m_isLooping(false)
     , m_isAutoAdvance(true)
     , m_isShuffle(false)
     , m_isPlaying(false)
-    , m_isBitPerfect(false)
-    , m_currentAudioDevice("auto")
-    , m_lastBitPerfectDevice()
     , m_isUserSeeking(false)
     , m_pendingSeekMs(-1)
     , m_seekThrottleTimer(nullptr)
-    , m_reloadTimer(nullptr)
 {
     // libmpv requires LC_NUMERIC to be "C"
     std::setlocale(LC_NUMERIC, "C");
 
-    // Seek throttle timer to avoid flooding mpv while user drags slider/waveform
+    // Seek throttle timer to avoid flooding mpv while user drags waveform
     m_seekThrottleTimer = new QTimer(this);
     m_seekThrottleTimer->setSingleShot(true);
     connect(m_seekThrottleTimer, &QTimer::timeout, this, [this]() {
@@ -150,61 +133,27 @@ MediaViewer::MediaViewer(QWidget *parent)
         }
     });
 
-    // Load persistent Bit-Perfect audiophile setting and preferred output device
     QSettings settings("Bubez", "BubezView");
     m_isAutoAdvance = settings.value("audio/auto_advance", true).toBool();
-    m_isBitPerfect = settings.value("audio/bit_perfect", false).toBool();
-    m_lastBitPerfectDevice = settings.value("audio/last_bitperfect_device", "").toString();
-    m_currentAudioDevice = settings.value("audio/device", "auto").toString();
 
-    // Ensure audio device is consistently in sync with Bit-Perfect mode:
-    if (m_isBitPerfect) {
-        if (m_currentAudioDevice == "auto" || !m_currentAudioDevice.startsWith("alsa/")) {
-            if (!m_lastBitPerfectDevice.isEmpty() && m_lastBitPerfectDevice.startsWith("alsa/")) {
-                m_currentAudioDevice = m_lastBitPerfectDevice;
-            } else {
-                m_currentAudioDevice = detectDefaultAlsaDevice();
-                m_lastBitPerfectDevice = m_currentAudioDevice;
-            }
-        }
-    } else {
-        m_currentAudioDevice = "auto";
-    }
-
-    // 1. Initialize libmpv core engine
+    // 1. Initialize audio-only libmpv core engine (no OpenGL / video output)
     m_mpv = mpv_create();
     if (m_mpv) {
         mpv_set_option_string(m_mpv, "terminal", "yes");
-        mpv_set_option_string(m_mpv, "msg-level", "ao=v,alsa=v,audio=v");
-        QSettings mediaSettings("Bubez", "BubezView");
-        bool gpuEnabled = mediaSettings.value("performance/gpu_acceleration", true).toBool();
-        mpv_set_option_string(m_mpv, "hwdec", gpuEnabled ? "auto-copy" : "no");
-        mpv_set_option_string(m_mpv, "vo", "libmpv");
-        if (m_isBitPerfect) {
-            mpv_set_option_string(m_mpv, "audio-resample", "no");
-            mpv_set_option_string(m_mpv, "audio-pitch-correction", "no");
-            mpv_set_option_string(m_mpv, "gapless-audio", "yes");
-        } else {
-            mpv_set_option_string(m_mpv, "audio-pitch-correction", "yes");
-            // Studio-grade audiophile resampling via libsoxr (28-bit linear phase, zero aliasing)
-            mpv_set_option_string(m_mpv, "audio-swresample-o", "resampler=soxr,precision=28");
-            mpv_set_option_string(m_mpv, "audio-resample-filter-size", "32");
-            mpv_set_option_string(m_mpv, "audio-resample-linear", "yes");
-        }
+        mpv_set_option_string(m_mpv, "msg-level", "ao=v,audio=v");
+        mpv_set_option_string(m_mpv, "vid", "no");
+        mpv_set_option_string(m_mpv, "vo", "null");
+        mpv_set_option_string(m_mpv, "audio-pitch-correction", "yes");
+        // Studio-grade audiophile resampling via libsoxr (28-bit linear phase, zero aliasing)
+        mpv_set_option_string(m_mpv, "audio-swresample-o", "resampler=soxr,precision=28");
+        mpv_set_option_string(m_mpv, "audio-resample-filter-size", "32");
+        mpv_set_option_string(m_mpv, "audio-resample-linear", "yes");
         // Prevent mpv from squashing stereo dynamic range
         mpv_set_option_string(m_mpv, "audio-normalize-downmix", "no");
         mpv_set_option_string(m_mpv, "audio-fallback-to-null", "no");
-
-        if (m_currentAudioDevice.startsWith("alsa/")) {
-            mpv_set_option_string(m_mpv, "ao", "alsa");
-            mpv_set_option_string(m_mpv, "audio-exclusive", "yes");
-            QByteArray devBytes = m_currentAudioDevice.toUtf8();
-            mpv_set_option_string(m_mpv, "audio-device", devBytes.constData());
-        } else {
-            mpv_set_option_string(m_mpv, "ao", "pulse,pipewire,alsa,jack,null");
-            mpv_set_option_string(m_mpv, "audio-exclusive", "no");
-            mpv_set_option_string(m_mpv, "audio-device", "auto");
-        }
+        mpv_set_option_string(m_mpv, "ao", "pulse,pipewire,alsa,jack,null");
+        mpv_set_option_string(m_mpv, "audio-exclusive", "no");
+        mpv_set_option_string(m_mpv, "audio-device", "auto");
 
         mpv_set_option_string(m_mpv, "keep-open", "yes");
         mpv_set_option_string(m_mpv, "idle", "yes");
@@ -214,7 +163,6 @@ MediaViewer::MediaViewer(QWidget *parent)
         mpv_observe_property(m_mpv, 0, "duration", MPV_FORMAT_DOUBLE);
         mpv_observe_property(m_mpv, 0, "pause", MPV_FORMAT_FLAG);
         mpv_observe_property(m_mpv, 0, "eof-reached", MPV_FORMAT_FLAG);
-        mpv_observe_property(m_mpv, 0, "track-list", MPV_FORMAT_NODE);
         mpv_observe_property(m_mpv, 0, "media-title", MPV_FORMAT_STRING);
         mpv_observe_property(m_mpv, 0, "metadata", MPV_FORMAT_NODE);
 
@@ -227,13 +175,6 @@ MediaViewer::MediaViewer(QWidget *parent)
     }
 
     setupUi();
-
-    if (m_videoWidget && m_mpv) {
-        m_videoWidget->setMpvHandle(m_mpv);
-    }
-
-    applyAudioDeviceSettings();
-    applyBitPerfectSettings();
     applyVolume(100);
 }
 
@@ -250,9 +191,6 @@ MediaViewer::~MediaViewer()
     if (m_seekThrottleTimer) {
         m_seekThrottleTimer->stop();
     }
-    if (m_reloadTimer) {
-        m_reloadTimer->stop();
-    }
     if (m_audioOscilloscope) {
         m_audioOscilloscope->reset();
     }
@@ -260,50 +198,9 @@ MediaViewer::~MediaViewer()
         m_embeddedTrimDialog->stopStudioPreview();
     }
     stop();
-    if (m_isBitPerfect || m_currentAudioDevice.startsWith("alsa/")) {
-        resetAudioMixer();
-    }
-    if (m_videoWidget) {
-        m_videoWidget->cleanup();
-    }
     if (m_mpv) {
         mpv_terminate_destroy(m_mpv);
         m_mpv = nullptr;
-    }
-}
-
-void MediaViewer::resetAudioMixer()
-{
-    // Safely release ALSA hardware device reservation via standard FreeDesktop DBus ReserveDevice1
-    // protocol without abruptly restarting the desktop sound server (PipeWire/WirePlumber).
-    requestAlsaDeviceRelease();
-}
-
-void MediaViewer::requestAlsaDeviceRelease(int cardIndex)
-{
-    // Request PipeWire / WirePlumber to release ALSA hardware endpoints via FreeDesktop ReserveDevice1 standard protocol
-    for (int card = 0; card < 4; ++card) {
-        if (cardIndex >= 0 && card != cardIndex) continue;
-        QString service = QString("org.freedesktop.ReserveDevice1.Audio%1").arg(card);
-        QString path = QString("/org/freedesktop/ReserveDevice1/Audio%1").arg(card);
-        QDBusInterface iface(service, path, "org.freedesktop.ReserveDevice1", QDBusConnection::sessionBus());
-        if (iface.isValid()) {
-            QDBusReply<bool> reply = iface.call("RequestRelease", 50);
-            if (reply.isValid() && reply.value()) {
-                qDebug() << "[BubezView-Audio] Successfully released ALSA hardware device" << service << "via DBus ReserveDevice1";
-            }
-        }
-    }
-
-    // Distrobox host execution fallback for pw-reserve if available
-    if (QFile::exists("/usr/bin/distrobox-host-exec")) {
-        for (int card = 0; card < 2; ++card) {
-            if (cardIndex >= 0 && card != cardIndex) continue;
-            QProcess::startDetached(
-                QStringLiteral("/usr/bin/distrobox-host-exec"),
-                {QStringLiteral("pw-reserve"), QStringLiteral("-n"),
-                 QStringLiteral("Audio%1").arg(card), QStringLiteral("-r"), QStringLiteral("-p"), QStringLiteral("50")});
-        }
     }
 }
 
@@ -313,12 +210,7 @@ void MediaViewer::setupUi()
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(0);
 
-    // 1. GPU OpenGL Video Widget (for video files)
-    m_videoWidget = new MpvVideoWidget(this);
-    m_videoWidget->setStyleSheet("background-color: #000000;");
-    connect(m_videoWidget, &MpvVideoWidget::contextReady, this, &MediaViewer::onVideoContextReady);
-
-    // 2. Audio Stacked Workspace (Pages 0..4)
+    // 1. Audio Stacked Workspace (Page 0: Vinyl Player, Page 1: Audio Studio)
     m_audioStackedWidget = new DynamicStackedWidget(this);
 
     // Page 0: Vinyl Player & Visualizer (Vinyl Record Sleeve + Studio Typography)
@@ -397,35 +289,33 @@ void MediaViewer::setupUi()
     m_tagsBadgeContainer = new QWidget(m_metaCard);
     m_tagsBadgeContainer->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_tagsBadgeContainer->setMinimumWidth(0);
-    m_tagsBadgeLayout = new QHBoxLayout(m_tagsBadgeContainer);
+    m_tagsBadgeLayout = new QVBoxLayout(m_tagsBadgeContainer);
     m_tagsBadgeLayout->setContentsMargins(0, 4, 0, 0);
-    m_tagsBadgeLayout->setSpacing(6);
-    m_tagsBadgeLayout->setAlignment(Qt::AlignLeft);
+    m_tagsBadgeLayout->setSpacing(5);
 
-    const QString badgeStyle = "QLabel {"
-                               "  background-color: rgba(255, 255, 255, 0.08);"
-                               "  border: 1px solid rgba(255, 255, 255, 0.12);"
-                               "  border-radius: 9px;"
-                               "  padding: 2px 8px;"
-                               "  font-size: 11px;"
-                               "  color: #cbd5e1;"
-                               "  font-weight: 500;"
-                               "}";
+    m_tagsBadgeRow1Layout = new QHBoxLayout();
+    m_tagsBadgeRow1Layout->setContentsMargins(0, 0, 0, 0);
+    m_tagsBadgeRow1Layout->setSpacing(6);
+    m_tagsBadgeRow1Layout->setAlignment(Qt::AlignLeft);
 
-    m_badgeGenre = new QLabel(m_tagsBadgeContainer);
-    m_badgeGenre->setStyleSheet(badgeStyle);
-    m_badgeGenre->setVisible(false);
-    m_badgeGenre->setMinimumWidth(0);
+    m_tagsBadgeRow2Layout = new QHBoxLayout();
+    m_tagsBadgeRow2Layout->setContentsMargins(0, 0, 0, 0);
+    m_tagsBadgeRow2Layout->setSpacing(6);
+    m_tagsBadgeRow2Layout->setAlignment(Qt::AlignLeft);
 
-    m_badgeTrack = new QLabel(m_tagsBadgeContainer);
-    m_badgeTrack->setStyleSheet(badgeStyle);
-    m_badgeTrack->setVisible(false);
-    m_badgeTrack->setMinimumWidth(0);
+    auto createTagBadge = [this]() -> QLabel* {
+        auto *lbl = new QLabel(m_tagsBadgeContainer);
+        lbl->setVisible(false);
+        lbl->setMinimumWidth(0);
+        return lbl;
+    };
 
-    m_badgeDate = new QLabel(m_tagsBadgeContainer);
-    m_badgeDate->setStyleSheet(badgeStyle);
-    m_badgeDate->setVisible(false);
-    m_badgeDate->setMinimumWidth(0);
+    m_badgeTitle = createTagBadge();
+    m_badgeArtist = createTagBadge();
+    m_badgeAlbumArtist = createTagBadge();
+    m_badgeDate = createTagBadge();
+    m_badgeGenre = createTagBadge();
+    m_badgeTrack = createTagBadge();
 
     m_badgeTech = new QLabel(m_tagsBadgeContainer);
     m_badgeTech->setStyleSheet("QLabel {"
@@ -440,16 +330,17 @@ void MediaViewer::setupUi()
     m_badgeTech->setVisible(false);
     m_badgeTech->setMinimumWidth(0);
 
-    m_badgeComment = new QLabel(m_tagsBadgeContainer);
-    m_badgeComment->setStyleSheet(badgeStyle);
-    m_badgeComment->setVisible(false);
-    m_badgeComment->setMinimumWidth(0);
+    m_tagsBadgeRow1Layout->addWidget(m_badgeTitle);
+    m_tagsBadgeRow1Layout->addWidget(m_badgeArtist);
+    m_tagsBadgeRow1Layout->addWidget(m_badgeAlbumArtist);
 
-    m_tagsBadgeLayout->addWidget(m_badgeGenre);
-    m_tagsBadgeLayout->addWidget(m_badgeTrack);
-    m_tagsBadgeLayout->addWidget(m_badgeDate);
-    m_tagsBadgeLayout->addWidget(m_badgeTech);
-    m_tagsBadgeLayout->addWidget(m_badgeComment);
+    m_tagsBadgeRow2Layout->addWidget(m_badgeDate);
+    m_tagsBadgeRow2Layout->addWidget(m_badgeGenre);
+    m_tagsBadgeRow2Layout->addWidget(m_badgeTrack);
+    m_tagsBadgeRow2Layout->addWidget(m_badgeTech);
+
+    m_tagsBadgeLayout->addLayout(m_tagsBadgeRow1Layout);
+    m_tagsBadgeLayout->addLayout(m_tagsBadgeRow2Layout);
 
     m_metaLayout->addWidget(m_tagsBadgeContainer);
 
@@ -467,15 +358,6 @@ void MediaViewer::setupUi()
     m_audioOscilloscope = new StereoOscilloscopeWidget(m_audioCoverWidget);
     m_audioOscilloscope->setVisible(false);
     connect(m_audioOscilloscope, &StereoOscilloscopeWidget::seekRequested, this, &MediaViewer::requestSeek);
-    connect(m_audioOscilloscope, &StereoOscilloscopeWidget::levelsUpdated, this, [this](float left, float right) {
-        if (m_equalizerWidget) {
-            float gain = 1.0f;
-            if (!m_equalizerWidget->isBypassed()) {
-                gain = std::pow(10.0f, m_equalizerWidget->currentPreset().preAmpDb / 20.0f);
-            }
-            m_equalizerWidget->updateVuMeter(left * gain, right * gain);
-        }
-    });
     audioRootLayout->addWidget(m_audioOscilloscope, 0);
 
     // Page 0: Vinyl Player & Visualizer
@@ -485,7 +367,7 @@ void MediaViewer::setupUi()
         auto *scroll = new QScrollArea();
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
-        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
         scroll->setStyleSheet("QScrollArea { background: transparent; border: none; }");
         scroll->viewport()->setAutoFillBackground(false);
@@ -497,7 +379,7 @@ void MediaViewer::setupUi()
     // Page 1: Full Embedded Audio Studio (Tabs 0..4 -> Workspaces 1..4: Trim, Filters, Pitch & Ch., Equalizer, and Workspace 6: Summary)
     m_embeddedTrimDialog = new AudioTrimDialog(QString(), this, true);
     connect(m_embeddedTrimDialog, &AudioTrimDialog::openTagEditorRequested, this, [this]() {
-        switchAudioWorkspace(5);
+        openAudioTagDialog();
     });
     connect(m_embeddedTrimDialog, &AudioTrimDialog::studioModificationsChanged, this, [this](bool hasTrim, bool hasFilters, bool hasDsp, bool hasEq) {
         emit audioWorkspaceModified(1, hasTrim);
@@ -513,23 +395,6 @@ void MediaViewer::setupUi()
     });
     m_audioStackedWidget->addWidget(wrapScrollable(m_embeddedTrimDialog));
 
-    // Page 2: Full Embedded Album & Track Tag Editor (Workspace 5: Tags)
-    m_embeddedTagDialog = new AudioTagDialog(QString(), QStringList(), this, true);
-    connect(m_embeddedTagDialog, &AudioTagDialog::tagsSaved, this, [this]() {
-        updateAudioBadgeAndCover();
-    });
-    connect(m_embeddedTagDialog, &AudioTagDialog::coverArtChanged, this, [this](const QString &) {
-        updateAudioBadgeAndCover();
-    });
-    connect(m_embeddedTagDialog, &AudioTagDialog::tagsModified, this, [this](bool modified) {
-        emit audioWorkspaceModified(5, modified);
-        if (m_audioWorkspaceModifiedCallback) {
-            m_audioWorkspaceModifiedCallback(5, modified);
-        }
-    });
-    m_audioStackedWidget->addWidget(wrapScrollable(m_embeddedTagDialog));
-
-    mainLayout->addWidget(m_videoWidget, 1);
     mainLayout->addWidget(m_audioStackedWidget, 1);
 
     m_workspaceOverlay = new QLabel(this);
@@ -571,34 +436,6 @@ void MediaViewer::setupUi()
     waveLayout->addWidget(m_waveformScrubber, 1);
     waveLayout->addWidget(m_waveTimeRightLabel);
     ctrlRootLayout->addWidget(m_waveformContainer);
-
-    // 3B. Standard Time Slider Row (for Video Mode)
-    m_videoSliderWidget = new QWidget(m_controlsWidget);
-    m_videoSliderWidget->setStyleSheet("background: transparent; border: none;");
-    QHBoxLayout *sliderRow = new QHBoxLayout(m_videoSliderWidget);
-    sliderRow->setContentsMargins(0, 0, 0, 0);
-    sliderRow->setSpacing(10);
-
-    m_timeLeftLabel = new QLabel("00:00 / 00:00", m_videoSliderWidget);
-    m_timeLeftLabel->setStyleSheet("font-size: 11px; font-family: monospace; color: #94a3b8; border: none; background: transparent;");
-
-    m_sliderPosition = new QSlider(Qt::Horizontal, m_videoSliderWidget);
-    m_sliderPosition->setRange(0, 0);
-    m_sliderPosition->installEventFilter(this);
-    connect(m_sliderPosition, &QSlider::sliderMoved, this, [this](int val) {
-        requestSeek(static_cast<qint64>(val), false);
-    });
-    connect(m_sliderPosition, &QSlider::sliderReleased, this, [this]() {
-        requestSeek(static_cast<qint64>(m_sliderPosition->value()), true);
-    });
-
-    m_timeRightLabel = new QLabel("-00:00", m_videoSliderWidget);
-    m_timeRightLabel->setStyleSheet("font-size: 11px; font-family: monospace; color: #94a3b8; border: none; background: transparent;");
-
-    sliderRow->addWidget(m_timeLeftLabel);
-    sliderRow->addWidget(m_sliderPosition, 1);
-    sliderRow->addWidget(m_timeRightLabel);
-    ctrlRootLayout->addWidget(m_videoSliderWidget);
 
     // Bottom row of controls: 3 distinct zones
     QHBoxLayout *bottomRow = new QHBoxLayout();
@@ -727,18 +564,6 @@ void MediaViewer::setupUi()
     m_sliderVolume->setToolTip(tr("Volume"));
     connect(m_sliderVolume, &QSlider::valueChanged, this, &MediaViewer::applyVolume);
 
-    m_btnBitPerfect = new QPushButton(m_controlsWidget);
-    m_btnBitPerfect->setCursor(Qt::PointingHandCursor);
-    m_btnBitPerfect->setVisible(false);
-    connect(m_btnBitPerfect, &QPushButton::clicked, this, &MediaViewer::toggleBitPerfect);
-    updateBitPerfectUi();
-
-    m_btnAudioDevice = new QPushButton(m_controlsWidget);
-    m_btnAudioDevice->setCursor(Qt::PointingHandCursor);
-    m_btnAudioDevice->setVisible(false);
-    connect(m_btnAudioDevice, &QPushButton::clicked, this, &MediaViewer::showAudioDeviceMenu);
-    updateAudioDeviceUi();
-
     m_btnTags = new QPushButton(m_controlsWidget);
     m_btnTags->setFixedSize(30, 30);
     m_btnTags->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Tag, QColor("#cbd5e1"), 18));
@@ -761,32 +586,12 @@ void MediaViewer::setupUi()
     m_btnEqualizer->setVisible(false);
     connect(m_btnEqualizer, &QPushButton::clicked, this, &MediaViewer::toggleEqualizerDialog);
 
-    m_btnExtractAudio = new QPushButton("🎵", m_controlsWidget);
-    m_btnExtractAudio->setFixedWidth(30);
-    m_btnExtractAudio->setVisible(false);
-    connect(m_btnExtractAudio, &QPushButton::clicked, this, &MediaViewer::extractAudioTrack);
-
-    m_btnAudioTracks = new QPushButton("🎧", m_controlsWidget);
-    m_btnAudioTracks->setFixedWidth(30);
-    m_btnAudioTracks->setVisible(false);
-    connect(m_btnAudioTracks, &QPushButton::clicked, this, &MediaViewer::showAudioTracksMenu);
-
-    m_btnSubtitles = new QPushButton("💬", m_controlsWidget);
-    m_btnSubtitles->setFixedWidth(30);
-    m_btnSubtitles->setVisible(false);
-    connect(m_btnSubtitles, &QPushButton::clicked, this, &MediaViewer::showSubtitlesMenu);
-
     rightCluster->addWidget(m_volumePercentLabel);
     rightCluster->addWidget(m_btnVolume);
     rightCluster->addWidget(m_sliderVolume);
-    rightCluster->addWidget(m_btnBitPerfect);
-    rightCluster->addWidget(m_btnAudioDevice);
     rightCluster->addWidget(m_btnEqualizer);
     rightCluster->addWidget(m_btnTags);
     rightCluster->addWidget(m_btnTrim);
-    rightCluster->addWidget(m_btnExtractAudio);
-    rightCluster->addWidget(m_btnAudioTracks);
-    rightCluster->addWidget(m_btnSubtitles);
     bottomRow->addLayout(rightCluster);
 
     ctrlRootLayout->addLayout(bottomRow);
@@ -854,6 +659,9 @@ void MediaViewer::setupUi()
         if (!item) return;
         QString path = item->data(Qt::UserRole).toString();
         if (!path.isEmpty() && path != m_currentFilePath) {
+            if (m_isPlaying) {
+                m_autoPlayNextLoad = true;
+            }
             emit trackChangeRequested(path);
         }
     });
@@ -873,10 +681,12 @@ void MediaViewer::setupUi()
 bool MediaViewer::loadFile(const QString &filePath)
 {
     QString targetPath = filePath;
-    m_pendingVideoFile.clear();
+    // Capture one-shot autoplay flag before clear() resets playback state
+    const bool requestedAutoPlay = m_autoPlayNextLoad;
+
     // Remember whether an audio workspace session is in progress: when the user
     // skips tracks in Edit mode the active workspace page must be preserved.
-    const bool keepWorkspace = m_isAudioOnly && m_isEditMode;
+    const bool keepWorkspace = m_isEditMode;
     clear();
 
     QFileInfo fi(targetPath);
@@ -885,176 +695,104 @@ bool MediaViewer::loadFile(const QString &filePath)
     m_currentFilePath = targetPath;
     m_lastSliderPos = -1;
     m_lastReportedSec = -1;
+    m_isAudioOnly = true;
 
-    QString ext = fi.suffix().toLower();
-    QStringList audioExts = {
-        "mp3", "wav", "flac", "ogg", "m4a", "aac", "wma", "opus", "aiff", "ape", "mac", "wv",
-        "dsf", "dff", "dsd", "mpc", "mod", "xm", "it", "s3m", "ac3", "eac3", "dts"
-    };
-    m_isAudioOnly = audioExts.contains(ext);
-
-    if (m_isAudioOnly) {
-        m_videoWidget->setVisible(false);
-        m_audioStackedWidget->setVisible(true);
-        if (m_workspaceOverlay) m_workspaceOverlay->hide();
-        if (!keepWorkspace && m_currentWorkspaceIndex != 0) {
-            // Leaving a workspace silently would desynchronize the header capsules.
-            m_currentWorkspaceIndex = 0;
-            emit audioWorkspaceChanged(0);
-            if (m_audioWorkspaceChangedCallback) m_audioWorkspaceChangedCallback(0);
-        }
-        const int stackPage = (m_currentWorkspaceIndex == 0) ? 0
-                            : (m_currentWorkspaceIndex == 5) ? 2 : 1;
-        m_audioStackedWidget->setCurrentIndex(stackPage);
-        const bool showPassivePlayer = (m_currentWorkspaceIndex == 0);
-        if (m_controlsWidget) m_controlsWidget->setVisible(showPassivePlayer);
-        if (m_waveformContainer) {
-            m_waveformContainer->setVisible(showPassivePlayer);
-            m_waveformContainer->setFixedHeight(64);
-        }
-        if (m_videoSliderWidget) m_videoSliderWidget->setVisible(false);
-        if (m_bottomTitleLabel) m_bottomTitleLabel->setVisible(false);
-        if (auto *ctrlLayout = qobject_cast<QVBoxLayout *>(m_controlsWidget->layout())) {
-            ctrlLayout->setContentsMargins(12, 2, 12, 6);
-        }
-
-        m_audioTitleLabel->setText(fi.fileName());
-        m_audioArtistLabel->setText(QString());
-        if (m_vinylSleeveWidget) m_vinylSleeveWidget->clearArtwork();
-        m_audioCoverImageLabel->setText("🎵");
-        m_audioCoverImageLabel->setPixmap(QPixmap());
-        m_btnTags->setVisible(m_isEditMode);
-        m_btnTrim->setVisible(m_isEditMode);
-        if (m_btnBitPerfect) m_btnBitPerfect->setVisible(m_isEditMode);
-        if (m_btnAudioDevice) m_btnAudioDevice->setVisible(m_isEditMode);
-        if (m_btnEqualizer) m_btnEqualizer->setVisible(m_isEditMode);
-        m_btnExtractAudio->setVisible(false);
-        updateAudioBadgeAndCover();
-        if (m_waveformScrubber) {
-            m_waveformScrubber->loadAudioWaveform(targetPath);
-        }
-        if (m_audioOscilloscope) {
-            m_audioOscilloscope->loadAudioWaveform(targetPath);
-            m_audioOscilloscope->setVisible(m_isEditMode);
-        }
-
-        // Scan folder for all audio tracks to power Next, Previous and Shuffle
-        if (m_audioSiblingFiles.isEmpty()) {
-            scanAudioSiblings();
-        }
-        QString cleanCurrent = QFileInfo(targetPath).canonicalFilePath();
-        if (cleanCurrent.isEmpty()) cleanCurrent = QFileInfo(targetPath).absoluteFilePath();
-        int curIdx = m_audioSiblingFiles.indexOf(cleanCurrent);
-        if (curIdx < 0) {
-            QString curName = fi.fileName();
-            for (int i = 0; i < m_audioSiblingFiles.size(); ++i) {
-                if (QFileInfo(m_audioSiblingFiles.at(i)).fileName() == curName) {
-                    curIdx = i;
-                    break;
-                }
-            }
-        }
-        if (curIdx >= 0 && m_audioSiblingFiles.size() > 1) {
-            if (m_bottomFileLabel) {
-                m_bottomFileLabel->setText(QString("•  Hi-Fi  [%1/%2]").arg(curIdx + 1).arg(m_audioSiblingFiles.size()));
-            }
-            int nextIdx = (curIdx + 1) % m_audioSiblingFiles.size();
-            int prevIdx = (curIdx - 1 + m_audioSiblingFiles.size()) % m_audioSiblingFiles.size();
-            if (m_btnNext) m_btnNext->setToolTip(tr("Next: %1").arg(QFileInfo(m_audioSiblingFiles[nextIdx]).fileName()));
-            if (m_btnPrev) m_btnPrev->setToolTip(tr("Previous: %1").arg(QFileInfo(m_audioSiblingFiles[prevIdx]).fileName()));
-        } else {
-            if (m_bottomFileLabel) m_bottomFileLabel->setText(QStringLiteral("•  Hi-Fi"));
-            if (m_btnNext) m_btnNext->setToolTip(tr("Next track"));
-            if (m_btnPrev) m_btnPrev->setToolTip(tr("Previous track"));
-        }
-
-        loadWorkspaceMetadata(targetPath);
-        if (m_tracklistDrawer && m_tracklistDrawer->isVisible()) {
-            updateTracklistDrawer();
-        }
-    } else {
-        m_videoWidget->ensureGlWidgetCreated();
-        m_videoWidget->setVisible(true);
-        m_audioStackedWidget->setVisible(false);
-        if (m_currentWorkspaceIndex != 0) {
-            // Video files have no workspaces: fall back to the player page.
-            m_currentWorkspaceIndex = 0;
-            m_audioStackedWidget->setCurrentIndex(0);
-            if (m_workspaceOverlay) m_workspaceOverlay->hide();
-            emit audioWorkspaceChanged(0);
-            if (m_audioWorkspaceChangedCallback) m_audioWorkspaceChangedCallback(0);
-        }
-        if (m_tracklistDrawer) m_tracklistDrawer->setVisible(false);
-        if (m_waveformContainer) m_waveformContainer->setVisible(false);
-        if (m_videoSliderWidget) m_videoSliderWidget->setVisible(true);
-        if (m_bottomTitleLabel) m_bottomTitleLabel->setVisible(true);
-        if (auto *ctrlLayout = qobject_cast<QVBoxLayout *>(m_controlsWidget->layout())) {
-            ctrlLayout->setContentsMargins(16, 3, 16, 6);
-        }
-        m_btnTags->setVisible(false);
-        m_btnTrim->setVisible(false);
-        if (m_btnBitPerfect) m_btnBitPerfect->setVisible(false);
-        if (m_btnAudioDevice) m_btnAudioDevice->setVisible(false);
-        if (m_btnEqualizer) m_btnEqualizer->setVisible(false);
-        m_btnExtractAudio->setVisible(m_isEditMode);
-        if (m_audioOscilloscope) {
-            m_audioOscilloscope->loadAudioWaveform(targetPath);
-            m_audioOscilloscope->setVisible(false);
-        }
+    m_audioStackedWidget->setVisible(true);
+    if (m_workspaceOverlay) m_workspaceOverlay->hide();
+    if (!keepWorkspace && m_currentWorkspaceIndex != 0) {
+        // Leaving a workspace silently would desynchronize the header capsules.
+        m_currentWorkspaceIndex = 0;
+        emit audioWorkspaceChanged(0);
+        if (m_audioWorkspaceChangedCallback) m_audioWorkspaceChangedCallback(0);
+    }
+    const int stackPage = (m_currentWorkspaceIndex == 0) ? 0 : 1;
+    m_audioStackedWidget->setCurrentIndex(stackPage);
+    const bool showPassivePlayer = (m_currentWorkspaceIndex == 0);
+    if (m_controlsWidget) m_controlsWidget->setVisible(showPassivePlayer);
+    if (m_waveformContainer) {
+        m_waveformContainer->setVisible(showPassivePlayer);
+        m_waveformContainer->setFixedHeight(64);
+    }
+    if (m_bottomTitleLabel) m_bottomTitleLabel->setVisible(false);
+    if (auto *ctrlLayout = qobject_cast<QVBoxLayout *>(m_controlsWidget->layout())) {
+        ctrlLayout->setContentsMargins(12, 2, 12, 6);
     }
 
-    m_btnAudioTracks->setVisible(false);
-    m_btnSubtitles->setVisible(false);
+    m_audioTitleLabel->setText(fi.fileName());
+    m_audioArtistLabel->setText(QString());
+    if (m_vinylSleeveWidget) m_vinylSleeveWidget->clearArtwork();
+    m_audioCoverImageLabel->setText("🎵");
+    m_audioCoverImageLabel->setPixmap(QPixmap());
+    m_btnTags->setVisible(m_isEditMode);
+    m_btnTrim->setVisible(m_isEditMode);
+    if (m_btnEqualizer) m_btnEqualizer->setVisible(m_isEditMode);
+    updateAudioBadgeAndCover();
+    if (m_waveformScrubber) {
+        m_waveformScrubber->loadAudioWaveform(targetPath);
+    }
+    if (m_audioOscilloscope) {
+        m_audioOscilloscope->loadAudioWaveform(targetPath);
+        m_audioOscilloscope->setVisible(m_isEditMode);
+    }
+
+    // Scan folder for all audio tracks to power Next, Previous and Shuffle
+    if (m_audioSiblingFiles.isEmpty()) {
+        scanAudioSiblings();
+    }
+    QString cleanCurrent = QFileInfo(targetPath).canonicalFilePath();
+    if (cleanCurrent.isEmpty()) cleanCurrent = QFileInfo(targetPath).absoluteFilePath();
+    int curIdx = m_audioSiblingFiles.indexOf(cleanCurrent);
+    if (curIdx < 0) {
+        QString curName = fi.fileName();
+        for (int i = 0; i < m_audioSiblingFiles.size(); ++i) {
+            if (QFileInfo(m_audioSiblingFiles.at(i)).fileName() == curName) {
+                curIdx = i;
+                break;
+            }
+        }
+    }
+    if (curIdx >= 0 && m_audioSiblingFiles.size() > 1) {
+        if (m_bottomFileLabel) {
+            m_bottomFileLabel->setText(QString("•  Hi-Fi  [%1/%2]").arg(curIdx + 1).arg(m_audioSiblingFiles.size()));
+        }
+        int nextIdx = (curIdx + 1) % m_audioSiblingFiles.size();
+        int prevIdx = (curIdx - 1 + m_audioSiblingFiles.size()) % m_audioSiblingFiles.size();
+        if (m_btnNext) m_btnNext->setToolTip(tr("Next: %1").arg(QFileInfo(m_audioSiblingFiles[nextIdx]).fileName()));
+        if (m_btnPrev) m_btnPrev->setToolTip(tr("Previous: %1").arg(QFileInfo(m_audioSiblingFiles[prevIdx]).fileName()));
+    } else {
+        if (m_bottomFileLabel) m_bottomFileLabel->setText(QStringLiteral("•  Hi-Fi"));
+        if (m_btnNext) m_btnNext->setToolTip(tr("Next track"));
+        if (m_btnPrev) m_btnPrev->setToolTip(tr("Previous track"));
+    }
+
+    loadWorkspaceMetadata(targetPath);
+    if (m_tracklistDrawer && m_tracklistDrawer->isVisible()) {
+        updateTracklistDrawer();
+    }
 
     if (!m_mpv) return false;
 
-    // Apply speed, loop, volume, audio device and bit-perfect configuration before starting playback
+    // Apply speed, loop and volume before starting playback
     setPlaybackSpeed(m_playbackRate);
     applyVolume(m_sliderVolume ? m_sliderVolume->value() : 100);
     mpv_set_property_string(m_mpv, "loop-file", m_isLooping ? "inf" : "no");
-    applyAudioDeviceSettings(false);
-    applyBitPerfectSettings();
-    if (!m_isBitPerfect && m_equalizerWidget && !m_equalizerWidget->isBypassed()) {
-        applyEqualizerSettings(m_equalizerWidget->currentPreset(), false);
-    }
 
-    // Load media file via libmpv
-    qDebug() << "[BubezView-Audio] loadFile executing for:" << targetPath << "BitPerfect:" << m_isBitPerfect << "Device:" << m_currentAudioDevice;
-    if (m_mpv) {
-        mpv_set_property_string(m_mpv, "vid", m_isAudioOnly ? "no" : "auto");
-    }
+    // Resolve desired playback state: initial opens stay paused, while track-to-track
+    // transitions preserve an active playing state (except inside audio editing workspaces).
+    m_desiredPlayOnLoad = requestedAutoPlay && (m_currentWorkspaceIndex == 0);
 
-    if (!m_isAudioOnly && m_videoWidget && !m_videoWidget->isContextReady()) {
-        m_pendingVideoFile = targetPath;
-        return true;
-    }
-
-    m_pendingVideoFile.clear();
+    // Load audio file via libmpv
+    qDebug() << "[BubezView-Audio] loadFile executing for:" << targetPath;
+    int pause = m_desiredPlayOnLoad ? 0 : 1;
+    // Set pause state before loadfile to avoid any brief audio burst when loading paused
+    mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &pause);
     QByteArray pathBytes = targetPath.toUtf8();
     const char *cmd[] = {"loadfile", pathBytes.constData(), "replace", nullptr};
     mpv_command(m_mpv, cmd);
-
-    int pause = (m_isAudioOnly && m_currentWorkspaceIndex > 0) ? 1 : 0;
     mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &pause);
     updatePlaybackStateUi(pause == 0);
 
     return true;
-}
-
-void MediaViewer::onVideoContextReady()
-{
-    if (!m_pendingVideoFile.isEmpty() && m_mpv) {
-        QString path = m_pendingVideoFile;
-        m_pendingVideoFile.clear();
-        qDebug() << "[BubezView-Video] Context ready, executing deferred loadfile for:" << path;
-        mpv_set_property_string(m_mpv, "vid", "auto");
-        QByteArray pathBytes = path.toUtf8();
-        const char *cmd[] = {"loadfile", pathBytes.constData(), "replace", nullptr};
-        mpv_command(m_mpv, cmd);
-        int pause = 0;
-        mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &pause);
-        updatePlaybackStateUi(true);
-    }
 }
 
 void MediaViewer::updateAudioBadgeAndCover()
@@ -1153,15 +891,7 @@ void MediaViewer::updateAudioBadgeAndCover()
             "   padding: 4px 10px;"
             "}";
 
-        if (m_isBitPerfect) {
-            bool isDirectAlsa = m_currentAudioDevice.startsWith("alsa/");
-            if (isDirectAlsa) {
-                m_audioQualityBadge->setText(tr("🎯 BIT-PERFECT DIRECT ALSA") + rateSuffix);
-            } else {
-                m_audioQualityBadge->setText(tr("🎯 BIT-PERFECT STREAM") + rateSuffix);
-            }
-            m_audioQualityBadge->setStyleSheet(goldPillStyle);
-        } else if (isHiRes && isLossless) {
+        if (isHiRes && isLossless) {
             if (isVinylSource) {
                 m_audioQualityBadge->setText(tr("VINYL MASTER") + rateSuffix);
             } else {
@@ -1197,31 +927,55 @@ void MediaViewer::updateAudioBadgeAndCover()
         m_audioCoverImageLabel->setText("🎵");
     }
 
-    // Update Tag Inspector Badges
-    if (m_badgeGenre) {
-        if (!meta.genre.isEmpty()) {
-            m_badgeGenre->setText(QString("🏷 %1").arg(meta.genre));
-            m_badgeGenre->setVisible(true);
+    // Update at-a-glance Tag Health Badges (present = green, missing = amber warning)
+    static const QString kTagOkStyle = QStringLiteral(
+        "QLabel {"
+        "  background-color: rgba(34, 197, 94, 0.12);"
+        "  border: 1px solid rgba(34, 197, 94, 0.28);"
+        "  border-radius: 9px;"
+        "  padding: 2px 8px;"
+        "  font-size: 11px;"
+        "  color: #86efac;"
+        "  font-weight: 500;"
+        "}");
+    static const QString kTagMissingStyle = QStringLiteral(
+        "QLabel {"
+        "  background-color: rgba(245, 158, 11, 0.16);"
+        "  border: 1px solid rgba(245, 158, 11, 0.45);"
+        "  border-radius: 9px;"
+        "  padding: 2px 8px;"
+        "  font-size: 11px;"
+        "  color: #fbbf24;"
+        "  font-weight: 600;"
+        "}");
+
+    auto applyTagBadge = [](QLabel *badge, const QString &fieldName, const QString &rawVal,
+                            const QString &valuePrefix = QString(), int maxLen = 18) {
+        if (!badge) return;
+        const QString val = rawVal.trimmed();
+        if (!val.isEmpty()) {
+            QString shown = val;
+            if (shown.length() > maxLen) {
+                shown = shown.left(maxLen - 1) + QStringLiteral("…");
+            }
+            badge->setText(QStringLiteral("✓ %1%2").arg(valuePrefix, shown));
+            badge->setToolTip(QStringLiteral("%1: %2").arg(fieldName, val));
+            badge->setStyleSheet(kTagOkStyle);
         } else {
-            m_badgeGenre->setVisible(false);
+            badge->setText(QStringLiteral("⚠ %1").arg(fieldName));
+            badge->setToolTip(MediaViewer::tr("Missing %1 tag").arg(fieldName));
+            badge->setStyleSheet(kTagMissingStyle);
         }
-    }
-    if (m_badgeTrack) {
-        if (!meta.trackNumber.isEmpty()) {
-            m_badgeTrack->setText(QString("#%1").arg(meta.trackNumber));
-            m_badgeTrack->setVisible(true);
-        } else {
-            m_badgeTrack->setVisible(false);
-        }
-    }
-    if (m_badgeDate) {
-        if (!yearStr.isEmpty()) {
-            m_badgeDate->setText(QString("📅 %1").arg(yearStr));
-            m_badgeDate->setVisible(true);
-        } else {
-            m_badgeDate->setVisible(false);
-        }
-    }
+        badge->setVisible(true);
+    };
+
+    applyTagBadge(m_badgeTitle, tr("Title"), meta.title, QString(), 18);
+    applyTagBadge(m_badgeArtist, tr("Artist"), meta.artist, QString(), 18);
+    applyTagBadge(m_badgeAlbumArtist, tr("Album Artist"), meta.albumArtist, QString(), 18);
+    applyTagBadge(m_badgeDate, tr("Year"), yearStr, QString(), 10);
+    applyTagBadge(m_badgeGenre, tr("Genre"), meta.genre, QString(), 16);
+    applyTagBadge(m_badgeTrack, tr("Track #"), meta.trackNumber, QStringLiteral("#"), 10);
+
     if (m_badgeTech) {
         QStringList techInfo;
         if (meta.channels > 0) {
@@ -1237,18 +991,8 @@ void MediaViewer::updateAudioBadgeAndCover()
             m_badgeTech->setText(techInfo.join(QStringLiteral(" • ")));
             m_badgeTech->setVisible(true);
         } else {
+            m_badgeTech->clear();
             m_badgeTech->setVisible(false);
-        }
-    }
-    if (m_badgeComment) {
-        if (!meta.comment.isEmpty()) {
-            QString commentPreview = meta.comment;
-            if (commentPreview.length() > 30) commentPreview = commentPreview.left(27) + "...";
-            m_badgeComment->setText(QString("💬 %1").arg(commentPreview));
-            m_badgeComment->setToolTip(meta.comment);
-            m_badgeComment->setVisible(true);
-        } else {
-            m_badgeComment->setVisible(false);
         }
     }
     if (m_tagsBadgeContainer) {
@@ -1261,16 +1005,24 @@ void MediaViewer::setSiblingFiles(const QStringList &files)
 {
     m_siblingFiles = files;
     m_audioSiblingFiles.clear();
-    static const QStringList audioExts = {
-        "mp3", "wav", "flac", "ogg", "m4a", "aac", "wma", "opus", "aiff", "ape", "mac", "wv",
-        "dsf", "dff", "dsd", "mpc", "mod", "xm", "it", "s3m", "ac3", "eac3", "dts"
+    m_audioSiblingFiles.reserve(files.size());
+    static const QSet<QString> audioExts = {
+        QStringLiteral("mp3"), QStringLiteral("wav"), QStringLiteral("flac"), QStringLiteral("ogg"),
+        QStringLiteral("m4a"), QStringLiteral("aac"), QStringLiteral("wma"), QStringLiteral("opus"),
+        QStringLiteral("aiff"), QStringLiteral("ape"), QStringLiteral("mac"), QStringLiteral("wv"),
+        QStringLiteral("dsf"), QStringLiteral("dff"), QStringLiteral("dsd"), QStringLiteral("mpc"),
+        QStringLiteral("mod"), QStringLiteral("xm"), QStringLiteral("it"), QStringLiteral("s3m"),
+        QStringLiteral("ac3"), QStringLiteral("eac3"), QStringLiteral("dts")
     };
+    QSet<QString> seen;
+    seen.reserve(files.size());
     for (const QString &f : files) {
-        QFileInfo fi(f);
-        if (audioExts.contains(fi.suffix().toLower())) {
-            QString clean = fi.canonicalFilePath();
-            if (clean.isEmpty()) clean = fi.absoluteFilePath();
-            if (!m_audioSiblingFiles.contains(clean)) {
+        const int dot = f.lastIndexOf(QLatin1Char('.'));
+        if (dot < 0) continue;
+        if (audioExts.contains(f.mid(dot + 1).toLower())) {
+            const QString clean = QDir::cleanPath(f);
+            if (!seen.contains(clean)) {
+                seen.insert(clean);
                 m_audioSiblingFiles.append(clean);
             }
         }
@@ -1309,39 +1061,6 @@ void MediaViewer::scanAudioSiblings()
     if (!detected.isEmpty()) {
         m_audioSiblingFiles = detected;
     }
-}
-
-void MediaViewer::reloadCurrentTrack(int delayMs)
-{
-    if (m_currentFilePath.isEmpty()) return;
-    QString current = m_currentFilePath;
-
-    if (delayMs < 0) {
-        delayMs = 250;
-    }
-
-    qDebug() << "[BubezView-Audio] reloadCurrentTrack requested, delay:" << delayMs << "ms, file:" << current << "bitPerfect:" << m_isBitPerfect << "device:" << m_currentAudioDevice;
-
-    // 1. Immediately stop playback and release current audio hardware / server lock
-    stop();
-
-    if (m_isBitPerfect && m_bottomFileLabel) {
-        m_bottomFileLabel->setText(tr("🎯 Bit-Perfect Direct ALSA"));
-    }
-
-    if (!m_reloadTimer) {
-        m_reloadTimer = new QTimer(this);
-        m_reloadTimer->setSingleShot(true);
-    } else {
-        m_reloadTimer->stop();
-        m_reloadTimer->disconnect();
-    }
-
-    connect(m_reloadTimer, &QTimer::timeout, this, [this, current]() {
-        qDebug() << "[BubezView-Audio] reloadCurrentTrack timer FIRED, calling loadFile for:" << current;
-        loadFile(current);
-    });
-    m_reloadTimer->start(delayMs);
 }
 
 void MediaViewer::playNextTrack()
@@ -1383,6 +1102,9 @@ void MediaViewer::playNextTrack()
     }
 
     QString nextPath = m_audioSiblingFiles.at(nextIdx);
+    if (m_isPlaying) {
+        m_autoPlayNextLoad = true;
+    }
     emit trackChangeRequested(nextPath);
     if (m_currentFilePath != nextPath) {
         loadFile(nextPath);
@@ -1434,6 +1156,9 @@ void MediaViewer::playPreviousTrack()
     }
 
     QString prevPath = m_audioSiblingFiles.at(prevIdx);
+    if (m_isPlaying) {
+        m_autoPlayNextLoad = true;
+    }
     emit trackChangeRequested(prevPath);
     if (m_currentFilePath != prevPath) {
         loadFile(prevPath);
@@ -1484,10 +1209,9 @@ void MediaViewer::clear()
     m_positionMs = 0;
     m_lastSliderPos = -1;
     m_lastReportedSec = -1;
+    m_autoPlayNextLoad = false;
+    m_desiredPlayOnLoad = false;
 
-    m_sliderPosition->setValue(0);
-    if (m_timeLeftLabel) m_timeLeftLabel->setText("00:00 / 00:00");
-    if (m_timeRightLabel) m_timeRightLabel->setText("-00:00");
     if (m_waveTimeLeftLabel) m_waveTimeLeftLabel->setText("00:00");
     if (m_waveTimeRightLabel) m_waveTimeRightLabel->setText("-00:00");
     if (m_waveformScrubber) m_waveformScrubber->reset();
@@ -1505,9 +1229,6 @@ void MediaViewer::clear()
     if (m_audioFileDetailsLabel) m_audioFileDetailsLabel->setText(QString());
     if (m_audioOscilloscope) m_audioOscilloscope->reset();
     if (m_embeddedTrimDialog) m_embeddedTrimDialog->stopStudioPreview();
-    m_btnAudioTracks->setVisible(false);
-    m_btnSubtitles->setVisible(false);
-    m_btnExtractAudio->setVisible(false);
 }
 
 void MediaViewer::stop()
@@ -1534,6 +1255,7 @@ void MediaViewer::togglePlayPause()
     int idle = 0;
     if (mpv_get_property(m_mpv, "idle-active", MPV_FORMAT_FLAG, &idle) >= 0 && idle) {
         if (!m_currentFilePath.isEmpty()) {
+            m_autoPlayNextLoad = true;
             loadFile(m_currentFilePath);
             return;
         }
@@ -1624,7 +1346,6 @@ void MediaViewer::updateTheme()
     if (m_waveformScrubber) m_waveformScrubber->update();
     if (m_audioOscilloscope) m_audioOscilloscope->update();
     if (m_embeddedTrimDialog) m_embeddedTrimDialog->refreshTheme();
-    if (m_embeddedTagDialog) m_embeddedTagDialog->refreshTheme();
 
     m_controlsWidget->setStyleSheet(
         "QWidget {"
@@ -1673,8 +1394,6 @@ void MediaViewer::updateTheme()
 
     updateLoopButtonStyle();
     updateAutoAdvanceUi();
-    updateBitPerfectUi();
-    updateAudioDeviceUi();
     if (m_isAudioOnly) {
         updateAudioResponsiveLayout();
     }
@@ -1696,9 +1415,6 @@ void MediaViewer::updateLoopButtonStyle()
 void MediaViewer::updatePlaybackStateUi(bool playing)
 {
     m_isPlaying = playing;
-    if (m_mpv && m_isBitPerfect) {
-        mpv_set_property_string(m_mpv, "audio-stream-silence", playing ? "yes" : "no");
-    }
     if (m_btnPlayPause) {
         m_btnPlayPause->setText(QString());
         m_btnPlayPause->setIcon(VectorIcons::createUiIcon(playing ? VectorIcons::UiIcon::Pause : VectorIcons::UiIcon::Play, QColor("#ffffff"), 24));
@@ -1706,500 +1422,6 @@ void MediaViewer::updatePlaybackStateUi(bool playing)
     }
     if (m_audioOscilloscope) {
         m_audioOscilloscope->setPlaying(playing);
-    }
-}
-
-void MediaViewer::toggleBitPerfect()
-{
-    setBitPerfect(!m_isBitPerfect);
-}
-
-void MediaViewer::setBitPerfect(bool enabled)
-{
-    if (m_isBitPerfect == enabled) return;
-
-    // 1. Immediately stop current playback before switching audio servers or hardware devices
-    stop();
-
-    m_isBitPerfect = enabled;
-    QSettings settings("Bubez", "BubezView");
-    settings.setValue("audio/bit_perfect", m_isBitPerfect);
-
-    if (m_isBitPerfect) {
-        // Automatically switch to last used ALSA hardware device or detect one
-        if (m_currentAudioDevice == "auto" || !m_currentAudioDevice.startsWith("alsa/")) {
-            if (!m_lastBitPerfectDevice.isEmpty() && m_lastBitPerfectDevice.startsWith("alsa/")) {
-                m_currentAudioDevice = m_lastBitPerfectDevice;
-            } else {
-                m_currentAudioDevice = detectDefaultAlsaDevice();
-                m_lastBitPerfectDevice = m_currentAudioDevice;
-            }
-            settings.setValue("audio/device", m_currentAudioDevice);
-            settings.setValue("audio/last_bitperfect_device", m_lastBitPerfectDevice);
-        }
-
-        // Release ALSA hardware device from PipeWire / WirePlumber
-        requestAlsaDeviceRelease();
-    } else {
-        // Disabling Bit-Perfect: save current device and switch back to system sound server (PipeWire)
-        if (m_currentAudioDevice.startsWith("alsa/")) {
-            m_lastBitPerfectDevice = m_currentAudioDevice;
-            settings.setValue("audio/last_bitperfect_device", m_lastBitPerfectDevice);
-        }
-        m_currentAudioDevice = "auto";
-        settings.setValue("audio/device", "auto");
-        resetAudioMixer(); // Immediately unblock KDE mixer
-    }
-
-    updateBitPerfectUi();
-    updateAudioDeviceUi();
-    if (m_isAudioOnly) {
-        updateAudioBadgeAndCover();
-        reloadCurrentTrack(250);
-    }
-}
-
-void MediaViewer::applyBitPerfectSettings()
-{
-    if (!m_mpv) return;
-
-    if (m_isBitPerfect) {
-        // Audiophile Bit-Perfect:
-        // 1. Bypass all software resampling (pass native sample rate to DAC/sound server)
-        mpv_set_property_string(m_mpv, "audio-resample", "no");
-        // 2. Disable pitch correction / time stretching DSP algorithms
-        mpv_set_property_string(m_mpv, "audio-pitch-correction", "no");
-        // 3. Keep audio stream alive during playback to prevent DAC pop / click between tracks
-        mpv_set_property_string(m_mpv, "audio-stream-silence", m_isPlaying ? "yes" : "no");
-        // 4. Gapless audio for seamless audiophile album playback
-        mpv_set_property_string(m_mpv, "gapless-audio", "yes");
-
-        // 5. Exclusive hardware mode if on ALSA
-        if (m_currentAudioDevice.startsWith("alsa/")) {
-            mpv_set_property_string(m_mpv, "audio-exclusive", "yes");
-        }
-
-        // 6. Unity gain (100% volume, 0 dB digital attenuation for unmodified bitstream)
-        if (m_sliderVolume && m_sliderVolume->value() != 100) {
-            m_sliderVolume->setValue(100);
-        }
-
-        // 7. Clear mpv audio filters (bypassing equalizer/DSP for pure bitstream)
-        mpv_set_property_string(m_mpv, "af", "");
-    } else {
-        // Standard playback mode: dynamic resampling and DSP pitch correction enabled
-        mpv_set_property_string(m_mpv, "audio-resample", "yes");
-        mpv_set_property_string(m_mpv, "audio-pitch-correction", "yes");
-        mpv_set_property_string(m_mpv, "audio-stream-silence", "no");
-        mpv_set_property_string(m_mpv, "gapless-audio", "weak");
-        mpv_set_property_string(m_mpv, "audio-exclusive", "no");
-
-        if (m_equalizerWidget && !m_equalizerWidget->isBypassed()) {
-            applyEqualizerSettings(m_equalizerWidget->currentPreset(), false);
-        }
-    }
-}
-
-void MediaViewer::updateBitPerfectUi()
-{
-    if (!m_btnBitPerfect) return;
-
-    ThemePreset preset = ThemeManager::currentPreset();
-    bool isDark = (preset == ThemePreset::DarkSlate || preset == ThemePreset::BreezeDark);
-
-    if (m_btnEqualizer) {
-        if (m_isBitPerfect) {
-            m_btnEqualizer->setEnabled(false);
-            m_btnEqualizer->setToolTip(tr("Equalizer is disabled in Bit-Perfect audiophile mode"));
-            if (m_equalizerDialog && m_equalizerDialog->isVisible()) {
-                m_equalizerDialog->hide();
-            }
-        } else {
-            m_btnEqualizer->setEnabled(true);
-            m_btnEqualizer->setToolTip(tr("Audio Equalizer & DSP Effects"));
-        }
-    }
-
-    if (m_isBitPerfect) {
-        m_btnBitPerfect->setText(tr("🎯 Bit-Perfect"));
-        m_btnBitPerfect->setToolTip(tr("Bit-Perfect Audiophile Mode: ACTIVE\n"
-                                       "• Resampling: Bypassed (Native sample rate)\n"
-                                       "• DSP / Pitch Correction: Disabled\n"
-                                       "• Digital Gain: 0 dB Unity (Unmodified bitstream)\n"
-                                       "Click to disable."));
-        m_btnBitPerfect->setStyleSheet(
-            "QPushButton {"
-            "   background: rgba(245, 158, 11, 0.22);"
-            "   border: 1px solid #f59e0b;"
-            "   color: #fbbf24;"
-            "   font-size: 11px;"
-            "   font-weight: bold;"
-            "   padding: 3px 8px;"
-            "   border-radius: 6px;"
-            "}"
-            "QPushButton:hover {"
-            "   background: rgba(245, 158, 11, 0.38);"
-            "   border: 1px solid #fde047;"
-            "   color: #ffffff;"
-            "}"
-        );
-    } else {
-        m_btnBitPerfect->setText(tr("🎯 BP"));
-        m_btnBitPerfect->setToolTip(tr("Bit-Perfect Audiophile Mode: OFF\n"
-                                       "Click to bypass all software resampling and DSP for bit-exact DAC output."));
-        if (isDark) {
-            m_btnBitPerfect->setStyleSheet(
-                "QPushButton {"
-                "   background: transparent;"
-                "   border: 1px solid rgba(148, 163, 184, 0.35);"
-                "   color: #94a3b8;"
-                "   font-size: 11px;"
-                "   font-weight: 600;"
-                "   padding: 3px 6px;"
-                "   border-radius: 6px;"
-                "}"
-                "QPushButton:hover {"
-                "   background: rgba(255, 255, 255, 0.08);"
-                "   border-color: #cbd5e1;"
-                "   color: #f1f5f9;"
-                "}"
-            );
-        } else {
-            m_btnBitPerfect->setStyleSheet(
-                "QPushButton {"
-                "   background: transparent;"
-                "   border: 1px solid rgba(100, 116, 139, 0.4);"
-                "   color: #475569;"
-                "   font-size: 11px;"
-                "   font-weight: 600;"
-                "   padding: 3px 6px;"
-                "   border-radius: 6px;"
-                "}"
-                "QPushButton:hover {"
-                "   background: rgba(0, 0, 0, 0.06);"
-                "   border-color: #334155;"
-                "   color: #0f172a;"
-                "}"
-            );
-        }
-    }
-}
-
-void MediaViewer::applyAudioDeviceSettings(bool forceReload)
-{
-    if (!m_mpv) return;
-
-    if (m_currentAudioDevice.startsWith("alsa/")) {
-        // Direct ALSA Hardware (Bit-Perfect Livello 2)
-        mpv_set_property_string(m_mpv, "ao", "alsa");
-        mpv_set_property_string(m_mpv, "audio-exclusive", "yes");
-        QByteArray devBytes = m_currentAudioDevice.toUtf8();
-        mpv_set_property_string(m_mpv, "audio-device", devBytes.constData());
-    } else {
-        // Standard System Sound Server (PipeWire / PulseAudio)
-        mpv_set_property_string(m_mpv, "audio-exclusive", "no");
-        mpv_set_property_string(m_mpv, "ao", "pulse,pipewire,alsa,jack,null");
-        mpv_set_property_string(m_mpv, "audio-device", "auto");
-    }
-
-    if (forceReload) {
-        // Only force reload when user explicitly switches device in menu, not on every track load
-        const char *cmd[] = {"ao-reload", nullptr};
-        mpv_command(m_mpv, cmd);
-    }
-}
-
-void MediaViewer::updateAudioDeviceUi()
-{
-    if (!m_btnAudioDevice) return;
-
-    ThemePreset preset = ThemeManager::currentPreset();
-    bool isDark = (preset == ThemePreset::DarkSlate || preset == ThemePreset::BreezeDark);
-
-    if (m_currentAudioDevice.startsWith("alsa/")) {
-        QString label = tr("🔊 ALSA Direct ▾");
-        if (m_currentAudioDevice.contains("iec958", Qt::CaseInsensitive)) {
-            label = tr("🔊 S/PDIF ▾");
-        } else if (m_currentAudioDevice.contains("front", Qt::CaseInsensitive)) {
-            label = tr("🔊 ALSA Analog ▾");
-        } else if (m_currentAudioDevice.contains("hdmi", Qt::CaseInsensitive)) {
-            label = tr("🔊 ALSA HDMI ▾");
-        }
-
-        m_btnAudioDevice->setText(label);
-        m_btnAudioDevice->setToolTip(tr("Audio Output: Direct ALSA Hardware (Bit-Perfect Livello 2)\n"
-                                        "Device: %1\n"
-                                        "Bypasses PipeWire/PulseAudio completely.\n"
-                                        "Click to change output device.").arg(m_currentAudioDevice));
-        m_btnAudioDevice->setStyleSheet(
-            "QPushButton {"
-            "   background: rgba(245, 158, 11, 0.22);"
-            "   border: 1px solid #f59e0b;"
-            "   color: #fbbf24;"
-            "   font-size: 11px;"
-            "   font-weight: bold;"
-            "   padding: 3px 8px;"
-            "   border-radius: 6px;"
-            "}"
-            "QPushButton:hover {"
-            "   background: rgba(245, 158, 11, 0.38);"
-            "   border: 1px solid #fde047;"
-            "   color: #ffffff;"
-            "}"
-        );
-    } else {
-        m_btnAudioDevice->setText(tr("🔊 Auto ▾"));
-        m_btnAudioDevice->setToolTip(tr("Audio Output: System Sound Server (PipeWire / PulseAudio)\n"
-                                        "Click to select Direct ALSA Hardware (Bit-Perfect Livello 2)."));
-        if (isDark) {
-            m_btnAudioDevice->setStyleSheet(
-                "QPushButton {"
-                "   background: transparent;"
-                "   border: 1px solid rgba(148, 163, 184, 0.35);"
-                "   color: #94a3b8;"
-                "   font-size: 11px;"
-                "   font-weight: 600;"
-                "   padding: 3px 6px;"
-                "   border-radius: 6px;"
-                "}"
-                "QPushButton:hover {"
-                "   background: rgba(255, 255, 255, 0.08);"
-                "   border-color: #cbd5e1;"
-                "   color: #f1f5f9;"
-                "}"
-            );
-        } else {
-            m_btnAudioDevice->setStyleSheet(
-                "QPushButton {"
-                "   background: transparent;"
-                "   border: 1px solid rgba(100, 116, 139, 0.4);"
-                "   color: #475569;"
-                "   font-size: 11px;"
-                "   font-weight: 600;"
-                "   padding: 3px 6px;"
-                "   border-radius: 6px;"
-                "}"
-                "QPushButton:hover {"
-                "   background: rgba(0, 0, 0, 0.06);"
-                "   border-color: #334155;"
-                "   color: #0f172a;"
-                "}"
-            );
-        }
-    }
-}
-
-void MediaViewer::selectAudioDevice(const QString &deviceName)
-{
-    QString target = deviceName.trimmed();
-    if (target.isEmpty()) target = "auto";
-
-    // 1. Immediately stop current playback before switching devices
-    stop();
-
-    QString previousDevice = m_currentAudioDevice;
-    m_currentAudioDevice = target;
-
-    QSettings settings("Bubez", "BubezView");
-    settings.setValue("audio/device", m_currentAudioDevice);
-
-    if (m_currentAudioDevice.startsWith("alsa/")) {
-        m_lastBitPerfectDevice = m_currentAudioDevice;
-        settings.setValue("audio/last_bitperfect_device", m_lastBitPerfectDevice);
-        // Selecting a direct ALSA hardware channel automatically activates Bit-Perfect mode
-        m_isBitPerfect = true;
-        settings.setValue("audio/bit_perfect", true);
-        requestAlsaDeviceRelease();
-    } else {
-        // Selecting Auto / PipeWire automatically turns Bit-Perfect mode OFF
-        m_isBitPerfect = false;
-        settings.setValue("audio/bit_perfect", false);
-        if (previousDevice.startsWith("alsa/")) {
-            resetAudioMixer();
-        }
-    }
-
-    updateAudioDeviceUi();
-    updateBitPerfectUi();
-
-    if (m_isAudioOnly) {
-        updateAudioBadgeAndCover();
-        reloadCurrentTrack(250);
-    }
-}
-
-void MediaViewer::showAudioDeviceMenu()
-{
-    if (!m_mpv) return;
-
-    QMenu menu(this);
-    menu.setStyleSheet(
-        "QMenu {"
-        "   background-color: #1a1e26;"
-        "   border: 1px solid #334155;"
-        "   border-radius: 8px;"
-        "   padding: 6px;"
-        "   color: #f1f5f9;"
-        "}"
-        "QMenu::item {"
-        "   padding: 6px 24px 6px 12px;"
-        "   border-radius: 4px;"
-        "   font-size: 12px;"
-        "}"
-        "QMenu::item:selected {"
-        "   background-color: #0284c7;"
-        "   color: #ffffff;"
-        "}"
-        "QMenu::separator {"
-        "   height: 1px;"
-        "   background: #334155;"
-        "   margin: 4px 6px;"
-        "}"
-    );
-
-    // Section 1: System Sound Server
-    QAction *secSys = menu.addAction(tr("--- System Audio Server ---"));
-    secSys->setEnabled(false);
-
-    QAction *actAuto = menu.addAction(tr("🌐 Auto / Default (PipeWire / PulseAudio)"));
-    actAuto->setCheckable(true);
-    actAuto->setChecked(m_currentAudioDevice == "auto" || m_currentAudioDevice.isEmpty());
-    connect(actAuto, &QAction::triggered, this, [this]() {
-        selectAudioDevice("auto");
-    });
-
-    menu.addSeparator();
-
-    // Section 2: Direct ALSA Hardware Endpoints
-    QAction *secHw = menu.addAction(tr("--- Direct ALSA Hardware (Bit-Perfect Level 2) ---"));
-    secHw->setEnabled(false);
-
-    struct DeviceEntry {
-        QString name;
-        QString desc;
-    };
-    QList<DeviceEntry> alsaDevices;
-
-    mpv_node result;
-    if (mpv_get_property(m_mpv, "audio-device-list", MPV_FORMAT_NODE, &result) >= 0) {
-        if (result.format == MPV_FORMAT_NODE_ARRAY && result.u.list) {
-            for (int i = 0; i < result.u.list->num; ++i) {
-                mpv_node *item = &result.u.list->values[i];
-                if (item->format == MPV_FORMAT_NODE_MAP && item->u.list) {
-                    QString name;
-                    QString desc;
-                    for (int k = 0; k < item->u.list->num; ++k) {
-                        const char *key = item->u.list->keys[k];
-                        if (strcmp(key, "name") == 0 && item->u.list->values[k].format == MPV_FORMAT_STRING) {
-                            name = QString::fromUtf8(item->u.list->values[k].u.string);
-                        } else if (strcmp(key, "description") == 0 && item->u.list->values[k].format == MPV_FORMAT_STRING) {
-                            desc = QString::fromUtf8(item->u.list->values[k].u.string);
-                        }
-                    }
-
-                    // Exclude software layers and plugins: dmix, plughw, sysdefault, surround, lavrate, speex, etc.
-                    if (name.contains("dmix:") || name.contains("plughw:") || name.contains("sysdefault:") ||
-                        name.contains("default:") || name.contains("surround") || name.contains("lavrate") ||
-                        name.contains("speex") || name.contains("upmix") || name.contains("vdownmix") ||
-                        name.contains("usbstream") || name.contains("samplerate")) {
-                        continue;
-                    }
-
-                    if (name.startsWith("alsa/front:") || name.startsWith("alsa/iec958:")) {
-                        alsaDevices.append({name, desc});
-                    } else if (name.startsWith("alsa/hdmi:")) {
-                        // Check if HDMI endpoint is physically connected to a monitor/TV
-                        bool isConnectedHdmi = false;
-                        static QRegularExpression genericHdmi(R"(HDMI\s*\d+)", QRegularExpression::CaseInsensitiveOption);
-
-                        QRegularExpression devRegex(R"(DEV=(\d+))");
-                        auto match = devRegex.match(name);
-                        int devNum = match.hasMatch() ? match.captured(1).toInt() : -1;
-
-                        QDir asoundDir("/proc/asound");
-                        QStringList cardDirs = asoundDir.entryList({"card*"}, QDir::Dirs);
-                        for (const QString &cDir : cardDirs) {
-                            QDir cardDir(asoundDir.filePath(cDir));
-                            QStringList eldFiles = cardDir.entryList({QString("eld#0.%1").arg(devNum), QString("eld#%1.0").arg(devNum)}, QDir::Files);
-                            for (const QString &eld : eldFiles) {
-                                QFile f(cardDir.filePath(eld));
-                                if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                                    QString txt = f.readAll();
-                                    f.close();
-                                    if (txt.contains(QRegularExpression(R"(monitor_present\s+1)"))) {
-                                        isConnectedHdmi = true;
-                                        break;
-                                    }
-                                }
-                            }
-                            if (isConnectedHdmi) break;
-                        }
-
-                        if (!isConnectedHdmi) {
-                            QString cleanDesc = desc;
-                            cleanDesc.remove(QRegularExpression(R"(\bHDMI Audio Output\b)", QRegularExpression::CaseInsensitiveOption));
-                            cleanDesc.remove(QRegularExpression(R"(HDA\s+[^,]+,\s*)"));
-                            cleanDesc = cleanDesc.trimmed();
-                            if (!cleanDesc.isEmpty() && !genericHdmi.match(cleanDesc).hasMatch()) {
-                                isConnectedHdmi = true;
-                            }
-                        }
-
-                        if (isConnectedHdmi) {
-                            alsaDevices.append({name, desc});
-                        }
-                    } else if (name.startsWith("alsa/hw:") && !name.contains("CARD=HDMI") && !name.contains("CARD=Generic")) {
-                        // External USB DAC or custom sound card hardware endpoint
-                        alsaDevices.append({name, desc});
-                    }
-                }
-            }
-        }
-        mpv_free_node_contents(&result);
-    }
-
-    if (alsaDevices.isEmpty()) {
-        // Fallback standard ALSA devices if empty
-        alsaDevices.append({"alsa/front:CARD=Generic,DEV=0", tr("HD-Audio ALC1220 Analog (front:CARD=Generic,DEV=0)")});
-        alsaDevices.append({"alsa/iec958:CARD=Generic,DEV=0", tr("HD-Audio S/PDIF Digital (iec958:CARD=Generic,DEV=0)")});
-    }
-
-    for (const auto &dev : alsaDevices) {
-        QString friendlyTitle;
-        if (dev.name.contains("iec958", Qt::CaseInsensitive)) {
-            friendlyTitle = tr("🔊 Digital Output S/PDIF (Optical / Coaxial)");
-        } else if (dev.name.contains("front:", Qt::CaseInsensitive)) {
-            if (dev.desc.contains("Analog", Qt::CaseInsensitive)) {
-                friendlyTitle = tr("🔊 Analog Output / Headphones (3.5mm Jack)");
-            } else {
-                friendlyTitle = QString("🔊 %1").arg(dev.desc);
-            }
-        } else if (dev.name.contains("hdmi:", Qt::CaseInsensitive)) {
-            QString displayName = dev.desc;
-            displayName.remove(QRegularExpression(R"(\bHDMI Audio Output\b)", QRegularExpression::CaseInsensitiveOption));
-            displayName.remove(QRegularExpression(R"(HDA\s+[^,]+,\s*)"));
-            displayName.remove('/');
-            displayName = displayName.trimmed();
-            if (displayName.isEmpty()) displayName = "Monitor/TV";
-            friendlyTitle = tr("🔊 HDMI Output: %1").arg(displayName);
-        } else {
-            friendlyTitle = QString("🔊 %1").arg(dev.desc.isEmpty() ? dev.name : dev.desc);
-        }
-
-        // Add hardware identifier for clarity
-        friendlyTitle += QString(" (%1)").arg(dev.name.mid(5)); // e.g. front:CARD=Generic,DEV=0
-
-        QAction *act = menu.addAction(QString("🎯 %1").arg(friendlyTitle));
-        act->setCheckable(true);
-        act->setChecked(m_currentAudioDevice == dev.name);
-        QString devName = dev.name;
-        connect(act, &QAction::triggered, this, [this, devName]() {
-            selectAudioDevice(devName);
-        });
-    }
-
-    if (m_btnAudioDevice) {
-        menu.exec(m_btnAudioDevice->mapToGlobal(QPoint(0, m_btnAudioDevice->height())));
     }
 }
 
@@ -2227,15 +1449,6 @@ void MediaViewer::requestSeek(qint64 targetMs, bool exact)
 
     // 1. Instantly update UI timestamps and playhead positions with zero lag
     m_positionMs = targetMs;
-    if (m_timeLeftLabel) {
-        m_timeLeftLabel->setText(QString("%1 / %2")
-                                     .arg(formatTime(targetMs))
-                                     .arg(formatTime(m_durationMs)));
-    }
-    if (m_timeRightLabel) {
-        qint64 remMs = qMax<qint64>(0, m_durationMs - targetMs);
-        m_timeRightLabel->setText(QString("-%1").arg(formatTime(remMs)));
-    }
     if (m_waveTimeLeftLabel) {
         m_waveTimeLeftLabel->setText(formatTime(targetMs));
     }
@@ -2248,9 +1461,6 @@ void MediaViewer::requestSeek(qint64 targetMs, bool exact)
     }
     if (m_waveformScrubber) {
         m_waveformScrubber->setPlaybackPosition(targetMs, m_durationMs);
-    }
-    if (m_sliderPosition && !m_sliderPosition->isSliderDown()) {
-        m_sliderPosition->setValue(static_cast<int>(targetMs));
     }
 
     // 2. Perform or schedule non-blocking seek to mpv
@@ -2287,93 +1497,6 @@ void MediaViewer::executeSeek(qint64 targetMs, bool exact)
     }
 }
 
-bool MediaViewer::eventFilter(QObject *watched, QEvent *event)
-{
-    if (watched == m_sliderPosition) {
-        if (event->type() == QEvent::MouseButtonPress) {
-            auto *me = static_cast<QMouseEvent *>(event);
-            if (me->button() == Qt::LeftButton) {
-                int w = m_sliderPosition->width();
-                if (w > 0 && m_durationMs > 0) {
-                    double frac = static_cast<double>(me->pos().x()) / static_cast<double>(w);
-                    frac = std::clamp(frac, 0.0, 1.0);
-                    qint64 targetVal = static_cast<qint64>(frac * m_durationMs);
-                    m_sliderPosition->setValue(static_cast<int>(targetVal));
-                    requestSeek(targetVal, false);
-                }
-            }
-        } else if (event->type() == QEvent::MouseButtonRelease) {
-            auto *me = static_cast<QMouseEvent *>(event);
-            if (me->button() == Qt::LeftButton) {
-                requestSeek(static_cast<qint64>(m_sliderPosition->value()), true);
-            }
-        }
-    }
-    return QWidget::eventFilter(watched, event);
-}
-
-QString MediaViewer::detectDefaultAlsaDevice()
-{
-    if (!m_mpv) return "alsa/front:CARD=Generic,DEV=0";
-
-    mpv_node result;
-    QString chosenDevice;
-
-    if (mpv_get_property(m_mpv, "audio-device-list", MPV_FORMAT_NODE, &result) >= 0) {
-        if (result.format == MPV_FORMAT_NODE_ARRAY && result.u.list) {
-            // First priority: Connected HDMI endpoint (e.g. SONY TV)
-            for (int i = 0; i < result.u.list->num; ++i) {
-                mpv_node *item = &result.u.list->values[i];
-                if (item->format == MPV_FORMAT_NODE_MAP && item->u.list) {
-                    QString name;
-                    QString desc;
-                    for (int k = 0; k < item->u.list->num; ++k) {
-                        const char *key = item->u.list->keys[k];
-                        if (strcmp(key, "name") == 0 && item->u.list->values[k].format == MPV_FORMAT_STRING) {
-                            name = QString::fromUtf8(item->u.list->values[k].u.string);
-                        } else if (strcmp(key, "description") == 0 && item->u.list->values[k].format == MPV_FORMAT_STRING) {
-                            desc = QString::fromUtf8(item->u.list->values[k].u.string);
-                        }
-                    }
-
-                    if (name.startsWith("alsa/hdmi:")) {
-                        if (desc.contains("SONY", Qt::CaseInsensitive) || desc.contains("TV", Qt::CaseInsensitive)) {
-                            chosenDevice = name;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            // Second priority: S/PDIF (iec958) or Front Analog
-            if (chosenDevice.isEmpty()) {
-                for (int i = 0; i < result.u.list->num; ++i) {
-                    mpv_node *item = &result.u.list->values[i];
-                    if (item->format == MPV_FORMAT_NODE_MAP && item->u.list) {
-                        QString name;
-                        for (int k = 0; k < item->u.list->num; ++k) {
-                            if (strcmp(item->u.list->keys[k], "name") == 0 && item->u.list->values[k].format == MPV_FORMAT_STRING) {
-                                name = QString::fromUtf8(item->u.list->values[k].u.string);
-                                break;
-                            }
-                        }
-                        if (name.startsWith("alsa/iec958:") || name.startsWith("alsa/front:")) {
-                            chosenDevice = name;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        mpv_free_node_contents(&result);
-    }
-
-    if (chosenDevice.isEmpty()) {
-        chosenDevice = "alsa/front:CARD=Generic,DEV=0";
-    }
-    return chosenDevice;
-}
-
 void MediaViewer::applyVolume(int sliderValue)
 {
     if (!m_mpv) return;
@@ -2390,918 +1513,3 @@ void MediaViewer::applyVolume(int sliderValue)
     }
 }
 
-void MediaViewer::showSpeedMenu()
-{
-    QMenu menu(this);
-    const QList<double> speeds = {0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0};
-
-    for (double s : speeds) {
-        QAction *act = menu.addAction(QString("%1x").arg(s, 0, 'f', 2));
-        act->setCheckable(true);
-        act->setChecked(qFuzzyCompare(m_playbackRate, s));
-        connect(act, &QAction::triggered, this, [this, s]() {
-            setPlaybackSpeed(s);
-        });
-    }
-
-    QPoint pos = m_btnSpeed->mapToGlobal(QPoint(0, -menu.sizeHint().height()));
-    menu.exec(pos);
-}
-
-void MediaViewer::showAudioTracksMenu()
-{
-    if (!m_mpv) return;
-
-    mpv_node trackList;
-    if (mpv_get_property(m_mpv, "track-list", MPV_FORMAT_NODE, &trackList) < 0) return;
-
-    if (trackList.format != MPV_FORMAT_NODE_ARRAY) {
-        mpv_free_node_contents(&trackList);
-        return;
-    }
-
-    QMenu menu(this);
-
-    for (int i = 0; i < trackList.u.list->num; ++i) {
-        mpv_node &item = trackList.u.list->values[i];
-        if (item.format != MPV_FORMAT_NODE_MAP) continue;
-
-        QString type, id, title, lang;
-        bool selected = false;
-
-        for (int k = 0; k < item.u.list->num; ++k) {
-            const char *key = item.u.list->keys[k];
-            mpv_node &val = item.u.list->values[k];
-            if (std::strcmp(key, "type") == 0 && val.format == MPV_FORMAT_STRING) {
-                type = QString::fromUtf8(val.u.string);
-            } else if (std::strcmp(key, "id") == 0 && val.format == MPV_FORMAT_INT64) {
-                id = QString::number(val.u.int64);
-            } else if (std::strcmp(key, "title") == 0 && val.format == MPV_FORMAT_STRING) {
-                title = QString::fromUtf8(val.u.string);
-            } else if (std::strcmp(key, "lang") == 0 && val.format == MPV_FORMAT_STRING) {
-                lang = QString::fromUtf8(val.u.string);
-            } else if (std::strcmp(key, "selected") == 0 && val.format == MPV_FORMAT_FLAG) {
-                selected = (val.u.flag != 0);
-            }
-        }
-
-        if (type == "audio") {
-            QString name;
-            if (!title.isEmpty() && !lang.isEmpty()) {
-                name = QString("%1 (%2)").arg(title, lang);
-            } else if (!title.isEmpty()) {
-                name = title;
-            } else if (!lang.isEmpty()) {
-                name = lang;
-            } else {
-                name = tr("Audio Track %1").arg(id);
-            }
-
-            QAction *act = menu.addAction(name);
-            act->setCheckable(true);
-            act->setChecked(selected);
-            connect(act, &QAction::triggered, this, [this, id]() {
-                mpv_set_property_string(m_mpv, "aid", id.toUtf8().constData());
-            });
-        }
-    }
-
-    mpv_free_node_contents(&trackList);
-
-    QPoint pos = m_btnAudioTracks->mapToGlobal(QPoint(0, -menu.sizeHint().height()));
-    menu.exec(pos);
-}
-
-void MediaViewer::showSubtitlesMenu()
-{
-    if (!m_mpv) return;
-
-    mpv_node trackList;
-    if (mpv_get_property(m_mpv, "track-list", MPV_FORMAT_NODE, &trackList) < 0) return;
-
-    if (trackList.format != MPV_FORMAT_NODE_ARRAY) {
-        mpv_free_node_contents(&trackList);
-        return;
-    }
-
-    QMenu menu(this);
-    bool anySubSelected = false;
-
-    struct SubInfo {
-        QString id;
-        QString name;
-        bool selected;
-    };
-    QList<SubInfo> subTracks;
-
-    for (int i = 0; i < trackList.u.list->num; ++i) {
-        mpv_node &item = trackList.u.list->values[i];
-        if (item.format != MPV_FORMAT_NODE_MAP) continue;
-
-        QString type, id, title, lang;
-        bool selected = false;
-
-        for (int k = 0; k < item.u.list->num; ++k) {
-            const char *key = item.u.list->keys[k];
-            mpv_node &val = item.u.list->values[k];
-            if (std::strcmp(key, "type") == 0 && val.format == MPV_FORMAT_STRING) {
-                type = QString::fromUtf8(val.u.string);
-            } else if (std::strcmp(key, "id") == 0 && val.format == MPV_FORMAT_INT64) {
-                id = QString::number(val.u.int64);
-            } else if (std::strcmp(key, "title") == 0 && val.format == MPV_FORMAT_STRING) {
-                title = QString::fromUtf8(val.u.string);
-            } else if (std::strcmp(key, "lang") == 0 && val.format == MPV_FORMAT_STRING) {
-                lang = QString::fromUtf8(val.u.string);
-            } else if (std::strcmp(key, "selected") == 0 && val.format == MPV_FORMAT_FLAG) {
-                selected = (val.u.flag != 0);
-            }
-        }
-
-        if (type == "sub") {
-            if (selected) anySubSelected = true;
-            QString name;
-            if (!title.isEmpty() && !lang.isEmpty()) {
-                name = QString("%1 (%2)").arg(title, lang);
-            } else if (!title.isEmpty()) {
-                name = title;
-            } else if (!lang.isEmpty()) {
-                name = lang;
-            } else {
-                name = tr("Subtitle %1").arg(id);
-            }
-            subTracks.append({id, name, selected});
-        }
-    }
-
-    mpv_free_node_contents(&trackList);
-
-    QAction *actOff = menu.addAction(tr("Off"));
-    actOff->setCheckable(true);
-    actOff->setChecked(!anySubSelected);
-    connect(actOff, &QAction::triggered, this, [this]() {
-        mpv_set_property_string(m_mpv, "sid", "no");
-    });
-
-    if (!subTracks.isEmpty()) {
-        menu.addSeparator();
-    }
-
-    for (const auto &sub : subTracks) {
-        QAction *act = menu.addAction(sub.name);
-        act->setCheckable(true);
-        act->setChecked(sub.selected);
-        QString id = sub.id;
-        connect(act, &QAction::triggered, this, [this, id]() {
-            mpv_set_property_string(m_mpv, "sid", id.toUtf8().constData());
-        });
-    }
-
-    QPoint pos = m_btnSubtitles->mapToGlobal(QPoint(0, -menu.sizeHint().height()));
-    menu.exec(pos);
-}
-
-void MediaViewer::setEditMode(bool editMode)
-{
-    m_isEditMode = editMode;
-    if (m_btnTags) m_btnTags->setVisible(editMode && m_isAudioOnly);
-    if (m_btnTrim) m_btnTrim->setVisible(editMode && m_isAudioOnly);
-    if (m_btnBitPerfect) m_btnBitPerfect->setVisible(editMode && m_isAudioOnly);
-    if (m_btnAudioDevice) m_btnAudioDevice->setVisible(editMode && m_isAudioOnly);
-    if (m_btnEqualizer) m_btnEqualizer->setVisible(editMode && m_isAudioOnly);
-    if (m_audioOscilloscope) m_audioOscilloscope->setVisible(false);
-    if (m_btnExtractAudio) m_btnExtractAudio->setVisible(editMode && !m_isAudioOnly);
-
-    if (!editMode && isAudioStudioActive()) {
-        switchAudioWorkspace(0);
-    }
-    if (!editMode && m_workspaceOverlay) {
-        m_workspaceOverlay->hide();
-        m_workspaceOverlay->setPixmap(QPixmap());
-    }
-
-    if (m_isAudioOnly) {
-        const bool showPassivePlayer = !editMode && (m_currentWorkspaceIndex == 0);
-        if (m_waveformContainer) {
-            m_waveformContainer->setVisible(showPassivePlayer);
-            m_waveformContainer->setFixedHeight(64);
-        }
-        if (m_controlsWidget) {
-            m_controlsWidget->setVisible(showPassivePlayer);
-            if (m_controlsWidget->layout()) {
-                m_controlsWidget->layout()->setContentsMargins(12, 2, 12, 6);
-            }
-        }
-        if (editMode && m_mpv && m_isPlaying) {
-            int pause = 1;
-            mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &pause);
-            updatePlaybackStateUi(false);
-        }
-    }
-}
-
-void MediaViewer::resizeEvent(QResizeEvent *event)
-{
-    QWidget::resizeEvent(event);
-    if (m_workspaceOverlay && m_workspaceOverlay->isVisible() && m_audioStackedWidget) {
-        m_workspaceOverlay->setGeometry(m_audioStackedWidget->geometry());
-    }
-    if (m_isAudioOnly) {
-        updateAudioResponsiveLayout();
-    }
-}
-
-void MediaViewer::updateAudioResponsiveLayout(int forceW, int forceH)
-{
-    if (!m_isAudioOnly || !m_audioTopLayout || !m_metaCard || !m_vinylSleeveWidget) {
-        return;
-    }
-
-    const int w = (forceW > 0) ? forceW : width();
-    const int h = (forceH > 0) ? forceH : height();
-    if (w <= 0) return;
-
-    // Responsive Breakpoint: below 660px, transition smoothly from horizontal
-    // (analog vinyl sleeve left, metadata right) to vertical stacked layout:
-    // 1A: Album centered on top, metadata centered below.
-    // 2B: Square album cover centered, vinyl disc fully retracted.
-    // 3A: Adaptive priority badges (essential tags visible, secondary tags hidden in tight spaces).
-    const bool isCompact = (w < 660);
-
-    if (isCompact) {
-        m_isCompactAudioLayout = true;
-        m_audioTopLayout->setDirection(QBoxLayout::TopToBottom);
-        m_audioTopLayout->setSpacing(4);
-
-        if (m_audioCoverWidget && m_audioCoverWidget->layout()) {
-            m_audioCoverWidget->layout()->setContentsMargins(12, 4, 12, 2);
-        }
-
-        // Option 2B: Centered square album cover without peeking vinyl disc
-        m_vinylSleeveWidget->setCompactMode(true);
-        m_vinylSleeveWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        const int maxCoverH = (h > 0 && h < 460) ? 120 : 150;
-        m_vinylSleeveWidget->setMaximumSize(280, maxCoverH);
-        m_vinylSleeveWidget->setMinimumSize(60, 60);
-        m_audioTopLayout->setAlignment(m_vinylSleeveWidget, Qt::AlignHCenter);
-        m_audioTopLayout->setAlignment(m_metaCard, Qt::Alignment());
-
-        // Option 1A: Centered text alignments
-        if (m_metaCard) {
-            m_metaCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        }
-        if (m_metaLayout) {
-            m_metaLayout->setAlignment(Qt::AlignCenter);
-            m_metaLayout->setContentsMargins(0, 2, 0, 2);
-            m_metaLayout->setSpacing(3);
-        }
-
-        if (m_audioQualityBadge) {
-            m_audioQualityBadge->setAlignment(Qt::AlignCenter);
-        }
-        if (m_badgeLayout) {
-            m_badgeLayout->setAlignment(Qt::AlignCenter);
-            m_badgeLayout->setContentsMargins(0, 0, 0, 4);
-        }
-
-        if (m_audioTitleLabel) {
-            m_audioTitleLabel->setAlignment(Qt::AlignCenter);
-            m_audioTitleLabel->setStyleSheet(QStringLiteral("font-size: 15px; font-weight: bold; color: #ffffff; border: none; background: transparent; padding: 0px;"));
-            m_audioTitleLabel->setMaximumHeight(48);
-            m_audioTitleLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        }
-
-        if (m_audioArtistLabel) {
-            m_audioArtistLabel->setAlignment(Qt::AlignCenter);
-            m_audioArtistLabel->setStyleSheet(QStringLiteral("font-size: 13px; font-weight: 600; color: #38bdf8; border: none; background: transparent; padding: 0px;"));
-            m_audioArtistLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        }
-
-        if (m_audioAlbumLabel) {
-            m_audioAlbumLabel->setAlignment(Qt::AlignCenter);
-            m_audioAlbumLabel->setStyleSheet(QStringLiteral("font-size: 11px; font-weight: normal; color: #cbd5e1; border: none; background: transparent; padding: 0px;"));
-            m_audioAlbumLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        }
-
-        if (m_audioSpecsLabel) {
-            m_audioSpecsLabel->setAlignment(Qt::AlignCenter);
-            m_audioSpecsLabel->setStyleSheet(QStringLiteral("font-size: 10px; font-weight: normal; color: #64748b; border: none; background: transparent; padding-top: 1px;"));
-            m_audioSpecsLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        }
-
-        if (m_tagsBadgeLayout) {
-            m_tagsBadgeLayout->setAlignment(Qt::AlignCenter);
-            m_tagsBadgeLayout->setContentsMargins(0, 2, 0, 0);
-        }
-
-        // Option 3A: Adaptive priority badges
-        const bool lowHeight = (h > 0 && h < 420);
-        if (m_tagsBadgeContainer) {
-            m_tagsBadgeContainer->setVisible(!lowHeight);
-        }
-        if (m_badgeGenre) {
-            m_badgeGenre->setVisible(!lowHeight && !m_badgeGenre->text().isEmpty());
-        }
-        if (m_badgeDate) {
-            m_badgeDate->setVisible(!lowHeight && (h >= 460) && !m_badgeDate->text().isEmpty());
-        }
-        if (m_badgeTrack) m_badgeTrack->setVisible(false);
-        if (m_badgeTech) m_badgeTech->setVisible(false);
-        if (m_badgeComment) m_badgeComment->setVisible(false);
-
-    } else {
-        m_isCompactAudioLayout = false;
-        m_audioTopLayout->setDirection(QBoxLayout::LeftToRight);
-        m_audioTopLayout->setSpacing(14);
-
-        if (m_audioCoverWidget && m_audioCoverWidget->layout()) {
-            m_audioCoverWidget->layout()->setContentsMargins(16, 8, 16, 4);
-        }
-
-        // Wide mode: Analog Vinyl Sleeve on left + Grooved disc peeking out on right
-        m_vinylSleeveWidget->setCompactMode(false);
-        m_vinylSleeveWidget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
-        m_vinylSleeveWidget->setMaximumSize(400, 280);
-        m_vinylSleeveWidget->setMinimumSize(200, 130);
-        m_audioTopLayout->setAlignment(m_vinylSleeveWidget, Qt::AlignVCenter);
-        m_audioTopLayout->setAlignment(m_metaCard, Qt::AlignVCenter);
-
-        if (m_metaCard) {
-            m_metaCard->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        }
-        if (m_metaLayout) {
-            m_metaLayout->setAlignment(Qt::AlignVCenter);
-            m_metaLayout->setContentsMargins(4, 8, 4, 8);
-            m_metaLayout->setSpacing(6);
-        }
-
-        if (m_audioQualityBadge) {
-            m_audioQualityBadge->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        }
-        if (m_badgeLayout) {
-            m_badgeLayout->setAlignment(Qt::AlignLeft);
-            m_badgeLayout->setContentsMargins(0, 0, 0, 6);
-        }
-
-        if (m_audioTitleLabel) {
-            m_audioTitleLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-            m_audioTitleLabel->setStyleSheet(QStringLiteral("font-size: 21px; font-weight: bold; color: #ffffff; border: none; background: transparent; padding: 0px;"));
-            m_audioTitleLabel->setMaximumHeight(58);
-            m_audioTitleLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        }
-
-        if (m_audioArtistLabel) {
-            m_audioArtistLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-            m_audioArtistLabel->setStyleSheet(QStringLiteral("font-size: 14px; font-weight: 600; color: #38bdf8; border: none; background: transparent; padding: 0px;"));
-            m_audioArtistLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        }
-
-        if (m_audioAlbumLabel) {
-            m_audioAlbumLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-            m_audioAlbumLabel->setStyleSheet(QStringLiteral("font-size: 11px; font-weight: normal; color: #cbd5e1; border: none; background: transparent; padding: 0px;"));
-            m_audioAlbumLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        }
-
-        if (m_audioSpecsLabel) {
-            m_audioSpecsLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-            m_audioSpecsLabel->setStyleSheet(QStringLiteral("font-size: 10px; font-weight: normal; color: #64748b; border: none; background: transparent; padding-top: 2px;"));
-            m_audioSpecsLabel->setVisible(!m_audioSpecsLabel->text().isEmpty());
-            m_audioSpecsLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        }
-
-        if (m_tagsBadgeContainer) {
-            m_tagsBadgeContainer->setVisible(true);
-        }
-        if (m_tagsBadgeLayout) {
-            m_tagsBadgeLayout->setAlignment(Qt::AlignLeft);
-            m_tagsBadgeLayout->setContentsMargins(0, 4, 0, 0);
-        }
-
-        // Restore all valid badges in wide mode
-        if (m_badgeGenre) m_badgeGenre->setVisible(!m_badgeGenre->text().isEmpty());
-        if (m_badgeTrack) m_badgeTrack->setVisible(!m_badgeTrack->text().isEmpty());
-        if (m_badgeDate) m_badgeDate->setVisible(!m_badgeDate->text().isEmpty());
-        if (m_badgeTech) m_badgeTech->setVisible(!m_badgeTech->text().isEmpty());
-        if (m_badgeComment) m_badgeComment->setVisible(!m_badgeComment->text().isEmpty());
-    }
-
-    if (m_audioCoverWidget) {
-        m_audioCoverWidget->updateGeometry();
-    }
-    if (m_audioStackedWidget) {
-        m_audioStackedWidget->updateGeometry();
-    }
-    updateGeometry();
-}
-
-void MediaViewer::switchAudioWorkspace(int targetIndex)
-{
-    if (!m_audioStackedWidget) return;
-    if (targetIndex < 0 || targetIndex > 6) return;
-
-    const int targetStackPage = (targetIndex == 0) ? 0
-                              : (targetIndex == 5) ? 2 : 1;
-
-    if (m_currentWorkspaceIndex == targetIndex && m_audioStackedWidget->currentIndex() == targetStackPage) {
-        if (targetIndex >= 1 && targetIndex <= 4 && m_embeddedTrimDialog) {
-            m_embeddedTrimDialog->setCurrentTabIndex(targetIndex - 1);
-        } else if (targetIndex == 6 && m_embeddedTrimDialog) {
-            m_embeddedTrimDialog->setCurrentTabIndex(4);
-        }
-        return;
-    }
-
-    // Capture previous page snapshot before switching
-    QPixmap oldPix = isVisible() ? m_audioStackedWidget->grab() : QPixmap();
-
-    m_currentWorkspaceIndex = targetIndex;
-    emit audioWorkspaceChanged(targetIndex);
-    if (m_audioWorkspaceChangedCallback) m_audioWorkspaceChangedCallback(targetIndex);
-
-    if (m_isAudioOnly) {
-        const bool showPassivePlayer = (targetIndex == 0);
-        if (m_waveformContainer) m_waveformContainer->setVisible(showPassivePlayer);
-        if (m_controlsWidget) m_controlsWidget->setVisible(showPassivePlayer);
-
-        if (targetIndex == 0) {
-            if (m_embeddedTrimDialog) {
-                m_embeddedTrimDialog->stopStudioPreview();
-            }
-        } else {
-            // Pause passive player when entering any editing workspace (1..5)
-            if (m_mpv && m_isPlaying) {
-                int pause = 1;
-                mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &pause);
-                updatePlaybackStateUi(false);
-            }
-            if ((targetIndex >= 1 && targetIndex <= 4) || targetIndex == 6) {
-                if (m_embeddedTrimDialog) {
-                    if (!m_currentFilePath.isEmpty() && m_embeddedTrimDialog->currentFilePath() != m_currentFilePath) {
-                        m_embeddedTrimDialog->loadAudioFile(m_currentFilePath);
-                    }
-                    m_embeddedTrimDialog->setCurrentTabIndex(targetIndex == 6 ? 4 : targetIndex - 1);
-                }
-            } else if (targetIndex == 5) {
-                if (m_embeddedTrimDialog) {
-                    m_embeddedTrimDialog->stopStudioPreview();
-                }
-                if (m_embeddedTagDialog && !m_currentFilePath.isEmpty() &&
-                    m_embeddedTagDialog->currentFilePath() != m_currentFilePath) {
-                    m_embeddedTagDialog->loadFiles(m_currentFilePath, m_audioSiblingFiles);
-                }
-            }
-        }
-    }
-
-    // Switch to target page immediately in the background
-    m_audioStackedWidget->setCurrentIndex(targetStackPage);
-
-    if (!isVisible()) {
-        return;
-    }
-
-    // Cross-dissolve: fade out old snapshot overlay to reveal the live new page
-    if (targetIndex == 0) {
-        if (m_audioTransitionAnim) {
-            m_audioTransitionAnim->stop();
-            m_audioTransitionAnim = nullptr;
-        }
-        if (m_workspaceOverlay) {
-            m_workspaceOverlay->hide();
-            m_workspaceOverlay->setPixmap(QPixmap());
-            m_workspaceOverlay->setGraphicsEffect(nullptr);
-        }
-    } else if (!oldPix.isNull() && m_workspaceOverlay) {
-        m_workspaceOverlay->setPixmap(oldPix);
-        m_workspaceOverlay->setGeometry(m_audioStackedWidget->geometry());
-        m_workspaceOverlay->show();
-        m_workspaceOverlay->raise();
-
-        if (m_audioTransitionAnim) {
-            QPropertyAnimation *oldAnim = m_audioTransitionAnim;
-            m_audioTransitionAnim = nullptr;
-            oldAnim->disconnect(this);
-            oldAnim->stop();
-            oldAnim->deleteLater();
-        }
-
-        auto *effect = new QGraphicsOpacityEffect(m_workspaceOverlay);
-        m_workspaceOverlay->setGraphicsEffect(effect);
-
-        auto *anim = new QPropertyAnimation(effect, "opacity", m_workspaceOverlay);
-        m_audioTransitionAnim = anim;
-        anim->setDuration(160);
-        anim->setStartValue(1.0);
-        anim->setEndValue(0.0);
-        anim->setEasingCurve(QEasingCurve::InOutQuad);
-        connect(anim, &QPropertyAnimation::finished, this, [this, anim]() {
-            if (m_audioTransitionAnim == anim) {
-                m_audioTransitionAnim = nullptr;
-                if (m_workspaceOverlay) {
-                    m_workspaceOverlay->hide();
-                    m_workspaceOverlay->setGraphicsEffect(nullptr);
-                }
-            }
-            anim->deleteLater();
-        });
-        anim->start();
-    }
-}
-
-int MediaViewer::audioWorkspaceIndex() const
-{
-    return m_currentWorkspaceIndex;
-}
-
-void MediaViewer::openAudioTrimDialog()
-{
-    if (!m_isAudioOnly || m_currentFilePath.isEmpty()) return;
-    switchAudioWorkspace(audioWorkspaceIndex() == 1 ? 0 : 1);
-}
-
-void MediaViewer::toggleAudioStudio()
-{
-    if (!m_isAudioOnly || m_currentFilePath.isEmpty()) return;
-    if (isAudioStudioActive()) {
-        switchAudioWorkspace(0);
-    } else {
-        switchAudioWorkspace(1);
-    }
-}
-
-bool MediaViewer::isAudioStudioActive() const
-{
-    return m_currentWorkspaceIndex > 0;
-}
-
-void MediaViewer::toggleEqualizerDialog()
-{
-    if (m_isBitPerfect) {
-        QMessageBox::information(this, tr("Bit-Perfect Mode Active"),
-            tr("Equalizer and DSP processing are disabled while Bit-Perfect audiophile mode is active. Turn off Bit-Perfect to enable equalizer."));
-        return;
-    }
-    switchAudioWorkspace(audioWorkspaceIndex() == 4 ? 0 : 4);
-}
-
-void MediaViewer::applyChannelMode(ChannelMode mode)
-{
-    m_currentChannelMode = mode;
-    EqualizerPreset preset;
-    bool bypassed = true;
-    if (m_equalizerWidget) {
-        preset = m_equalizerWidget->currentPreset();
-        bypassed = m_equalizerWidget->isBypassed();
-    }
-    applyEqualizerSettings(preset, bypassed);
-}
-
-void MediaViewer::openAudioTagDialog()
-{
-    if (!m_isAudioOnly || m_currentFilePath.isEmpty()) return;
-    switchAudioWorkspace(audioWorkspaceIndex() == 5 ? 0 : 5);
-}
-
-void MediaViewer::loadWorkspaceMetadata(const QString &filePath)
-{
-    if (filePath.isEmpty()) return;
-
-    if (((m_currentWorkspaceIndex >= 1 && m_currentWorkspaceIndex <= 4) || m_currentWorkspaceIndex == 6) && m_embeddedTrimDialog) {
-        m_embeddedTrimDialog->loadAudioFile(filePath);
-        m_embeddedTrimDialog->setCurrentTabIndex(m_currentWorkspaceIndex == 6 ? 4 : m_currentWorkspaceIndex - 1);
-    } else if (m_currentWorkspaceIndex == 5 && m_embeddedTagDialog) {
-        m_embeddedTagDialog->loadFiles(filePath, m_audioSiblingFiles);
-    }
-}
-
-void MediaViewer::applyEqualizerSettings(const EqualizerPreset &preset, bool bypassed)
-{
-    if (!m_mpv) return;
-
-    QStringList filters;
-    if (!m_isBitPerfect && !bypassed) {
-        QString eqAf = EqualizerManager::buildMpvAfString(preset);
-        if (!eqAf.isEmpty()) {
-            filters << eqAf;
-        }
-    }
-
-    if (!m_isBitPerfect) {
-        QString chanAf;
-        switch (m_currentChannelMode) {
-        case ChannelMode::StereoToMono:
-            chanAf = "pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1";
-            break;
-        case ChannelMode::SwapChannels:
-            chanAf = "pan=stereo|c0=c1|c1=c0";
-            break;
-        case ChannelMode::LeftOnly:
-            chanAf = "pan=stereo|c0=c0|c1=c0";
-            break;
-        case ChannelMode::RightOnly:
-            chanAf = "pan=stereo|c0=c1|c1=c1";
-            break;
-        case ChannelMode::VocalRemover:
-            chanAf = "pan=stereo|c0=0.5*c0-0.5*c1|c1=0.5*c1-0.5*c0";
-            break;
-        case ChannelMode::Original:
-        default:
-            break;
-        }
-        if (!chanAf.isEmpty()) {
-            filters << chanAf;
-        }
-    }
-
-    QString combinedAf = filters.join(",");
-    mpv_set_property_string(m_mpv, "af", combinedAf.toUtf8().constData());
-}
-
-void MediaViewer::toggleTracklistDrawer()
-{
-    if (!m_tracklistDrawer) return;
-    bool willShow = !m_tracklistDrawer->isVisible();
-    if (willShow) {
-        updateTracklistDrawer();
-    }
-    m_tracklistDrawer->setVisible(willShow);
-}
-
-void MediaViewer::updateTracklistDrawer()
-{
-    if (!m_tracklistWidget) return;
-    if (m_audioSiblingFiles.isEmpty() && !m_currentFilePath.isEmpty()) {
-        scanAudioSiblings();
-    }
-
-    m_tracklistWidget->clear();
-    int currentIndex = -1;
-
-    for (int i = 0; i < m_audioSiblingFiles.size(); ++i) {
-        const QString &path = m_audioSiblingFiles.at(i);
-        QFileInfo fi(path);
-        auto *item = new QListWidgetItem(m_tracklistWidget);
-        item->setData(Qt::UserRole, path);
-        item->setText(QString("%1. %2").arg(i + 1, 2, 10, QChar('0')).arg(fi.fileName()));
-        item->setToolTip(path);
-        if (path == m_currentFilePath) {
-            currentIndex = i;
-            item->setForeground(QBrush(QColor("#38bdf8")));
-            QFont f = item->font();
-            f.setBold(true);
-            item->setFont(f);
-        } else {
-            item->setForeground(QBrush(QColor("#cbd5e1")));
-        }
-    }
-
-    if (currentIndex >= 0) {
-        m_tracklistWidget->setCurrentRow(currentIndex);
-    }
-}
-
-void MediaViewer::extractAudioTrack()
-{
-    if (m_currentFilePath.isEmpty()) return;
-
-    QFileInfo fi(m_currentFilePath);
-    QString defaultOut = fi.dir().filePath(QString("%1_extracted.mp3").arg(fi.baseName()));
-    QString dest = QFileDialog::getSaveFileName(this, tr("Extract Audio Track"), defaultOut, tr("MP3 Audio (*.mp3);;FLAC Lossless (*.flac);;WAV (*.wav);;AAC (*.aac)"));
-    if (dest.isEmpty()) return;
-
-    QString fmt = QFileInfo(dest).suffix().toLower();
-    bool ok = AudioProcessor::extractAudioFromVideo(m_currentFilePath, dest, fmt);
-    if (ok) {
-        QMessageBox::information(this, tr("Success"), tr("Audio track extracted successfully!\n%1").arg(dest));
-    } else {
-        QMessageBox::critical(this, tr("Error"), tr("Failed to extract audio track."));
-    }
-}
-
-void MediaViewer::processMpvEvents()
-{
-    if (!m_mpv) return;
-
-    while (true) {
-        mpv_event *event = mpv_wait_event(m_mpv, 0);
-        if (event->event_id == MPV_EVENT_NONE) {
-            break;
-        }
-
-        if (event->event_id == MPV_EVENT_PROPERTY_CHANGE) {
-            auto *prop = static_cast<mpv_event_property *>(event->data);
-            handleMpvPropertyChange(prop);
-        } else if (event->event_id == MPV_EVENT_END_FILE) {
-            auto *endFile = static_cast<mpv_event_end_file *>(event->data);
-            qDebug() << "[BubezView-Audio] MPV_EVENT_END_FILE reason:" << (endFile ? endFile->reason : -1) << "error:" << (endFile ? endFile->error : 0);
-            if (endFile && endFile->reason == MPV_END_FILE_REASON_EOF) {
-                if (m_isLooping) {
-                    if (m_mpv) {
-                        const char *seekCmd[] = {"seek", "0", "absolute", nullptr};
-                        mpv_command(m_mpv, seekCmd);
-                    }
-                } else if (m_isAudioOnly && m_isAutoAdvance) {
-                    playNextTrack();
-                } else {
-                    stop();
-                    m_positionMs = 0;
-                    if (m_sliderPosition) m_sliderPosition->setValue(0);
-                    if (m_timeLeftLabel) {
-                        m_timeLeftLabel->setText(QString("00:00 / %1").arg(formatTime(m_durationMs)));
-                    }
-                    if (m_timeRightLabel) {
-                        m_timeRightLabel->setText(QString("-%1").arg(formatTime(m_durationMs)));
-                    }
-                    if (m_waveTimeLeftLabel) {
-                        m_waveTimeLeftLabel->setText("0:00");
-                    }
-                    if (m_waveTimeRightLabel) {
-                        m_waveTimeRightLabel->setText(QString("-%1").arg(formatTime(m_durationMs)));
-                    }
-                    if (m_audioOscilloscope) {
-                        m_audioOscilloscope->setPlaybackPosition(0, m_durationMs);
-                        m_audioOscilloscope->setPlaying(false);
-                    }
-                    if (m_waveformScrubber) {
-                        m_waveformScrubber->setPlaybackPosition(0, m_durationMs);
-                    }
-                }
-            } else {
-                updatePlaybackStateUi(false);
-            }
-        } else if (event->event_id == MPV_EVENT_FILE_LOADED) {
-            qDebug() << "[BubezView-Audio] MPV_EVENT_FILE_LOADED received!";
-            int pause = (m_isAudioOnly && m_currentWorkspaceIndex > 0) ? 1 : 0;
-            mpv_set_property(m_mpv, "pause", MPV_FORMAT_FLAG, &pause);
-            updatePlaybackStateUi(pause == 0);
-        }
-    }
-}
-
-void MediaViewer::handleMpvPropertyChange(mpv_event_property *prop)
-{
-    if (!prop || !prop->name) return;
-
-    if (std::strcmp(prop->name, "time-pos") == 0) {
-        if (prop->format == MPV_FORMAT_DOUBLE && prop->data) {
-            double sec = *static_cast<double *>(prop->data);
-            onPositionChanged(static_cast<qint64>(sec * 1000.0));
-        }
-    } else if (std::strcmp(prop->name, "duration") == 0) {
-        if (prop->format == MPV_FORMAT_DOUBLE && prop->data) {
-            double sec = *static_cast<double *>(prop->data);
-            onDurationChanged(static_cast<qint64>(sec * 1000.0));
-        }
-    } else if (std::strcmp(prop->name, "pause") == 0) {
-        if (prop->format == MPV_FORMAT_FLAG && prop->data) {
-            int paused = *static_cast<int *>(prop->data);
-            updatePlaybackStateUi(paused == 0);
-        }
-    } else if (std::strcmp(prop->name, "track-list") == 0) {
-        if (prop->format == MPV_FORMAT_NODE && prop->data) {
-            auto *listNode = static_cast<mpv_node *>(prop->data);
-            if (listNode->format == MPV_FORMAT_NODE_ARRAY) {
-                int audioCount = 0;
-                int subCount = 0;
-                for (int i = 0; i < listNode->u.list->num; ++i) {
-                    mpv_node &item = listNode->u.list->values[i];
-                    if (item.format != MPV_FORMAT_NODE_MAP) continue;
-                    for (int k = 0; k < item.u.list->num; ++k) {
-                        if (std::strcmp(item.u.list->keys[k], "type") == 0 &&
-                            item.u.list->values[k].format == MPV_FORMAT_STRING) {
-                            const char *t = item.u.list->values[k].u.string;
-                            if (std::strcmp(t, "audio") == 0) audioCount++;
-                            else if (std::strcmp(t, "sub") == 0) subCount++;
-                        }
-                    }
-                }
-                m_btnAudioTracks->setVisible(audioCount > 1);
-                m_btnSubtitles->setVisible(!m_isAudioOnly && subCount > 0);
-            }
-        }
-    } else if (std::strcmp(prop->name, "media-title") == 0) {
-        if (m_isAudioOnly && prop->format == MPV_FORMAT_STRING && prop->data) {
-            QString title = QString::fromUtf8(*static_cast<char **>(prop->data));
-            if (!title.isEmpty() && m_audioTitleLabel) {
-                m_audioTitleLabel->setText(title);
-            }
-        }
-    } else if (std::strcmp(prop->name, "metadata") == 0) {
-        if (m_isAudioOnly && prop->format == MPV_FORMAT_NODE && prop->data) {
-            auto *node = static_cast<mpv_node *>(prop->data);
-            if (node->format == MPV_FORMAT_NODE_MAP) {
-                QString title, artist, album;
-                for (int i = 0; i < node->u.list->num; ++i) {
-                    const char *key = node->u.list->keys[i];
-                    if (node->u.list->values[i].format != MPV_FORMAT_STRING) continue;
-                    const char *val = node->u.list->values[i].u.string;
-                    if (strcasecmp(key, "title") == 0) title = QString::fromUtf8(val);
-                    else if (strcasecmp(key, "artist") == 0) artist = QString::fromUtf8(val);
-                    else if (strcasecmp(key, "album") == 0) album = QString::fromUtf8(val);
-                }
-                if (!title.isEmpty() && m_audioTitleLabel) {
-                    m_audioTitleLabel->setText(title);
-                }
-                if (!artist.isEmpty() && m_audioArtistLabel) {
-                    m_audioArtistLabel->setText(artist);
-                }
-                if (!album.isEmpty() && m_audioAlbumLabel) {
-                    m_audioAlbumLabel->setText(album);
-                }
-            }
-        }
-    }
-}
-
-void MediaViewer::onPositionChanged(qint64 position)
-{
-    // Ignore external updates while user is seeking or dragging slider
-    if (m_isUserSeeking || (m_sliderPosition && m_sliderPosition->isSliderDown())) {
-        return;
-    }
-
-    m_positionMs = position;
-
-    // 1. Throttle slider position updates to avoid flooding the GUI thread
-    if (qAbs(position - m_lastSliderPos) >= 80 || position == 0) {
-        m_lastSliderPos = position;
-        m_sliderPosition->setValue(static_cast<int>(position));
-    }
-
-    // 2. Only format and repaint timestamp text when the second changes
-    qint64 currentSec = position / 1000;
-    if (currentSec != m_lastReportedSec) {
-        m_lastReportedSec = currentSec;
-        if (m_timeLeftLabel) {
-            m_timeLeftLabel->setText(QString("%1 / %2")
-                                         .arg(formatTime(position))
-                                         .arg(formatTime(m_durationMs)));
-        }
-        if (m_timeRightLabel) {
-            qint64 remMs = qMax<qint64>(0, m_durationMs - position);
-            m_timeRightLabel->setText(QString("-%1").arg(formatTime(remMs)));
-        }
-        if (m_waveTimeLeftLabel) {
-            m_waveTimeLeftLabel->setText(formatTime(position));
-        }
-        if (m_waveTimeRightLabel) {
-            qint64 remMs = qMax<qint64>(0, m_durationMs - position);
-            m_waveTimeRightLabel->setText(QString("-%1").arg(formatTime(remMs)));
-        }
-    }
-
-    // 3. Update oscilloscope & waveform scrubber progress
-    if (m_audioOscilloscope) {
-        m_audioOscilloscope->setPlaybackPosition(position, m_durationMs);
-    }
-    if (m_waveformScrubber) {
-        m_waveformScrubber->setPlaybackPosition(position, m_durationMs);
-    }
-}
-
-void MediaViewer::onDurationChanged(qint64 duration)
-{
-    m_durationMs = duration;
-    m_sliderPosition->setRange(0, static_cast<int>(duration));
-    if (m_timeLeftLabel) {
-        m_timeLeftLabel->setText(QString("%1 / %2")
-                                     .arg(formatTime(m_positionMs))
-                                     .arg(formatTime(duration)));
-    }
-    if (m_timeRightLabel) {
-        qint64 remMs = qMax<qint64>(0, duration - m_positionMs);
-        m_timeRightLabel->setText(QString("-%1").arg(formatTime(remMs)));
-    }
-    if (m_waveTimeLeftLabel) {
-        m_waveTimeLeftLabel->setText(formatTime(m_positionMs));
-    }
-    if (m_waveTimeRightLabel) {
-        qint64 remMs = qMax<qint64>(0, duration - m_positionMs);
-        m_waveTimeRightLabel->setText(QString("-%1").arg(formatTime(remMs)));
-    }
-    if (m_waveformScrubber) {
-        m_waveformScrubber->setPlaybackPosition(m_positionMs, duration);
-    }
-    if (m_audioOscilloscope) {
-        m_audioOscilloscope->setPlaybackPosition(m_positionMs, duration);
-    }
-}
-
-QString MediaViewer::formatTime(qint64 ms) const
-{
-    qint64 totalSeconds = ms / 1000;
-    qint64 minutes = totalSeconds / 60;
-    qint64 seconds = totalSeconds % 60;
-
-    if (minutes >= 60) {
-        qint64 hours = minutes / 60;
-        minutes = minutes % 60;
-        return QString("%1:%2:%3")
-            .arg(hours)
-            .arg(minutes, 2, 10, QChar('0'))
-            .arg(seconds, 2, 10, QChar('0'));
-    }
-
-    return QString("%1:%2")
-        .arg(minutes, 2, 10, QChar('0'))
-        .arg(seconds, 2, 10, QChar('0'));
-}

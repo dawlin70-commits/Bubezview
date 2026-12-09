@@ -72,6 +72,7 @@ protected:
     void onFileLoaded(const QString &filePath, FileCategory category) override;
     void updateWindowTitle() override;
     void onViewerInitialized(FileCategory category) override;
+    void onZoomToolStateChanged(bool active) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
     void changeEvent(QEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
@@ -122,5 +123,6 @@ private:
     Qt::Edges m_manualResizeEdges;
     QPoint m_manualResizeStartPos;
     QRect m_manualResizeStartGeom;
+    double m_zoomCycleBaseline = 1.0;
     static constexpr int RESIZE_BORDER_MARGIN = 6;
 };

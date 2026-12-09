@@ -74,6 +74,12 @@ public:
      * @param filePath Absolute path of the removed file.
      */
     virtual void notifyFileRemoved(const QString &filePath) = 0;
+
+    /**
+     * @brief Registers a callback invoked when Studio requests exiting Edit Mode and opening a target folder.
+     * @param cb Callback receiving the destination folder path to open in the Gallery.
+     */
+    virtual void setOnOpenFolderRequested(std::function<void(const QString &)> cb) { Q_UNUSED(cb); }
 };
 
 /**

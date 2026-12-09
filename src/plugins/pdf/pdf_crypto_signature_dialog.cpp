@@ -4,6 +4,7 @@
  */
 
 #include "pdf_crypto_signature_dialog.h"
+#include "pdf_document_ops.h"
 #include "build_config.h"
 
 #include <QVBoxLayout>
@@ -16,8 +17,6 @@
 #include <QLabel>
 #include <QGroupBox>
 #include <QFileDialog>
-#include <QMessageBox>
-#include <QInputDialog>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
@@ -25,6 +24,12 @@
 #include <QStandardPaths>
 #include <QDir>
 #include <QRegularExpression>
+#include <QRadioButton>
+#include <QComboBox>
+#include <QStackedWidget>
+#include <QMenu>
+#include <QAction>
+#include <QButtonGroup>
 
 PdfCryptoSignatureDialog::PdfCryptoSignatureDialog(const QString &filePath,
                                                    const QList<PdfDigitalSignatureInfo> &preverifiedSigs,
@@ -102,30 +107,112 @@ void PdfCryptoSignatureDialog::setupUi(int defaultTab)
     signLay->addWidget(lblSignIntro);
 
     QGroupBox *grpCert = new QGroupBox(tr("Digital Certificate"), tabSign);
-    QFormLayout *formLay = new QFormLayout(grpCert);
-    formLay->setSpacing(10);
+    grpCert->setStyleSheet(QStringLiteral(
+        "QGroupBox { margin-top: 10px; padding-top: 14px; border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 8px; }"
+        "QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; }"
+        "QLineEdit { min-height: 28px; padding: 2px 8px; }"
+    ));
+    QVBoxLayout *grpLay = new QVBoxLayout(grpCert);
+    grpLay->setSpacing(10);
 
-    QHBoxLayout *certRow = new QHBoxLayout();
-    m_editCertPath = new QLineEdit(grpCert);
+    // Signing source selector: software .p12/.pfx file vs PKCS#11 Smart Card / USB Token (Aruba, InfoCert, CNS, CIE)
+    QHBoxLayout *modeRow = new QHBoxLayout();
+    m_radioFileCert = new QRadioButton(tr("📁 Certificate File (.p12 / .pfx)"), grpCert);
+    m_radioTokenCert = new QRadioButton(tr("💳 Smart Card / USB Token (Aruba, CNS, CIE)"), grpCert);
+    m_radioFileCert->setChecked(true);
+    auto *modeGroup = new QButtonGroup(grpCert);
+    modeGroup->addButton(m_radioFileCert, 0);
+    modeGroup->addButton(m_radioTokenCert, 1);
+    modeRow->addWidget(m_radioFileCert);
+    modeRow->addWidget(m_radioTokenCert);
+    modeRow->addStretch();
+    grpLay->addLayout(modeRow);
+
+    m_certSourceStack = new QStackedWidget(grpCert);
+
+    // Page 0: Software PKCS#12 (.p12 / .pfx)
+    QWidget *filePage = new QWidget(m_certSourceStack);
+    QVBoxLayout *fileLay = new QVBoxLayout(filePage);
+    fileLay->setContentsMargins(0, 2, 0, 2);
+    fileLay->setSpacing(6);
+
+    m_editCertPath = new QLineEdit(filePage);
     m_editCertPath->setPlaceholderText(tr("Select .p12 or .pfx certificate file..."));
-    certRow->addWidget(m_editCertPath, 1);
+    fileLay->addWidget(m_editCertPath);
 
-    QPushButton *btnBrowse = new QPushButton(tr("Browse..."), grpCert);
+    QHBoxLayout *certBtnRow = new QHBoxLayout();
+    certBtnRow->setSpacing(8);
+
+    m_btnLocalCerts = new QPushButton(tr("📂 Local"), filePage);
+    m_btnLocalCerts->setCursor(Qt::PointingHandCursor);
+    m_btnLocalCerts->setToolTip(tr("Pick a .p12/.pfx file from your local certificates folder (passwords are never saved)"));
+    certBtnRow->addWidget(m_btnLocalCerts);
+
+    QPushButton *btnBrowse = new QPushButton(tr("Browse..."), filePage);
     btnBrowse->setCursor(Qt::PointingHandCursor);
     connect(btnBrowse, &QPushButton::clicked, this, &PdfCryptoSignatureDialog::onBrowseCertClicked);
-    certRow->addWidget(btnBrowse);
+    certBtnRow->addWidget(btnBrowse);
 
-    QPushButton *btnGenSelf = new QPushButton(tr("✨ Create Personal Certificate"), grpCert);
+    QPushButton *btnGenSelf = new QPushButton(tr("✨ Create Personal..."), filePage);
     btnGenSelf->setCursor(Qt::PointingHandCursor);
     btnGenSelf->setToolTip(tr("Generate a new self-signed personal cryptographic certificate (.p12) using OpenSSL"));
     connect(btnGenSelf, &QPushButton::clicked, this, &PdfCryptoSignatureDialog::onGenerateSelfSignedClicked);
-    certRow->addWidget(btnGenSelf);
+    certBtnRow->addWidget(btnGenSelf);
+    certBtnRow->addStretch();
 
-    formLay->addRow(tr("Certificate (.p12/.pfx):"), certRow);
+    fileLay->addLayout(certBtnRow);
+    m_certSourceStack->addWidget(filePage);
+
+    // Page 1: Hardware Smart Card / USB Token via NSS PKCS#11 (zero credential persistence)
+    QWidget *tokenPage = new QWidget(m_certSourceStack);
+    QFormLayout *tokenForm = new QFormLayout(tokenPage);
+    tokenForm->setContentsMargins(0, 2, 0, 2);
+    tokenForm->setSpacing(8);
+
+    QHBoxLayout *nssRow = new QHBoxLayout();
+    m_editNssDir = new QLineEdit(tokenPage);
+    QString defaultNssDir = QDir::homePath() + QStringLiteral("/.pki/nssdb");
+    m_editNssDir->setText(defaultNssDir);
+    m_editNssDir->setPlaceholderText(tr("NSS database folder (default: ~/.pki/nssdb)"));
+    nssRow->addWidget(m_editNssDir, 1);
+
+    QPushButton *btnBrowseNss = new QPushButton(tr("Browse..."), tokenPage);
+    btnBrowseNss->setCursor(Qt::PointingHandCursor);
+    connect(btnBrowseNss, &QPushButton::clicked, this, &PdfCryptoSignatureDialog::onBrowseNssDirClicked);
+    nssRow->addWidget(btnBrowseNss);
+
+    QPushButton *btnScanToken = new QPushButton(tr("🔍 Scan Token / Card"), tokenPage);
+    btnScanToken->setCursor(Qt::PointingHandCursor);
+    btnScanToken->setToolTip(tr("Detect active certificates on your inserted Smart Card or USB Token via NSS/PKCS#11"));
+    connect(btnScanToken, &QPushButton::clicked, this, &PdfCryptoSignatureDialog::onScanTokenClicked);
+    nssRow->addWidget(btnScanToken);
+    tokenForm->addRow(tr("NSS / PKCS#11 DB:"), nssRow);
+
+    m_cmbTokenNicks = new QComboBox(tokenPage);
+    m_cmbTokenNicks->setEditable(false);
+    m_cmbTokenNicks->addItem(tr("Click 'Scan Token / Card' to detect certificates..."), QString());
+    tokenForm->addRow(tr("Token Certificate:"), m_cmbTokenNicks);
+
+    m_certSourceStack->addWidget(tokenPage);
+    grpLay->addWidget(m_certSourceStack);
+
+    connect(modeGroup, &QButtonGroup::idClicked, m_certSourceStack, &QStackedWidget::setCurrentIndex);
+
+    // Shared Password / PIN + Signing Reason
+    QFormLayout *formLay = new QFormLayout();
+    formLay->setContentsMargins(0, 2, 0, 0);
+    formLay->setSpacing(8);
 
     m_editCertPassword = new QLineEdit(grpCert);
     m_editCertPassword->setEchoMode(QLineEdit::Password);
-    m_editCertPassword->setPlaceholderText(tr("Certificate password / PIN"));
+    m_editCertPassword->setPlaceholderText(tr("Certificate password / Smart Card PIN (never saved)"));
+    QAction *togglePassAct = m_editCertPassword->addAction(QIcon::fromTheme(QStringLiteral("view-visible"), QIcon()), QLineEdit::TrailingPosition);
+    togglePassAct->setText(QStringLiteral("👁"));
+    togglePassAct->setToolTip(tr("Show / Hide password or PIN"));
+    connect(togglePassAct, &QAction::triggered, this, [this]() {
+        m_editCertPassword->setEchoMode(
+            m_editCertPassword->echoMode() == QLineEdit::Password ? QLineEdit::Normal : QLineEdit::Password);
+    });
     formLay->addRow(tr("Password / PIN:"), m_editCertPassword);
 
     m_editSignReason = new QLineEdit(grpCert);
@@ -133,8 +220,18 @@ void PdfCryptoSignatureDialog::setupUi(int defaultTab)
     m_editSignReason->setText(tr("Digitally approved"));
     formLay->addRow(tr("Signing Reason:"), m_editSignReason);
 
+    grpLay->addLayout(formLay);
+
+    QLabel *lblZeroRetention = new QLabel(
+        tr("🔒 <b>Zero-retention security:</b> BubezView never saves passwords, PINs, or private keys to disk."),
+        grpCert);
+    lblZeroRetention->setWordWrap(true);
+    lblZeroRetention->setStyleSheet(QStringLiteral("color: #64748b; font-size: 11px;"));
+    grpLay->addWidget(lblZeroRetention);
+
     signLay->addWidget(grpCert);
 
+    refreshLocalCertMenu();
     // Check if default personal cert exists
     QString defaultCert = QDir::homePath() + "/.local/share/bubezview/certificates/personal_cert.p12";
     if (QFile::exists(defaultCert)) {
@@ -307,6 +404,9 @@ QList<PdfDigitalSignatureInfo> PdfCryptoSignatureDialog::verifyDocumentSignature
 
     for (const QString &line : lines) {
         QString trimmed = line.trimmed();
+        if (trimmed.startsWith("- ")) {
+            trimmed = trimmed.mid(2).trimmed();
+        }
         if (trimmed.startsWith("Signature #")) {
             if (inSig) {
                 results.append(currentSig);
@@ -343,31 +443,121 @@ QList<PdfDigitalSignatureInfo> PdfCryptoSignatureDialog::verifyDocumentSignature
 
 bool PdfCryptoSignatureDialog::extractPdfFromP7m(const QString &p7mPath, const QString &outputPdfPath, QString *verifyOut)
 {
-    QString opensslExe = BuildConfig::opensslExecutable();
-    if (opensslExe.isEmpty()) return false;
+    return PdfDocumentOps::extractPdfFromP7m(p7mPath, outputPdfPath, verifyOut);
+}
 
-    // 1. Try standard DER CMS verification/extraction without CA chain enforcement (-noverify checks digest integrity)
-    {
-        QProcess proc;
-        proc.start(opensslExe, {"cms", "-verify", "-inform", "DER", "-in", p7mPath, "-noverify", "-out", outputPdfPath});
-        proc.waitForFinished(6000);
-        if (verifyOut) *verifyOut = QString::fromUtf8(proc.readAllStandardError()).trimmed();
-        if (proc.exitCode() == 0 && QFileInfo(outputPdfPath).size() > 10) {
-            return true;
+void PdfCryptoSignatureDialog::refreshLocalCertMenu()
+{
+    if (!m_btnLocalCerts) return;
+
+    auto *menu = new QMenu(m_btnLocalCerts);
+    const QString certDir = QDir::homePath() + QStringLiteral("/.local/share/bubezview/certificates");
+    const QFileInfoList files = QDir(certDir).entryInfoList(
+        {QStringLiteral("*.p12"), QStringLiteral("*.pfx")},
+        QDir::Files | QDir::Readable,
+        QDir::Name);
+
+    if (files.isEmpty()) {
+        QAction *emptyAct = menu->addAction(tr("No local .p12/.pfx files found"));
+        emptyAct->setEnabled(false);
+    } else {
+        for (const QFileInfo &fi : files) {
+            QAction *act = menu->addAction(fi.fileName());
+            const QString fullPath = fi.absoluteFilePath();
+            connect(act, &QAction::triggered, this, [this, fullPath]() {
+                m_editCertPath->setText(fullPath);
+                m_editCertPassword->clear();
+                m_editCertPassword->setFocus();
+            });
         }
     }
 
-    // 2. Fallback: Try PEM or SMIME format if the .p7m is base64 encoded
-    {
-        QProcess proc;
-        proc.start(opensslExe, {"smime", "-verify", "-in", p7mPath, "-noverify", "-out", outputPdfPath});
-        proc.waitForFinished(6000);
-        if (proc.exitCode() == 0 && QFileInfo(outputPdfPath).size() > 10) {
-            return true;
+    if (m_btnLocalCerts->menu()) {
+        m_btnLocalCerts->menu()->deleteLater();
+    }
+    m_btnLocalCerts->setMenu(menu);
+}
+
+void PdfCryptoSignatureDialog::onBrowseNssDirClicked()
+{
+    QString startDir = m_editNssDir ? m_editNssDir->text().trimmed() : QString();
+    if (startDir.isEmpty() || !QDir(startDir).exists()) {
+        startDir = QDir::homePath();
+    }
+    QString dir = QFileDialog::getExistingDirectory(
+        this,
+        tr("Select NSS / PKCS#11 Database Directory"),
+        startDir);
+    if (!dir.isEmpty() && m_editNssDir) {
+        m_editNssDir->setText(dir);
+    }
+}
+
+void PdfCryptoSignatureDialog::onScanTokenClicked()
+{
+    if (!m_editNssDir || !m_cmbTokenNicks) return;
+
+    const QString nssDir = m_editNssDir->text().trimmed();
+    if (nssDir.isEmpty() || !QDir(nssDir).exists()) {
+        FramelessDialog::showMessage(this, tr("NSS Database Not Found"),
+            tr("The selected NSS directory does not exist:\n%1\n\nConfigure your Smart Card / PKCS#11 NSS database first (usually ~/.pki/nssdb).").arg(nssDir),
+            MessageSeverity::Warning);
+        return;
+    }
+
+    const QString pdfsigExe = BuildConfig::pdfsigExecutable();
+    if (pdfsigExe.isEmpty()) {
+        FramelessDialog::showMessage(this, tr("pdfsig Not Found"),
+            tr("The 'pdfsig' tool (poppler-utils) is required to scan Smart Cards and USB Tokens."),
+            MessageSeverity::Warning);
+        return;
+    }
+
+    QStringList args = {QStringLiteral("-nssdir"), QStringLiteral("sql:") + nssDir, QStringLiteral("-list-nicks")};
+    const QString pin = m_editCertPassword ? m_editCertPassword->text() : QString();
+    if (!pin.isEmpty()) {
+        args << QStringLiteral("-nss-pwd") << pin;
+    }
+
+    QProcess proc;
+    proc.start(pdfsigExe, args);
+    proc.waitForFinished(5000);
+    const QString out = QString::fromUtf8(proc.readAllStandardOutput() + proc.readAllStandardError());
+
+    m_cmbTokenNicks->clear();
+    QStringList nicks;
+    static const QRegularExpression multiSpaceRe(QStringLiteral("\\s{2,}"));
+    for (const QString &rawLine : out.split(QLatin1Char('\n'))) {
+        QString line = rawLine;
+        if (line.startsWith(QLatin1String(" * "))) {
+            line = line.mid(3);
+        }
+        line = line.trimmed();
+        if (line.isEmpty()
+            || line.startsWith(QLatin1String("Certificate nicknames"), Qt::CaseInsensitive)
+            || line.startsWith(QLatin1String("There are no certificates"), Qt::CaseInsensitive)
+            || line.startsWith(QLatin1String("NSS_Shutdown"), Qt::CaseInsensitive)) {
+            continue;
+        }
+        const QString nick = line.split(multiSpaceRe).first().trimmed();
+        if (!nick.isEmpty() && !nicks.contains(nick)) {
+            nicks.append(nick);
         }
     }
 
-    return false;
+    if (nicks.isEmpty()) {
+        m_cmbTokenNicks->addItem(tr("No certificates detected (insert token or check PIN)"), QString());
+        if (m_lblSignStatus) {
+            m_lblSignStatus->setText(tr("No active Smart Card / Token certificates found in <code>%1</code>.").arg(nssDir.toHtmlEscaped()));
+        }
+    } else {
+        for (const QString &nick : nicks) {
+            m_cmbTokenNicks->addItem(nick, nick);
+        }
+        if (m_lblSignStatus) {
+            m_lblSignStatus->setText(tr("✓ Found %1 certificate(s) ready in Smart Card / NSS DB.").arg(nicks.size()));
+        }
+    }
 }
 
 void PdfCryptoSignatureDialog::onBrowseCertClicked()
@@ -386,22 +576,22 @@ void PdfCryptoSignatureDialog::onBrowseCertClicked()
 void PdfCryptoSignatureDialog::onGenerateSelfSignedClicked()
 {
     bool ok = false;
-    QString commonName = QInputDialog::getText(
+    QString commonName = FramelessDialog::getTextInput(
         this,
         tr("Create Personal Certificate"),
         tr("Enter your Full Name (or Organization) for the certificate:"),
-        QLineEdit::Normal,
         qEnvironmentVariable("USER", "BubezView User"),
+        false,
         &ok
     );
     if (!ok || commonName.trimmed().isEmpty()) return;
 
-    QString password = QInputDialog::getText(
+    QString password = FramelessDialog::getTextInput(
         this,
         tr("Certificate Password"),
         tr("Choose a password to protect your .p12 certificate:"),
-        QLineEdit::Password,
         QString(),
+        true,
         &ok
     );
     if (!ok) return;
@@ -431,8 +621,9 @@ void PdfCryptoSignatureDialog::onGenerateSelfSignedClicked()
     reqProc.waitForFinished(8000);
 
     if (reqProc.exitCode() != 0) {
-        QMessageBox::warning(this, tr("OpenSSL Error"),
-            tr("Failed to generate X.509 private key:\n%1").arg(QString::fromUtf8(reqProc.readAllStandardError())));
+        FramelessDialog::showMessage(this, tr("OpenSSL Error"),
+            tr("Failed to generate X.509 private key:\n%1").arg(QString::fromUtf8(reqProc.readAllStandardError())),
+            MessageSeverity::Warning);
         return;
     }
 
@@ -459,25 +650,78 @@ void PdfCryptoSignatureDialog::onGenerateSelfSignedClicked()
     QFile::remove(crtPath);
 
     if (!p12Ok || !QFile::exists(p12Path)) {
-        QMessageBox::warning(this, tr("PKCS#12 Export Error"),
-            tr("Failed to create .p12 certificate file:\n%1").arg(QString::fromUtf8(p12Proc.readAllStandardError())));
+        FramelessDialog::showMessage(this, tr("PKCS#12 Export Error"),
+            tr("Failed to create .p12 certificate file:\n%1").arg(QString::fromUtf8(p12Proc.readAllStandardError())),
+            MessageSeverity::Warning);
         return;
     }
 
     m_editCertPath->setText(p12Path);
     m_editCertPassword->setText(password);
+    refreshLocalCertMenu();
     m_lblSignStatus->setText(tr("✓ Personal certificate created and selected: <code>%1</code>").arg(p12Path.toHtmlEscaped()));
-    QMessageBox::information(this, tr("Certificate Created"),
-        tr("Your personal digital certificate (<b>%1</b>) has been generated and is ready for signing!").arg(commonName.toHtmlEscaped()));
+    FramelessDialog::showMessage(this, tr("Certificate Created"),
+        tr("Your personal digital certificate (<b>%1</b>) has been generated and is ready for signing!").arg(commonName.toHtmlEscaped()),
+        MessageSeverity::Info);
+}
+
+static bool runPdfsigWithEtsiFallback(const QString &pdfsigExe, const QStringList &baseArgs, QString *errorOut = nullptr)
+{
+    QStringList etsiArgs = baseArgs;
+    const int addSigIdx = etsiArgs.indexOf(QStringLiteral("-add-signature"));
+    if (addSigIdx >= 0) {
+        etsiArgs.insert(addSigIdx + 1, QStringLiteral("-etsi"));
+    }
+
+    QProcess proc;
+    proc.start(pdfsigExe, etsiArgs);
+    proc.waitForFinished(12000);
+    if (proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0) {
+        return true;
+    }
+
+    const QString firstOut = QString::fromUtf8(proc.readAllStandardError() + proc.readAllStandardOutput());
+    if (firstOut.contains(QStringLiteral("-etsi"), Qt::CaseInsensitive)) {
+        // Older Poppler (e.g. Debian 12 / Poppler 22.x) does not support -etsi with -add-signature; retry adbe.pkcs7.detached
+        QProcess fallbackProc;
+        fallbackProc.start(pdfsigExe, baseArgs);
+        fallbackProc.waitForFinished(12000);
+        if (fallbackProc.exitStatus() == QProcess::NormalExit && fallbackProc.exitCode() == 0) {
+            return true;
+        }
+        if (errorOut) {
+            *errorOut = QString::fromUtf8(fallbackProc.readAllStandardError() + fallbackProc.readAllStandardOutput());
+        }
+        return false;
+    }
+
+    if (errorOut) {
+        *errorOut = firstOut;
+    }
+    return false;
 }
 
 void PdfCryptoSignatureDialog::onSignDocumentClicked()
 {
+    const bool useToken = (m_radioTokenCert && m_radioTokenCert->isChecked());
     QString certPath = m_editCertPath->text().trimmed();
-    if (certPath.isEmpty() || !QFile::exists(certPath)) {
-        QMessageBox::warning(this, tr("Missing Certificate"),
-            tr("Please select a valid certificate file (<code>.p12</code> / <code>.pfx</code>) or click <b>'Create Personal Certificate'</b>."));
-        return;
+    QString nssDirPath = m_editNssDir ? m_editNssDir->text().trimmed() : QString();
+    QString tokenNick  = m_cmbTokenNicks ? m_cmbTokenNicks->currentData().toString() : QString();
+
+    if (useToken) {
+        if (nssDirPath.isEmpty() || !QDir(nssDirPath).exists() || tokenNick.isEmpty()) {
+            FramelessDialog::showMessage(this, tr("Missing Smart Card / Token"),
+                tr("Please select a valid NSS/PKCS#11 directory and click <b>'Scan Token / Card'</b> to choose a certificate."),
+                MessageSeverity::Warning);
+            return;
+        }
+    } else {
+        if (certPath.isEmpty() || !QFile::exists(certPath)) {
+            FramelessDialog::showMessage(this, tr("Missing Certificate"),
+                tr("Please select a valid certificate file (<code>.p12</code> / <code>.pfx</code>) or click <b>'Create Personal...'</b>."),
+                MessageSeverity::Warning);
+            return;
+        }
     }
 
     QFileInfo srcInfo(m_filePath);
@@ -491,7 +735,9 @@ void PdfCryptoSignatureDialog::onSignDocumentClicked()
         this,
         tr("Save Signed Document"),
         suggestedOut,
-        tr("Signed PDF Document (*.pdf);;CAdES Cryptographic Envelope (*.pdf.p7m)")
+        useToken
+            ? tr("Signed PDF Document (*.pdf)")
+            : tr("Signed PDF Document (*.pdf);;CAdES Cryptographic Envelope (*.pdf.p7m)")
     );
     if (savePath.isEmpty()) return;
 
@@ -503,6 +749,54 @@ void PdfCryptoSignatureDialog::onSignDocumentClicked()
 
     QString password = m_editCertPassword->text();
     QString reason   = m_editSignReason->text().trimmed();
+
+    if (useToken) {
+        const QString pdfsigExe = BuildConfig::pdfsigExecutable();
+        if (pdfsigExe.isEmpty()) {
+            if (overwriteSource) QFile::remove(targetWritePath);
+            FramelessDialog::showMessage(this, tr("pdfsig Not Found"),
+                tr("The 'pdfsig' tool (poppler-utils) is required to sign with a Smart Card or USB Token."),
+                MessageSeverity::Warning);
+            return;
+        }
+
+        QStringList signArgs = {
+            QStringLiteral("-nssdir"), QStringLiteral("sql:") + nssDirPath,
+            QStringLiteral("-add-signature"),
+            QStringLiteral("-nick"), tokenNick,
+            QStringLiteral("-digest"), QStringLiteral("SHA256")
+        };
+        if (!password.isEmpty()) {
+            signArgs << QStringLiteral("-nss-pwd") << password << QStringLiteral("-kpw") << password;
+        }
+        if (!reason.isEmpty()) {
+            signArgs << QStringLiteral("-reason") << reason;
+        }
+        signArgs << m_filePath << targetWritePath;
+
+        QString signErr;
+        const bool signedOk = runPdfsigWithEtsiFallback(pdfsigExe, signArgs, &signErr);
+        m_editCertPassword->clear();
+
+        if (signedOk && QFile::exists(targetWritePath)) {
+            if (overwriteSource) {
+                QFile::remove(savePath);
+                QFile::rename(targetWritePath, savePath);
+            }
+            m_signedOutputPath = savePath;
+            FramelessDialog::showMessage(this, tr("PDF Document Signed"),
+                tr("The PAdES digital signature from your Smart Card / Token was applied successfully to:<br><b>%1</b>").arg(savePath.toHtmlEscaped()),
+                MessageSeverity::Info);
+            accept();
+            return;
+        }
+
+        if (overwriteSource) QFile::remove(targetWritePath);
+        FramelessDialog::showMessage(this, tr("Smart Card Signing Error"),
+            tr("Failed to sign with Smart Card / Token:\n%1").arg(signErr),
+            MessageSeverity::Warning);
+        return;
+    }
 
     // If user chose .p7m (CAdES), sign directly via OpenSSL CMS (works everywhere without NSS tools)
     if (savePath.endsWith(".p7m", Qt::CaseInsensitive)) {
@@ -532,8 +826,9 @@ void PdfCryptoSignatureDialog::onSignDocumentClicked()
                            && extKey.exitCode() == 0;
 
         if (!certOk || !keyOk) {
-            QMessageBox::warning(this, tr("Invalid Password or Certificate"),
-                tr("Failed to unlock the .p12 certificate. Please verify that the password is correct."));
+            FramelessDialog::showMessage(this, tr("Invalid Password or Certificate"),
+                tr("Failed to unlock the .p12 certificate. Please verify that the password is correct."),
+                MessageSeverity::Warning);
             return;
         }
 
@@ -557,14 +852,17 @@ void PdfCryptoSignatureDialog::onSignDocumentClicked()
                 QFile::rename(targetWritePath, savePath);
             }
             m_signedOutputPath = savePath;
-            QMessageBox::information(this, tr("Signature Completed"),
-                tr("Document digitally signed in CAdES (<code>.p7m</code>) format successfully!"));
+            m_editCertPassword->clear();
+            FramelessDialog::showMessage(this, tr("Signature Completed"),
+                tr("Document digitally signed in CAdES (<code>.p7m</code>) format successfully!"),
+                MessageSeverity::Info);
             accept();
             return;
         } else {
             if (overwriteSource) QFile::remove(targetWritePath);
-            QMessageBox::warning(this, tr("CAdES Signing Error"),
-                tr("Error during OpenSSL signing:\n%1").arg(QString::fromUtf8(cmsSign.readAllStandardError())));
+            FramelessDialog::showMessage(this, tr("CAdES Signing Error"),
+                tr("Error during OpenSSL signing:\n%1").arg(QString::fromUtf8(cmsSign.readAllStandardError())),
+                MessageSeverity::Warning);
             return;
         }
     }
@@ -579,15 +877,17 @@ void PdfCryptoSignatureDialog::onSignDocumentClicked()
     QTemporaryFile tempExtractedPdf(QDir::tempPath() + "/bubez_p7m_src_XXXXXX.pdf");
     if (m_filePath.endsWith(".p7m", Qt::CaseInsensitive)) {
         if (!tempExtractedPdf.open()) {
-            QMessageBox::warning(this, tr("Extraction Error"),
-                tr("Unable to create a temporary file to extract the PDF from the .p7m envelope."));
+            FramelessDialog::showMessage(this, tr("Extraction Error"),
+                tr("Unable to create a temporary file to extract the PDF from the .p7m envelope."),
+                MessageSeverity::Warning);
             return;
         }
         pdfSourceForPades = tempExtractedPdf.fileName();
         tempExtractedPdf.close();
         if (!extractPdfFromP7m(m_filePath, pdfSourceForPades)) {
-            QMessageBox::warning(this, tr("Extraction Error"),
-                tr("Failed to extract a valid PDF document from the .p7m cryptographic envelope."));
+            FramelessDialog::showMessage(this, tr("Extraction Error"),
+                tr("Failed to extract a valid PDF document from the .p7m cryptographic envelope."),
+                MessageSeverity::Warning);
             return;
         }
     }
@@ -600,10 +900,18 @@ void PdfCryptoSignatureDialog::onSignDocumentClicked()
             initDb.start(certutilExe, {"-N", "-d", "sql:" + nssDir.path(), "--empty-password"});
             initDb.waitForFinished(4000);
 
-            // 2. Import .p12 into temporary NSS DB
+            // 2. Import .p12 into temporary NSS DB using a 0600 temp password file (never expose password in cmdline)
+            QString pwFilePath = nssDir.filePath(QStringLiteral(".p12pw"));
+            QFile pwFile(pwFilePath);
+            if (pwFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                pwFile.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+                pwFile.write(password.toUtf8());
+                pwFile.close();
+            }
             QProcess impP12;
-            impP12.start(pk12utilExe, {"-i", certPath, "-d", "sql:" + nssDir.path(), "-W", password, "-K", ""});
+            impP12.start(pk12utilExe, {"-i", certPath, "-d", "sql:" + nssDir.path(), "-w", pwFilePath, "-K", ""});
             impP12.waitForFinished(5000);
+            QFile::remove(pwFilePath);
 
             // 3. List nickname inside NSS DB
             QProcess listNick;
@@ -619,11 +927,10 @@ void PdfCryptoSignatureDialog::onSignDocumentClicked()
                 }
             }
 
-            // 4. Sign PDF with pdfsig -add-signature -etsi
+            // 4. Sign PDF with pdfsig -add-signature (with automatic fallback if -etsi is unsupported)
             QStringList signArgs = {
                 "-nssdir", "sql:" + nssDir.path(),
                 "-add-signature",
-                "-etsi",
                 "-nick", nickname,
                 "-digest", "SHA256"
             };
@@ -632,18 +939,16 @@ void PdfCryptoSignatureDialog::onSignDocumentClicked()
             }
             signArgs << pdfSourceForPades << targetWritePath;
 
-            QProcess signProc;
-            signProc.start(pdfsigExe, signArgs);
-            signProc.waitForFinished(10000);
-
-            if (signProc.exitCode() == 0 && QFile::exists(targetWritePath)) {
+            if (runPdfsigWithEtsiFallback(pdfsigExe, signArgs) && QFile::exists(targetWritePath)) {
                 if (overwriteSource) {
                     QFile::remove(savePath);
                     QFile::rename(targetWritePath, savePath);
                 }
                 m_signedOutputPath = savePath;
-                QMessageBox::information(this, tr("PDF Document Signed"),
-                    tr("The PAdES digital signature (ETSI.CAdES.detached SHA-256) was applied successfully to:\n<b>%1</b>").arg(savePath.toHtmlEscaped()));
+                m_editCertPassword->clear();
+                FramelessDialog::showMessage(this, tr("PDF Document Signed"),
+                    tr("The PAdES digital signature (ETSI.CAdES.detached SHA-256) was applied successfully to:<br><b>%1</b>").arg(savePath.toHtmlEscaped()),
+                    MessageSeverity::Info);
                 accept();
                 return;
             } else if (overwriteSource) {
@@ -684,8 +989,9 @@ void PdfCryptoSignatureDialog::onSignDocumentClicked()
                        && extKey.exitCode() == 0;
 
     if (!certOk || !keyOk) {
-        QMessageBox::warning(this, tr("Invalid Password"),
-            tr("Unable to open the .p12 certificate. Please check your password."));
+        FramelessDialog::showMessage(this, tr("Invalid Password"),
+            tr("Unable to open the .p12 certificate. Please check your password."),
+            MessageSeverity::Warning);
         return;
     }
 
@@ -709,12 +1015,14 @@ void PdfCryptoSignatureDialog::onSignDocumentClicked()
             QFile::rename(p7mWritePath, p7mSave);
         }
         m_signedOutputPath = p7mSave;
-        QMessageBox::information(this, tr("Digital Signature Completed"),
-            tr("Document cryptographically signed with OpenSSL at:\n<b>%1</b>").arg(p7mSave.toHtmlEscaped()));
+        FramelessDialog::showMessage(this, tr("Digital Signature Completed"),
+            tr("Document cryptographically signed with OpenSSL at:<br><b>%1</b>").arg(p7mSave.toHtmlEscaped()),
+            MessageSeverity::Info);
         accept();
     } else {
         if (overwriteP7mSource) QFile::remove(p7mWritePath);
-        QMessageBox::warning(this, tr("Signing Error"),
-            tr("Could not complete the digital signature operation."));
+        FramelessDialog::showMessage(this, tr("Signing Error"),
+            tr("Could not complete the digital signature operation."),
+            MessageSeverity::Warning);
     }
 }

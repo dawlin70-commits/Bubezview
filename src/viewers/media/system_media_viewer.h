@@ -80,6 +80,18 @@ public:
     void togglePlayPause() override;
 
     /**
+     * @brief Checks whether Qt Multimedia playback is currently active.
+     * @return True if actively playing, false if paused or stopped.
+     */
+    bool isPlaying() const override;
+
+    /**
+     * @brief Sets whether the next loadFile() call should start playback automatically.
+     * @param autoPlay True to start playing on the next load; false to load paused.
+     */
+    void setAutoPlayNextLoad(bool autoPlay) override { m_autoPlayNextLoad = autoPlay; }
+
+    /**
      * @brief Determines whether the active track is purely audio (no video stream).
      * @return True if audio only, false if video stream is present.
      */
@@ -128,23 +140,6 @@ public:
     bool isAudioStudioActive() const override { return false; }
     void openAudioTagDialog() override;
     void extractAudioTrack() override;
-
-    /**
-     * @brief Direct ALSA hardware mode is exclusive to the high-performance MPV player.
-     * @return Always false in system playback mode.
-     */
-    bool isBitPerfect() const override { return false; }
-
-    /**
-     * @brief Returns active audio device description.
-     * @return String identifying default system audio routing.
-     */
-    QString currentAudioDevice() const override { return QStringLiteral("OS Default Audio"); }
-
-    /**
-     * @brief Resets audio output state.
-     */
-    void resetMixer() override;
 
     /**
      * @brief Updates widget and control stylesheets to match current theme preset.
@@ -249,12 +244,16 @@ private:
 
     // Badges Container
     QWidget *m_tagsBadgeContainer = nullptr;
-    QHBoxLayout *m_tagsBadgeLayout = nullptr;
+    QVBoxLayout *m_tagsBadgeLayout = nullptr;
+    QHBoxLayout *m_tagsBadgeRow1Layout = nullptr;
+    QHBoxLayout *m_tagsBadgeRow2Layout = nullptr;
+    QLabel *m_badgeTitle = nullptr;
+    QLabel *m_badgeArtist = nullptr;
+    QLabel *m_badgeAlbumArtist = nullptr;
     QLabel *m_badgeGenre = nullptr;
     QLabel *m_badgeTrack = nullptr;
     QLabel *m_badgeDate = nullptr;
     QLabel *m_badgeTech = nullptr;
-    QLabel *m_badgeComment = nullptr;
 
     // Timeline Scrubber
     QWidget *m_controlsWidget = nullptr;
@@ -306,6 +305,7 @@ private:
     bool m_isSeeking = false;
     bool m_isEditMode = false;
     bool m_isCompactAudioLayout = false;
+    bool m_autoPlayNextLoad = false;
     float m_previousVolume = 1.0f;
     double m_playbackRate = 1.0;
 

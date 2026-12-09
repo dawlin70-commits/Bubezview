@@ -5,6 +5,8 @@
 #include <QString>
 #include <QMouseEvent>
 #include <QPaintEvent>
+#include <atomic>
+#include <memory>
 
 /**
  * @class SmoothWaveformScrubber
@@ -16,6 +18,7 @@ class SmoothWaveformScrubber : public QWidget
 
 public:
     explicit SmoothWaveformScrubber(QWidget *parent = nullptr);
+    ~SmoothWaveformScrubber() override;
 
     /**
      * @brief Asynchronously computes and loads smooth waveform amplitude peaks for the audio file.
@@ -59,4 +62,5 @@ private:
     qint64 m_totalDurationMs = 0;
     double m_progress = 0.0;
     bool m_isDragging = false;
+    std::shared_ptr<std::atomic<bool>> m_aliveFlag;
 };

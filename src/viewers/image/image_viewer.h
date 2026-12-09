@@ -158,6 +158,24 @@ public:
      */
     bool hasStudioWidget() const { return m_studioWidget != nullptr; }
 
+    /**
+     * @brief Selects the active tool page displayed in the Image Studio side panel.
+     * @param toolIndex Integer value of ImageStudioTool (0..4).
+     */
+    void setStudioTool(int toolIndex);
+
+    /**
+     * @brief Supplies the active image file path on disk to the viewer and attached Image Studio panel.
+     * @param filePath Absolute path to the loaded image file.
+     */
+    void setSourceFilePath(const QString &filePath);
+
+    /**
+     * @brief Returns the currently selected Image Studio tool page index.
+     * @return Integer value of ImageStudioTool (0..3).
+     */
+    int activeStudioTool() const { return m_activeStudioTool; }
+
     // Geometric & visual transformations
     void rotateClockwise();
     void rotateCounterClockwise();
@@ -262,6 +280,17 @@ signals:
      */
     void contextMenuRequested(const QPoint &globalPos);
 
+    /**
+     * @brief Emitted when the Image Studio panel requests opening the Resize Image dialog.
+     */
+    void resizeRequested();
+
+    /**
+     * @brief Emitted when the Image Studio EXIF/Metadata panel saves/strips metadata or copies to Google Lens.
+     * @param message User-facing status notification message.
+     */
+    void metadataStatusChanged(const QString &message);
+
 protected:
     void showEvent(QShowEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
@@ -289,4 +318,6 @@ private:
     TransparencyMode m_transparencyMode = TransparencyMode::Checkerboard;
 
     bool m_isEditMode = true;
+    int m_activeStudioTool = 0;
+    QString m_sourceFilePath;
 };

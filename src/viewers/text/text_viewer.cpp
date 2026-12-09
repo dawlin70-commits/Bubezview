@@ -17,7 +17,6 @@
 #include <QPainter>
 #include <QTextBlock>
 #include <QInputDialog>
-#include <QRegularExpression>
 #include <QTextEdit>
 
 TextViewer::TextViewer(QWidget *parent)
@@ -39,8 +38,11 @@ TextViewer::TextViewer(QWidget *parent)
     // 2. Syntax highlighting engine
     m_highlighter = new TextSyntaxHighlighter(document(), true);
 
-    // 3. Modification tracking
+    // 3. Modification tracking & cached word-count invalidation
     connect(document(), &QTextDocument::modificationChanged, this, &TextViewer::modificationChanged);
+    connect(document(), &QTextDocument::contentsChanged, this, [this]() {
+        m_cachedWordCount = -1;
+    });
 
     updateLineNumberAreaWidth(0);
     highlightCurrentLine();
@@ -103,6 +105,40 @@ void TextViewer::updateTheme()
 
 namespace {
 
+/**
+ * @brief Trims an incomplete trailing UTF-8 multi-byte sequence caused by a hard byte-limit cut.
+ * @param chunk Raw byte buffer read up to a fixed size limit.
+ */
+void trimIncompleteTrailingUtf8(QByteArray &chunk)
+{
+    if (chunk.isEmpty()) return;
+
+    // Count trailing UTF-8 continuation bytes (10xxxxxx), at most 3 in a valid 4-byte sequence
+    int contCount = 0;
+    const int size = chunk.size();
+    while (contCount < 3 && contCount < size) {
+        const unsigned char b = static_cast<unsigned char>(chunk.at(size - 1 - contCount));
+        if ((b & 0xC0) == 0x80) {
+            ++contCount;
+        } else {
+            break;
+        }
+    }
+
+    const int leadIdx = size - 1 - contCount;
+    if (leadIdx < 0) return;
+
+    const unsigned char lead = static_cast<unsigned char>(chunk.at(leadIdx));
+    int expectedLen = 1;
+    if ((lead & 0xE0) == 0xC0) expectedLen = 2;
+    else if ((lead & 0xF0) == 0xE0) expectedLen = 3;
+    else if ((lead & 0xF8) == 0xF0) expectedLen = 4;
+
+    if (expectedLen > 1 && (contCount + 1) < expectedLen) {
+        chunk.truncate(leadIdx);
+    }
+}
+
 QString decodeTextBytes(const QByteArray &rawBytes)
 {
     if (rawBytes.isEmpty()) return QString();
@@ -128,12 +164,13 @@ QString decodeTextBytes(const QByteArray &rawBytes)
 
 bool TextViewer::loadFile(const QString &filePath)
 {
-    m_currentFilePath = filePath;
-
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly)) {
         return false;
     }
+
+    // Only commit the new path once the file has been opened successfully
+    m_currentFilePath = filePath;
 
     constexpr qint64 maxPreviewBytes = 15LL * 1024 * 1024;   // 15 MB limit
     constexpr qint64 maxHighlightBytes = 2LL * 1024 * 1024;  // Disable syntax highlighting above 2 MB
@@ -141,11 +178,14 @@ bool TextViewer::loadFile(const QString &filePath)
 
     if (fileSize > maxPreviewBytes) {
         QByteArray chunk = file.read(maxPreviewBytes);
+        file.close();
+        trimIncompleteTrailingUtf8(chunk);
         chunk.replace("\r\n", "\n");
         QString text = decodeTextBytes(chunk);
         text += QString("\n\n--- [%1] ---").arg(tr("Preview truncated: file size exceeds 15 MB"));
+        m_isTruncated = true;
         if (m_highlighter) {
-            m_highlighter->setHighlightingEnabled(false);
+            m_highlighter->setHighlightingEnabled(false, false);
         }
         setPlainText(text);
         setReadOnly(true);
@@ -160,10 +200,12 @@ bool TextViewer::loadFile(const QString &filePath)
     QByteArray raw = file.readAll();
     file.close();
     raw.replace("\r\n", "\n");
+    m_isTruncated = false;
 
     if (m_highlighter) {
-        bool wantHighlight = (fileSize <= maxHighlightBytes) && (isCodeFile() || m_highlighter->isHighlightingEnabled());
-        m_highlighter->setHighlightingEnabled(wantHighlight);
+        // Auto-enable syntax highlighting only for recognized code/config files within the 2 MB limit
+        const bool wantHighlight = (fileSize <= maxHighlightBytes) && isCodeFile();
+        m_highlighter->setHighlightingEnabled(wantHighlight, false);
     }
 
     setPlainText(decodeTextBytes(raw));
@@ -180,8 +222,13 @@ bool TextViewer::loadFile(const QString &filePath)
 
 bool TextViewer::saveFile(const QString &targetPath)
 {
-    QString path = targetPath.isEmpty() ? m_currentFilePath : targetPath;
+    const QString path = targetPath.isEmpty() ? m_currentFilePath : targetPath;
     if (path.isEmpty()) return false;
+
+    // Protect against overwriting a full file on disk with a 15 MB truncated preview buffer
+    if (m_isTruncated && path == m_currentFilePath) {
+        return false;
+    }
 
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
@@ -194,6 +241,7 @@ bool TextViewer::saveFile(const QString &targetPath)
     file.close();
 
     m_currentFilePath = path;
+    m_isTruncated = false;
     document()->setModified(false);
     emit modificationChanged(false);
     return true;
@@ -206,19 +254,43 @@ int TextViewer::lineCount() const
 
 qint64 TextViewer::charCount() const
 {
-    return toPlainText().length();
+    // O(1) character count without allocating a full-document QString via toPlainText()
+    return document() ? qMax<qint64>(0, static_cast<qint64>(document()->characterCount()) - 1) : 0;
 }
 
 int TextViewer::wordCount() const
 {
-    QString text = toPlainText();
-    if (text.isEmpty()) return 0;
-    static const QRegularExpression wsReg("\\s+");
-    return text.split(wsReg, Qt::SkipEmptyParts).size();
+    if (m_cachedWordCount >= 0) {
+        return m_cachedWordCount;
+    }
+    if (!document()) {
+        return 0;
+    }
+
+    // Zero-allocation block-by-block whitespace transition scan
+    int count = 0;
+    for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
+        const QString line = block.text();
+        bool inWord = false;
+        for (const QChar ch : line) {
+            if (ch.isSpace()) {
+                inWord = false;
+            } else if (!inWord) {
+                inWord = true;
+                ++count;
+            }
+        }
+    }
+    m_cachedWordCount = count;
+    return count;
 }
 
 void TextViewer::setEditable(bool editable)
 {
+    // Prevent entering edit mode on truncated previews to avoid accidental data loss
+    if (editable && m_isTruncated) {
+        return;
+    }
     if (isReadOnly() == !editable) return;
     setReadOnly(!editable);
     highlightCurrentLine();
@@ -494,6 +566,23 @@ void TextViewer::resetTextZoom()
     emit visualOptionsChanged();
 }
 
+void TextViewer::setTextZoomPercent(int percent)
+{
+    QFont f = font();
+    const int newSize = qBound(6, qRound(m_basePointSize * (percent / 100.0)), 48);
+    f.setPointSize(newSize);
+    setFont(f);
+    updateLineNumberAreaWidth(0);
+    emit visualOptionsChanged();
+}
+
+double TextViewer::textZoomFactor() const
+{
+    const int pt = font().pointSize();
+    if (pt <= 0 || m_basePointSize <= 0) return 1.0;
+    return static_cast<double>(pt) / static_cast<double>(m_basePointSize);
+}
+
 // --- Navigation & Smart Editing ---
 void TextViewer::gotoLine(int lineNum)
 {
@@ -561,12 +650,25 @@ void TextViewer::toggleComment()
 {
     if (!ensureEditable()) return;
 
-    // Detect comment token: # for python/shell/yaml, // for others
-    QString commentPrefix = "// ";
-    QString ext = QFileInfo(m_currentFilePath).suffix().toLower();
-    if (ext == "py" || ext == "sh" || ext == "bash" || ext == "zsh" ||
-        ext == "yaml" || ext == "yml" || ext == "conf" || ext == "ini") {
-        commentPrefix = "# ";
+    // Detect comment token based on file extension / well-known build file names
+    QString commentPrefix = QStringLiteral("// ");
+    const QFileInfo fi(m_currentFilePath);
+    const QString ext = fi.suffix().toLower();
+    const QString fileName = fi.fileName();
+    static const QSet<QString> hashCommentExts = {
+        QStringLiteral("py"), QStringLiteral("pyw"), QStringLiteral("sh"),
+        QStringLiteral("bash"), QStringLiteral("zsh"), QStringLiteral("fish"),
+        QStringLiteral("yaml"), QStringLiteral("yml"), QStringLiteral("toml"),
+        QStringLiteral("conf"), QStringLiteral("cfg"), QStringLiteral("ini"),
+        QStringLiteral("cmake"), QStringLiteral("mak"), QStringLiteral("rb"),
+        QStringLiteral("ps1"), QStringLiteral("r")
+    };
+    if (hashCommentExts.contains(ext) ||
+        fileName.compare(QLatin1String("Makefile"), Qt::CaseInsensitive) == 0 ||
+        fileName.compare(QLatin1String("CMakeLists.txt"), Qt::CaseInsensitive) == 0) {
+        commentPrefix = QStringLiteral("# ");
+    } else if (ext == QLatin1String("sql") || ext == QLatin1String("lua")) {
+        commentPrefix = QStringLiteral("-- ");
     }
 
     QTextCursor cursor = textCursor();

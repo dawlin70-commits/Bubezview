@@ -23,11 +23,13 @@ void TextSyntaxHighlighter::applyTheme(bool isDark)
     }
 }
 
-void TextSyntaxHighlighter::setHighlightingEnabled(bool enabled)
+void TextSyntaxHighlighter::setHighlightingEnabled(bool enabled, bool rehighlightNow)
 {
     if (m_enabled != enabled) {
         m_enabled = enabled;
-        rehighlight();
+        if (rehighlightNow) {
+            rehighlight();
+        }
     }
 }
 
@@ -36,14 +38,14 @@ void TextSyntaxHighlighter::setupRules()
     m_rules.clear();
 
     // 1. Color Palettes
-    QColor keywordColor  = m_isDark ? QColor("#c678dd") : QColor("#7928ca"); // Purple / Magenta
-    QColor typeColor     = m_isDark ? QColor("#61afef") : QColor("#0070f3"); // Cyan / Blue
-    QColor stringColor   = m_isDark ? QColor("#98c379") : QColor("#22863a"); // Green
-    QColor numberColor   = m_isDark ? QColor("#d19a66") : QColor("#b08800"); // Orange / Ochre
-    QColor commentColor  = m_isDark ? QColor("#7f848e") : QColor("#6a737d"); // Muted Gray
-    QColor preprocColor  = m_isDark ? QColor("#e06c75") : QColor("#d73a49"); // Red / Coral
+    const QColor keywordColor  = m_isDark ? QColor("#c678dd") : QColor("#7928ca"); // Purple / Magenta
+    const QColor typeColor     = m_isDark ? QColor("#61afef") : QColor("#0070f3"); // Cyan / Blue
+    const QColor stringColor   = m_isDark ? QColor("#98c379") : QColor("#22863a"); // Green
+    const QColor numberColor   = m_isDark ? QColor("#d19a66") : QColor("#b08800"); // Orange / Ochre
+    const QColor commentColor  = m_isDark ? QColor("#7f848e") : QColor("#6a737d"); // Muted Gray
+    const QColor preprocColor  = m_isDark ? QColor("#e06c75") : QColor("#d73a49"); // Red / Coral
 
-    // Formats
+    // 2. Text Formats
     QTextCharFormat keywordFormat;
     keywordFormat.setForeground(keywordColor);
     keywordFormat.setFontWeight(QFont::Bold);
@@ -52,116 +54,187 @@ void TextSyntaxHighlighter::setupRules()
     typeFormat.setForeground(typeColor);
     typeFormat.setFontWeight(QFont::Medium);
 
-    QTextCharFormat stringFormat;
-    stringFormat.setForeground(stringColor);
-
     QTextCharFormat numberFormat;
     numberFormat.setForeground(numberColor);
 
-    QTextCharFormat singleLineCommentFormat;
-    singleLineCommentFormat.setForeground(commentColor);
-    singleLineCommentFormat.setFontItalic(true);
+    m_stringFormat = QTextCharFormat();
+    m_stringFormat.setForeground(stringColor);
 
+    m_singleLineCommentFormat = QTextCharFormat();
+    m_singleLineCommentFormat.setForeground(commentColor);
+    m_singleLineCommentFormat.setFontItalic(true);
+
+    m_multiLineCommentFormat = QTextCharFormat();
     m_multiLineCommentFormat.setForeground(commentColor);
     m_multiLineCommentFormat.setFontItalic(true);
 
-    QTextCharFormat preprocessorFormat;
-    preprocessorFormat.setForeground(preprocColor);
+    m_preprocessorFormat = QTextCharFormat();
+    m_preprocessorFormat.setForeground(preprocColor);
 
-    // 2. Keyword Patterns
-    const QStringList keywordPatterns = {
-        "\\bdef\\b", "\\bclass\\b", "\\bimport\\b", "\\bfrom\\b", "\\breturn\\b",
-        "\\bif\\b", "\\belse\\b", "\\belif\\b", "\\bfor\\b", "\\bwhile\\b",
-        "\\btry\\b", "\\bexcept\\b", "\\bfinally\\b", "\\bwith\\b", "\\bas\\b",
-        "\\bpass\\b", "\\bbreak\\b", "\\bcontinue\\b", "\\bTrue\\b", "\\bFalse\\b",
-        "\\bNone\\b", "\\band\\b", "\\bor\\b", "\\bnot\\b", "\\bin\\b", "\\bis\\b",
-        "\\blambda\\b", "\\basync\\b", "\\bawait\\b", "\\byield\\b",
-        "\\bstruct\\b", "\\benum\\b", "\\bnamespace\\b", "\\btemplate\\b", "\\btypename\\b",
-        "\\bpublic\\b", "\\bprotected\\b", "\\bprivate\\b", "\\bconst\\b", "\\bstatic\\b",
-        "\\bconstexpr\\b", "\\bexplicit\\b", "\\bvirtual\\b", "\\boverride\\b", "\\bfinal\\b",
-        "\\bnew\\b", "\\bdelete\\b", "\\bswitch\\b", "\\bcase\\b", "\\bdefault\\b",
-        "\\bsizeof\\b", "\\btypedef\\b", "\\busing\\b", "\\bfunction\\b", "\\blet\\b",
-        "\\bvar\\b", "\\bnull\\b", "\\bundefined\\b", "\\bfn\\b", "\\bmut\\b",
-        "\\bpub\\b", "\\bimpl\\b", "\\btrait\\b", "\\bselect\\b", "\\binsert\\b",
-        "\\bupdate\\b", "\\bwhere\\b", "\\bjoin\\b", "\\becho\\b", "\\blocal\\b",
-        "\\bfi\\b", "\\bdone\\b", "\\besac\\b"
+    auto addRule = [this](const QString &pattern, const QTextCharFormat &fmt) {
+        QRegularExpression rx(pattern);
+        rx.optimize();
+        m_rules.append({rx, fmt});
     };
 
-    for (const QString &pattern : keywordPatterns) {
-        m_rules.append({QRegularExpression(pattern), keywordFormat});
-    }
+    // 3. Combined Keyword Pattern (single compiled regex instead of 78 separate scans per line)
+    addRule(QStringLiteral(
+        "\\b(?:def|class|import|from|return|if|else|elif|for|while|"
+        "try|except|finally|with|as|pass|break|continue|True|False|"
+        "None|and|or|not|in|is|lambda|async|await|yield|"
+        "struct|enum|namespace|template|typename|public|protected|private|"
+        "const|static|constexpr|explicit|virtual|override|final|new|delete|"
+        "switch|case|default|sizeof|typedef|using|function|let|var|null|"
+        "undefined|fn|mut|pub|impl|trait|select|insert|update|where|join|"
+        "echo|local|fi|done|esac)\\b"),
+        keywordFormat);
 
-    // 3. Type Patterns
-    const QStringList typePatterns = {
-        "\\bint\\b", "\\bchar\\b", "\\bbool\\b", "\\bfloat\\b", "\\bdouble\\b",
-        "\\bvoid\\b", "\\bsize_t\\b", "\\bint32_t\\b", "\\bint64_t\\b",
-        "\\buint32_t\\b", "\\buint64_t\\b", "\\bQString\\b", "\\bQByteArray\\b",
-        "\\bstd\\b", "\\bstring\\b", "\\bvector\\b", "\\bauto\\b", "\\bself\\b",
-        "\\bthis\\b", "\\bnullptr\\b"
-    };
+    // 4. Combined Type Pattern (single compiled regex instead of 20 separate scans per line)
+    addRule(QStringLiteral(
+        "\\b(?:int|char|bool|float|double|void|size_t|int32_t|int64_t|"
+        "uint32_t|uint64_t|QString|QByteArray|std|string|vector|auto|"
+        "self|this|nullptr)\\b"),
+        typeFormat);
 
-    for (const QString &pattern : typePatterns) {
-        m_rules.append({QRegularExpression(pattern), typeFormat});
-    }
+    // 5. Numbers (Hex, Integers, Floats)
+    addRule(QStringLiteral("\\b0x[0-9a-fA-F]+\\b"), numberFormat);
+    addRule(QStringLiteral("\\b[0-9]+(?:\\.[0-9]+)?\\b"), numberFormat);
 
-    // 4. Numbers (Integers, Floats, Hex)
-    m_rules.append({QRegularExpression("\\b0x[0-9a-fA-F]+\\b"), numberFormat});
-    m_rules.append({QRegularExpression("\\b[0-9]+(\\.[0-9]+)?\\b"), numberFormat});
-
-    // 5. Preprocessor and Decorators
-    m_rules.append({QRegularExpression("^\\s*#[a-zA-Z_]+"), preprocessorFormat});
-    m_rules.append({QRegularExpression("@[a-zA-Z_][a-zA-Z0-9_]*"), preprocessorFormat});
-
-    // 6. Strings (Double quotes and Single quotes)
-    m_rules.append({QRegularExpression("\"([^\"\\\\]|\\\\.)*\""), stringFormat});
-    m_rules.append({QRegularExpression("'([^'\\\\]|\\\\.)*'"), stringFormat});
-
-    // 7. Single-line Comments (C/C++ //, Python/Shell #, SQL --)
-    m_rules.append({QRegularExpression("//[^\n]*"), singleLineCommentFormat});
-    m_rules.append({QRegularExpression("#[^\n]*"), singleLineCommentFormat});
-    m_rules.append({QRegularExpression("--[^\n]*"), singleLineCommentFormat});
-
-    // 8. Multi-line Comments (/* ... */)
-    m_commentStartRegex = QRegularExpression("/\\*");
-    m_commentEndRegex = QRegularExpression("\\*/");
+    // 6. Decorators / Annotations (@override, @property, etc.)
+    addRule(QStringLiteral("@[a-zA-Z_][a-zA-Z0-9_]*"), m_preprocessorFormat);
 }
+
+namespace {
+
+/**
+ * @brief Checks if a leading '#' at @p hashPos starts a C/C++ preprocessor directive.
+ * @param text Full line text.
+ * @param hashPos Index of the '#' character.
+ * @return Length of the directive token (including '#'), or 0 if it is a regular comment.
+ */
+int matchCppPreprocessorDirective(const QString &text, int hashPos)
+{
+    static const QRegularExpression directiveRx(QStringLiteral(
+        "^#\\s*(?:include|define|undef|if|ifdef|ifndef|elif|else|endif|pragma|error|warning|line)\\b"));
+    const QRegularExpressionMatch m = directiveRx.match(text.mid(hashPos));
+    return m.hasMatch() ? m.capturedLength() : 0;
+}
+
+} // namespace
 
 void TextSyntaxHighlighter::highlightBlock(const QString &text)
 {
     if (!m_enabled) {
+        setCurrentBlockState(0);
         return;
     }
 
-    // Apply standard regex rules
+    // 1. Apply lightweight token rules (keywords, types, numbers, decorators)
     for (const HighlightingRule &rule : m_rules) {
         QRegularExpressionMatchIterator it = rule.pattern.globalMatch(text);
         while (it.hasNext()) {
-            QRegularExpressionMatch match = it.next();
+            const QRegularExpressionMatch match = it.next();
             setFormat(match.capturedStart(), match.capturedLength(), rule.format);
         }
     }
 
-    // Multi-line comment tracking
+    // 2. Single-pass lexical scan for strings, preprocessor directives, and single/multi-line comments.
+    //    This prevents comments inside strings (e.g. "https://..." or "#38bdf8") from breaking
+    //    highlighting and preserves C/C++ preprocessor directives (#include, #define) over '#' comments.
     setCurrentBlockState(0);
 
-    int startIndex = 0;
-    if (previousBlockState() != 1) {
-        startIndex = text.indexOf(m_commentStartRegex);
+    const int len = text.length();
+    int i = 0;
+
+    // Continue an open multi-line comment from the previous block
+    if (previousBlockState() == 1) {
+        const int endIdx = text.indexOf(QLatin1String("*/"));
+        if (endIdx < 0) {
+            setFormat(0, len, m_multiLineCommentFormat);
+            setCurrentBlockState(1);
+            return;
+        }
+        setFormat(0, endIdx + 2, m_multiLineCommentFormat);
+        i = endIdx + 2;
     }
 
-    while (startIndex >= 0) {
-        QRegularExpressionMatch endMatch;
-        int endIndex = text.indexOf(m_commentEndRegex, startIndex, &endMatch);
-        int commentLength = 0;
+    bool onlyLeadingWhitespace = (i == 0);
 
-        if (endIndex == -1) {
-            setCurrentBlockState(1);
-            commentLength = text.length() - startIndex;
-        } else {
-            commentLength = endIndex - startIndex + endMatch.capturedLength();
+    while (i < len) {
+        const QChar ch = text.at(i);
+
+        // Quoted strings ("..." or '...') — only format when a matching closing quote exists on the line
+        if (ch == QLatin1Char('"') || ch == QLatin1Char('\'')) {
+            onlyLeadingWhitespace = false;
+            int j = i + 1;
+            bool closed = false;
+            while (j < len) {
+                if (text.at(j) == QLatin1Char('\\')) {
+                    j += 2; // Skip escaped character
+                    continue;
+                }
+                if (text.at(j) == ch) {
+                    closed = true;
+                    break;
+                }
+                ++j;
+            }
+            if (closed) {
+                setFormat(i, j - i + 1, m_stringFormat);
+                i = j + 1;
+                continue;
+            }
+            ++i;
+            continue;
         }
 
-        setFormat(startIndex, commentLength, m_multiLineCommentFormat);
-        startIndex = text.indexOf(m_commentStartRegex, startIndex + commentLength);
+        // C/C++ single-line comment (//...) and multi-line comment (/* ... */)
+        if (ch == QLatin1Char('/') && i + 1 < len) {
+            const QChar next = text.at(i + 1);
+            if (next == QLatin1Char('/')) {
+                setFormat(i, len - i, m_singleLineCommentFormat);
+                break;
+            }
+            if (next == QLatin1Char('*')) {
+                const int endIdx = text.indexOf(QLatin1String("*/"), i + 2);
+                if (endIdx < 0) {
+                    setFormat(i, len - i, m_multiLineCommentFormat);
+                    setCurrentBlockState(1);
+                    break;
+                }
+                setFormat(i, endIdx + 2 - i, m_multiLineCommentFormat);
+                i = endIdx + 2;
+                onlyLeadingWhitespace = false;
+                continue;
+            }
+        }
+
+        // Hash: C/C++ preprocessor directive at line start vs Python/Shell/YAML comment
+        if (ch == QLatin1Char('#')) {
+            if (onlyLeadingWhitespace) {
+                const int dirLen = matchCppPreprocessorDirective(text, i);
+                if (dirLen > 0) {
+                    setFormat(i, dirLen, m_preprocessorFormat);
+                    i += dirLen;
+                    onlyLeadingWhitespace = false;
+                    continue;
+                }
+            }
+            setFormat(i, len - i, m_singleLineCommentFormat);
+            break;
+        }
+
+        // SQL / Lua single-line comment (-- followed by whitespace, '-', or EOL, avoiding C++ i-- / --i)
+        if (ch == QLatin1Char('-') && i + 1 < len && text.at(i + 1) == QLatin1Char('-')) {
+            if (i + 2 == len || text.at(i + 2).isSpace() || text.at(i + 2) == QLatin1Char('-')) {
+                setFormat(i, len - i, m_singleLineCommentFormat);
+                break;
+            }
+        }
+
+        if (!ch.isSpace()) {
+            onlyLeadingWhitespace = false;
+        }
+        ++i;
     }
 }

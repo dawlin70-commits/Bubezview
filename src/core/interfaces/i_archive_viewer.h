@@ -157,6 +157,22 @@ public:
      */
     virtual void filterEntries(const QString &pattern) { Q_UNUSED(pattern); }
 
+    /**
+     * @brief Switches between classic Tree/List view (false) and Folder-style Grid/Icon view (true).
+     */
+    virtual void setGridViewMode(bool grid) { Q_UNUSED(grid); }
+
+    /**
+     * @brief Returns true if the Folder-style Grid/Icon view is currently active.
+     */
+    virtual bool isGridViewMode() const { return false; }
+
+    /**
+     * @brief Navigates up one directory level inside the archive Grid view.
+     * @return True if navigated up from a subfolder; false if already at the archive root.
+     */
+    virtual bool navigateGridUp() { return false; }
+
 protected:
     std::function<void(const QString&, const QString&, const QString&)> m_filePreviewCallback;
     std::function<void(const QString&, int, qint64)> m_archiveLoadedCallback;

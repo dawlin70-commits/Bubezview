@@ -316,34 +316,25 @@ check_build_tools() {
                 check_pkg_dev "Qt6Core" || missing_libs+=("qt6-base-dev" "qt6-base-dev-tools")
                 check_pkg_dev "Qt6Svg" || missing_libs+=("qt6-svg-dev")
                 check_pkg_dev "Qt6Multimedia" || missing_libs+=("qt6-multimedia-dev")
-                check_pkg_dev "poppler-qt6" || missing_libs+=("libpoppler-qt6-dev")
-                check_pkg_dev "libqrencode" || missing_libs+=("libqrencode-dev")
-                check_pkg_dev "libarchive" || missing_libs+=("libarchive-dev")
                 ;;
             pacman)
                 check_pkg_dev "Qt6Core" || missing_libs+=("qt6-base")
                 check_pkg_dev "Qt6Svg" || missing_libs+=("qt6-svg")
                 check_pkg_dev "Qt6Multimedia" || missing_libs+=("qt6-multimedia")
-                check_pkg_dev "poppler-qt6" || missing_libs+=("poppler-qt6")
-                check_pkg_dev "libqrencode" || missing_libs+=("qrencode")
-                check_pkg_dev "libarchive" || missing_libs+=("libarchive")
                 ;;
             dnf)
                 check_pkg_dev "Qt6Core" || missing_libs+=("qt6-qtbase-devel")
                 check_pkg_dev "Qt6Svg" || missing_libs+=("qt6-qtsvg-devel")
                 check_pkg_dev "Qt6Multimedia" || missing_libs+=("qt6-qtmultimedia-devel")
-                check_pkg_dev "poppler-qt6" || missing_libs+=("poppler-qt6-devel")
-                check_pkg_dev "libqrencode" || missing_libs+=("qrencode-devel")
-                check_pkg_dev "libarchive" || missing_libs+=("libarchive-devel")
                 ;;
         esac
     else
         if [ "$PM" = "apt" ]; then
-            missing_libs+=("qt6-base-dev" "qt6-base-dev-tools" "qt6-svg-dev" "qt6-multimedia-dev" "libpoppler-qt6-dev" "libqrencode-dev" "libarchive-dev")
+            missing_libs+=("qt6-base-dev" "qt6-base-dev-tools" "qt6-svg-dev" "qt6-multimedia-dev")
         elif [ "$PM" = "pacman" ]; then
-            missing_libs+=("qt6-base" "qt6-svg" "qt6-multimedia" "poppler-qt6" "qrencode" "libarchive")
+            missing_libs+=("qt6-base" "qt6-svg" "qt6-multimedia")
         elif [ "$PM" = "dnf" ]; then
-            missing_libs+=("qt6-qtbase-devel" "qt6-qtsvg-devel" "qt6-qtmultimedia-devel" "poppler-qt6-devel" "qrencode-devel" "libarchive-devel")
+            missing_libs+=("qt6-qtbase-devel" "qt6-qtsvg-devel" "qt6-qtmultimedia-devel")
         fi
     fi
 
@@ -1336,8 +1327,19 @@ DESKTOP_EOF
     fi
 
     # Avvia direttamente BubezView per procedere con il Setup / First Run Wizard
+    # Chiude eventuali vecchie istanze standby/previewer e avvia in una nuova sessione
+    # completamente distaccata dal terminale (evita SIGHUP alla chiusura di Install.sh).
     echo -e "${BLUE}[*] Avvio di $APP_NAME...${NC}"
-    "$user_bin/$APP_ID" >/dev/null 2>&1 &
+    killall -q bubezview 2>/dev/null || true
+    sleep 0.2
+    if command -v setsid >/dev/null 2>&1; then
+        setsid -f "$user_bin/$APP_ID" </dev/null >/dev/null 2>&1 || \
+            nohup "$user_bin/$APP_ID" </dev/null >/dev/null 2>&1 &
+    else
+        nohup "$user_bin/$APP_ID" </dev/null >/dev/null 2>&1 &
+    fi
+    disown 2>/dev/null || true
+    sleep 0.4
 }
 
 main "$@"

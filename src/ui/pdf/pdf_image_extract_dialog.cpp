@@ -9,7 +9,6 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QFileDialog>
-#include <QMessageBox>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QProcess>
@@ -453,9 +452,9 @@ void PdfImageExtractDialog::onSaveCurrentAs()
     }
 
     if (ok) {
-        QMessageBox::information(this, tr("Image Saved"), tr("Image successfully saved to:\n%1").arg(savePath));
+        FramelessDialog::showMessage(this, tr("Image Saved"), tr("Image successfully saved to:\n%1").arg(savePath), MessageSeverity::Info);
     } else {
-        QMessageBox::warning(this, tr("Save Error"), tr("Failed to save image to:\n%1").arg(savePath));
+        FramelessDialog::showMessage(this, tr("Save Error"), tr("Failed to save image to:\n%1").arg(savePath), MessageSeverity::Warning);
     }
 }
 
@@ -472,19 +471,27 @@ void PdfImageExtractDialog::onSaveSelected()
     }
 
     if (selectedIndices.isEmpty()) {
-        QMessageBox::information(this, tr("No Selection"), tr("Please select at least one image to export."));
+        FramelessDialog::showMessage(this, tr("No Selection"), tr("Please select at least one image to export."), MessageSeverity::Info);
         return;
     }
 
     QFileInfo pdfFi(m_pdfPath);
-    QString defaultDir = pdfFi.dir().filePath(pdfFi.completeBaseName() + "_images");
-    QString targetDir = QFileDialog::getExistingDirectory(
+    const QString parentDir = pdfFi.dir().absolutePath();
+    const QString subFolderName = pdfFi.completeBaseName() + QStringLiteral("_images");
+    QString pickedDir = QFileDialog::getExistingDirectory(
         this,
         tr("Select Destination Directory for Extracted Images"),
-        defaultDir
+        parentDir
     );
 
-    if (targetDir.isEmpty()) return;
+    if (pickedDir.isEmpty()) return;
+
+    // Automatically organize extracted images into a dedicated <PDF>_images subfolder
+    // unless the user already selected or created a folder with that name.
+    QString targetDir = pickedDir;
+    if (QFileInfo(pickedDir).fileName().compare(subFolderName, Qt::CaseInsensitive) != 0) {
+        targetDir = QDir(pickedDir).filePath(subFolderName);
+    }
 
     QDir().mkpath(targetDir);
     int savedCount = 0;
@@ -508,17 +515,19 @@ void PdfImageExtractDialog::onSaveSelected()
     }
 
     if (savedCount > 0) {
-        QMessageBox::information(
+        FramelessDialog::showMessage(
             this,
             tr("Export Complete"),
-            tr("Successfully exported %1 image(s) to:\n%2").arg(savedCount).arg(targetDir)
+            tr("Successfully exported %1 image(s) to:\n%2").arg(savedCount).arg(targetDir),
+            MessageSeverity::Info
         );
         accept();
     } else {
-        QMessageBox::warning(
+        FramelessDialog::showMessage(
             this,
             tr("Export Failed"),
-            tr("Could not write images to the selected directory.")
+            tr("Could not write images to the selected directory."),
+            MessageSeverity::Warning
         );
     }
 }

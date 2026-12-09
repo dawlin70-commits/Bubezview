@@ -12,6 +12,10 @@
 #include <QGuiApplication>
 #include <QApplication>
 #include <QIcon>
+#include <QAbstractItemView>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QTextDocument>
 
 FramelessDialog::FramelessDialog(QWidget *parent)
     : QDialog(parent)
@@ -148,9 +152,11 @@ void FramelessDialog::updateThemeStyles()
                 m_btnTitleClose->setStyleSheet(
                     "QPushButton {"
                     "  background: rgba(255, 255, 255, 0.08);"
-                    "  color: #d1d5db;"
+                    "  color: #e5e7eb;"
                     "  border: 1px solid rgba(255, 255, 255, 0.14);"
                     "  border-radius: 13px;"
+                    "  padding: 0px;"
+                    "  margin: 0px;"
                     "  font-size: 12px;"
                     "  font-weight: bold;"
                     "}"
@@ -173,10 +179,12 @@ void FramelessDialog::updateThemeStyles()
             if (m_btnTitleClose) {
                 m_btnTitleClose->setStyleSheet(
                     "QPushButton {"
-                    "  background: rgba(255, 255, 255, 0.06);"
-                    "  color: #9ca3af;"
-                    "  border: 1px solid rgba(255, 255, 255, 0.10);"
+                    "  background: rgba(255, 255, 255, 0.08);"
+                    "  color: #cbd5e1;"
+                    "  border: 1px solid rgba(255, 255, 255, 0.12);"
                     "  border-radius: 13px;"
+                    "  padding: 0px;"
+                    "  margin: 0px;"
                     "  font-size: 12px;"
                     "  font-weight: bold;"
                     "}"
@@ -199,10 +207,12 @@ void FramelessDialog::updateThemeStyles()
             if (m_btnTitleClose) {
                 m_btnTitleClose->setStyleSheet(
                     "QPushButton {"
-                    "  background: rgba(0, 0, 0, 0.05);"
-                    "  color: #64748b;"
-                    "  border: 1px solid rgba(0, 0, 0, 0.08);"
+                    "  background: rgba(0, 0, 0, 0.06);"
+                    "  color: #475569;"
+                    "  border: 1px solid rgba(0, 0, 0, 0.10);"
                     "  border-radius: 13px;"
+                    "  padding: 0px;"
+                    "  margin: 0px;"
                     "  font-size: 12px;"
                     "  font-weight: bold;"
                     "}"
@@ -439,4 +449,309 @@ bool FramelessDialog::eventFilter(QObject *watched, QEvent *event)
     }
 
     return QDialog::eventFilter(watched, event);
+}
+
+namespace {
+QLabel *buildMessageLabel(QWidget *parent, const QString &text, const QString &textColor)
+{
+    auto *lbl = new QLabel(parent);
+    lbl->setTextFormat(Qt::mightBeRichText(text) ? Qt::RichText : Qt::PlainText);
+    lbl->setText(text);
+    lbl->setWordWrap(true);
+    lbl->setOpenExternalLinks(true);
+    lbl->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    lbl->setStyleSheet(QStringLiteral(
+        "QLabel { color: %1; font-size: 13px; background: transparent; }"
+    ).arg(textColor));
+    return lbl;
+}
+
+QString primaryButtonStyle(bool destructive = false)
+{
+    if (destructive) {
+        return QStringLiteral(
+            "QPushButton { background: #ef4444; color: #ffffff; border: none; border-radius: 8px; padding: 6px 18px; font-weight: 600; font-size: 12.5px; }"
+            "QPushButton:hover { background: #dc2626; }"
+            "QPushButton:pressed { background: #b91c1c; }"
+        );
+    }
+    return QStringLiteral(
+        "QPushButton { background: #3b82f6; color: #ffffff; border: none; border-radius: 8px; padding: 6px 18px; font-weight: 600; font-size: 12.5px; }"
+        "QPushButton:hover { background: #2563eb; }"
+        "QPushButton:pressed { background: #1d4ed8; }"
+    );
+}
+
+QString secondaryButtonStyle(bool isLight)
+{
+    const QString bg = isLight ? QStringLiteral("rgba(15, 23, 42, 0.06)") : QStringLiteral("rgba(255, 255, 255, 0.08)");
+    const QString color = isLight ? QStringLiteral("#1e293b") : QStringLiteral("#e2e8f0");
+    const QString border = isLight ? QStringLiteral("rgba(148, 163, 184, 0.55)") : QStringLiteral("rgba(148, 163, 184, 0.28)");
+    const QString hover = isLight ? QStringLiteral("rgba(15, 23, 42, 0.12)") : QStringLiteral("rgba(255, 255, 255, 0.15)");
+    return QStringLiteral(
+        "QPushButton { background: %1; color: %2; border: 1px solid %3; border-radius: 8px; padding: 6px 16px; font-weight: 500; font-size: 12.5px; }"
+        "QPushButton:hover { background: %4; }"
+    ).arg(bg, color, border, hover);
+}
+} // namespace
+
+void FramelessDialog::showMessage(QWidget *parent,
+                                  const QString &title,
+                                  const QString &text,
+                                  MessageSeverity severity)
+{
+    FramelessDialog dlg(parent);
+    dlg.setDialogTitle(title);
+    dlg.setResizable(false);
+    dlg.setMinimumWidth(380);
+    dlg.setMaximumWidth(520);
+
+    const bool isLight = ThemeManager::isLight(ThemeManager::currentPreset());
+    const QString textColor = isLight ? QStringLiteral("#1e293b") : QStringLiteral("#e2e8f0");
+
+    QString badgeGlyph = QStringLiteral("ℹ");
+    QString badgeBg = isLight ? QStringLiteral("rgba(59, 130, 246, 0.14)") : QStringLiteral("rgba(59, 130, 246, 0.22)");
+    QString badgeFg = isLight ? QStringLiteral("#1d4ed8") : QStringLiteral("#60a5fa");
+    if (severity == MessageSeverity::Warning) {
+        badgeGlyph = QStringLiteral("⚠");
+        badgeBg = isLight ? QStringLiteral("rgba(245, 158, 11, 0.16)") : QStringLiteral("rgba(245, 158, 11, 0.22)");
+        badgeFg = isLight ? QStringLiteral("#b45309") : QStringLiteral("#fbbf24");
+    } else if (severity == MessageSeverity::Error) {
+        badgeGlyph = QStringLiteral("✕");
+        badgeBg = isLight ? QStringLiteral("rgba(239, 68, 68, 0.14)") : QStringLiteral("rgba(239, 68, 68, 0.22)");
+        badgeFg = isLight ? QStringLiteral("#b91c1c") : QStringLiteral("#f87171");
+    }
+
+    auto *bodyRow = new QHBoxLayout();
+    bodyRow->setContentsMargins(2, 4, 2, 6);
+    bodyRow->setSpacing(12);
+
+    auto *lblBadge = new QLabel(badgeGlyph, &dlg);
+    lblBadge->setFixedSize(34, 34);
+    lblBadge->setAlignment(Qt::AlignCenter);
+    lblBadge->setStyleSheet(QStringLiteral(
+        "QLabel { background: %1; color: %2; border-radius: 17px; font-size: 16px; font-weight: 700; }"
+    ).arg(badgeBg, badgeFg));
+    bodyRow->addWidget(lblBadge, 0, Qt::AlignTop);
+
+    QLabel *lblMsg = buildMessageLabel(&dlg, text, textColor);
+    bodyRow->addWidget(lblMsg, 1, Qt::AlignVCenter);
+    dlg.contentLayout()->addLayout(bodyRow);
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->setContentsMargins(0, 6, 0, 0);
+    btnRow->addStretch();
+
+    auto *btnOk = new QPushButton(tr("OK"), &dlg);
+    btnOk->setCursor(Qt::PointingHandCursor);
+    btnOk->setDefault(true);
+    btnOk->setStyleSheet(primaryButtonStyle(false));
+    connect(btnOk, &QPushButton::clicked, &dlg, &QDialog::accept);
+    btnRow->addWidget(btnOk);
+
+    dlg.contentLayout()->addLayout(btnRow);
+    dlg.adjustSize();
+    dlg.exec();
+}
+
+bool FramelessDialog::askConfirmation(QWidget *parent,
+                                      const QString &title,
+                                      const QString &text,
+                                      const QString &confirmText,
+                                      const QString &cancelText,
+                                      bool destructive)
+{
+    FramelessDialog dlg(parent);
+    dlg.setDialogTitle(title);
+    dlg.setResizable(false);
+    dlg.setMinimumWidth(400);
+    dlg.setMaximumWidth(540);
+
+    const bool isLight = ThemeManager::isLight(ThemeManager::currentPreset());
+    const QString textColor = isLight ? QStringLiteral("#1e293b") : QStringLiteral("#e2e8f0");
+
+    auto *bodyRow = new QHBoxLayout();
+    bodyRow->setContentsMargins(2, 4, 2, 6);
+    bodyRow->setSpacing(12);
+
+    auto *lblBadge = new QLabel(QStringLiteral("?"), &dlg);
+    lblBadge->setFixedSize(34, 34);
+    lblBadge->setAlignment(Qt::AlignCenter);
+    lblBadge->setStyleSheet(QStringLiteral(
+        "QLabel { background: %1; color: %2; border-radius: 17px; font-size: 16px; font-weight: 700; }"
+    ).arg(destructive
+              ? (isLight ? QStringLiteral("rgba(239, 68, 68, 0.14)") : QStringLiteral("rgba(239, 68, 68, 0.22)"))
+              : (isLight ? QStringLiteral("rgba(59, 130, 246, 0.14)") : QStringLiteral("rgba(59, 130, 246, 0.22)")),
+          destructive
+              ? (isLight ? QStringLiteral("#b91c1c") : QStringLiteral("#f87171"))
+              : (isLight ? QStringLiteral("#1d4ed8") : QStringLiteral("#60a5fa"))));
+    bodyRow->addWidget(lblBadge, 0, Qt::AlignTop);
+
+    QLabel *lblMsg = buildMessageLabel(&dlg, text, textColor);
+    bodyRow->addWidget(lblMsg, 1, Qt::AlignVCenter);
+    dlg.contentLayout()->addLayout(bodyRow);
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->setContentsMargins(0, 6, 0, 0);
+    btnRow->setSpacing(8);
+    btnRow->addStretch();
+
+    auto *btnCancel = new QPushButton(cancelText.isEmpty() ? tr("No") : cancelText, &dlg);
+    btnCancel->setCursor(Qt::PointingHandCursor);
+    btnCancel->setStyleSheet(secondaryButtonStyle(isLight));
+    connect(btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+    btnRow->addWidget(btnCancel);
+
+    auto *btnConfirm = new QPushButton(confirmText.isEmpty() ? tr("Yes") : confirmText, &dlg);
+    btnConfirm->setCursor(Qt::PointingHandCursor);
+    btnConfirm->setStyleSheet(primaryButtonStyle(destructive));
+    connect(btnConfirm, &QPushButton::clicked, &dlg, &QDialog::accept);
+    btnRow->addWidget(btnConfirm);
+
+    // Keep Enter mapped to the safe Cancel action for destructive prompts
+    QPushButton *defaultBtn = destructive ? btnCancel : btnConfirm;
+    defaultBtn->setDefault(true);
+    defaultBtn->setFocus();
+
+    dlg.contentLayout()->addLayout(btnRow);
+    dlg.adjustSize();
+    return dlg.exec() == QDialog::Accepted;
+}
+
+QString FramelessDialog::getTextInput(QWidget *parent,
+                                      const QString &title,
+                                      const QString &label,
+                                      const QString &defaultValue,
+                                      bool passwordMode,
+                                      bool *ok)
+{
+    FramelessDialog dlg(parent);
+    dlg.setDialogTitle(title);
+    dlg.setResizable(false);
+    dlg.setMinimumWidth(400);
+    dlg.setMaximumWidth(520);
+
+    const bool isLight = ThemeManager::isLight(ThemeManager::currentPreset());
+    const QString textColor = isLight ? QStringLiteral("#1e293b") : QStringLiteral("#e2e8f0");
+    const QString inputBg = isLight ? QStringLiteral("#ffffff") : QStringLiteral("rgba(15, 23, 42, 0.72)");
+    const QString inputBorder = isLight ? QStringLiteral("rgba(148, 163, 184, 0.55)") : QStringLiteral("rgba(148, 163, 184, 0.28)");
+
+    QLabel *lblPrompt = buildMessageLabel(&dlg, label, textColor);
+    dlg.contentLayout()->addWidget(lblPrompt);
+
+    auto *edit = new QLineEdit(&dlg);
+    edit->setText(defaultValue);
+    edit->setEchoMode(passwordMode ? QLineEdit::Password : QLineEdit::Normal);
+    edit->setMinimumHeight(34);
+    edit->setStyleSheet(QStringLiteral(
+        "QLineEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 8px; padding: 4px 10px; font-size: 13px; }"
+        "QLineEdit:focus { border: 1.5px solid #3b82f6; }"
+    ).arg(inputBg, textColor, inputBorder));
+    edit->selectAll();
+    connect(edit, &QLineEdit::returnPressed, &dlg, &QDialog::accept);
+    dlg.contentLayout()->addWidget(edit);
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->setContentsMargins(0, 6, 0, 0);
+    btnRow->setSpacing(8);
+    btnRow->addStretch();
+
+    auto *btnCancel = new QPushButton(tr("Cancel"), &dlg);
+    btnCancel->setCursor(Qt::PointingHandCursor);
+    btnCancel->setStyleSheet(secondaryButtonStyle(isLight));
+    connect(btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+    btnRow->addWidget(btnCancel);
+
+    auto *btnOk = new QPushButton(tr("OK"), &dlg);
+    btnOk->setCursor(Qt::PointingHandCursor);
+    btnOk->setDefault(true);
+    btnOk->setStyleSheet(primaryButtonStyle(false));
+    connect(btnOk, &QPushButton::clicked, &dlg, &QDialog::accept);
+    btnRow->addWidget(btnOk);
+
+    dlg.contentLayout()->addLayout(btnRow);
+    dlg.adjustSize();
+    edit->setFocus();
+
+    const bool accepted = (dlg.exec() == QDialog::Accepted);
+    if (ok) {
+        *ok = accepted;
+    }
+    return accepted ? edit->text() : QString();
+}
+
+QString FramelessDialog::getItemSelection(QWidget *parent,
+                                          const QString &title,
+                                          const QString &label,
+                                          const QStringList &items,
+                                          int currentIndex,
+                                          bool *ok)
+{
+    FramelessDialog dlg(parent);
+    dlg.setDialogTitle(title);
+    dlg.setResizable(false);
+    dlg.setMinimumWidth(440);
+    dlg.setMaximumWidth(600);
+
+    const bool isLight = ThemeManager::isLight(ThemeManager::currentPreset());
+    const QString textColor = isLight ? QStringLiteral("#1e293b") : QStringLiteral("#e2e8f0");
+    const QString inputBg = isLight ? QStringLiteral("#ffffff") : QStringLiteral("rgba(15, 23, 42, 0.72)");
+    const QString inputBorder = isLight ? QStringLiteral("rgba(148, 163, 184, 0.55)") : QStringLiteral("rgba(148, 163, 184, 0.28)");
+    const QString popupBg = isLight ? QStringLiteral("#ffffff") : QStringLiteral("#1e293b");
+
+    QLabel *lblPrompt = buildMessageLabel(&dlg, label, textColor);
+    dlg.contentLayout()->addWidget(lblPrompt);
+
+    auto *combo = new QComboBox(&dlg);
+    combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    combo->setMinimumContentsLength(36);
+    combo->addItems(items);
+    for (int i = 0; i < items.size(); ++i) {
+        combo->setItemData(i, items[i], Qt::ToolTipRole);
+    }
+    if (!items.isEmpty()) {
+        combo->setCurrentIndex(qBound(0, currentIndex, items.size() - 1));
+    }
+    combo->setMinimumHeight(34);
+    combo->setMaximumWidth(560);
+    if (auto *v = combo->view()) {
+        v->setTextElideMode(Qt::ElideRight);
+        v->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        v->setMaximumWidth(560);
+    }
+    combo->setStyleSheet(QStringLiteral(
+        "QComboBox { background: %1; color: %2; border: 1px solid %3; border-radius: 8px; padding: 4px 10px; font-size: 13px; }"
+        "QComboBox:focus { border: 1.5px solid #3b82f6; }"
+        "QComboBox::drop-down { border: none; width: 24px; }"
+        "QComboBox QAbstractItemView { background: %4; color: %2; selection-background-color: #2563eb; selection-color: #ffffff; }"
+    ).arg(inputBg, textColor, inputBorder, popupBg));
+    dlg.contentLayout()->addWidget(combo);
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->setContentsMargins(0, 6, 0, 0);
+    btnRow->setSpacing(8);
+    btnRow->addStretch();
+
+    auto *btnCancel = new QPushButton(tr("Cancel"), &dlg);
+    btnCancel->setCursor(Qt::PointingHandCursor);
+    btnCancel->setStyleSheet(secondaryButtonStyle(isLight));
+    connect(btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+    btnRow->addWidget(btnCancel);
+
+    auto *btnOk = new QPushButton(tr("OK"), &dlg);
+    btnOk->setCursor(Qt::PointingHandCursor);
+    btnOk->setDefault(true);
+    btnOk->setStyleSheet(primaryButtonStyle(false));
+    connect(btnOk, &QPushButton::clicked, &dlg, &QDialog::accept);
+    btnRow->addWidget(btnOk);
+
+    dlg.contentLayout()->addLayout(btnRow);
+    dlg.adjustSize();
+    combo->setFocus();
+
+    const bool accepted = (dlg.exec() == QDialog::Accepted);
+    if (ok) {
+        *ok = accepted;
+    }
+    return accepted ? combo->currentText() : QString();
 }

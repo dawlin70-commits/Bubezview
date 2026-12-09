@@ -14,7 +14,6 @@
 #include <QPushButton>
 #include <QProgressBar>
 #include <QFileDialog>
-#include <QMessageBox>
 #include <QProcess>
 #include <QFileInfo>
 #include <QStandardPaths>
@@ -160,33 +159,31 @@ void PdfRepairDialog::onStartRepair()
     QString outPath = m_editOutput->text().trimmed();
 
     if (inPath.isEmpty() || !QFile::exists(inPath)) {
-        QMessageBox::warning(this, tr("Missing Input File"), tr("Please select an existing PDF file to repair."));
+        FramelessDialog::showMessage(this, tr("Missing Input File"), tr("Please select an existing PDF file to repair."), MessageSeverity::Warning);
         return;
     }
 
     if (outPath.isEmpty()) {
-        QMessageBox::warning(this, tr("Missing Destination"), tr("Please specify a target destination path for the repaired PDF."));
+        FramelessDialog::showMessage(this, tr("Missing Destination"), tr("Please specify a target destination path for the repaired PDF."), MessageSeverity::Warning);
         return;
     }
 
     if (QFileInfo(inPath).absoluteFilePath() == QFileInfo(outPath).absoluteFilePath()) {
-        QMessageBox::warning(
+        FramelessDialog::showMessage(
             this,
             tr("Invalid Target Path"),
-            tr("The target file must be different from the source file to prevent data loss in case of corruption.")
+            tr("The target file must be different from the source file to prevent data loss in case of corruption."),
+            MessageSeverity::Warning
         );
         return;
     }
 
     QString qpdfExe = BuildConfig::qpdfExecutable();
     if (qpdfExe.isEmpty()) {
-        QMessageBox::StandardButton ask = QMessageBox::question(
-            this,
-            tr("QPDF Not Installed"),
-            tr("The PDF recovery module requires the system utility <b>qpdf</b>.<br>Would you like to install it now?"),
-            QMessageBox::Yes | QMessageBox::No
-        );
-        if (ask == QMessageBox::Yes) {
+        if (FramelessDialog::askConfirmation(
+                this,
+                tr("QPDF Not Installed"),
+                tr("The PDF recovery module requires the system utility <b>qpdf</b>.<br>Would you like to install it now?"))) {
             if (PackageManagerHelper::installComponentInteractive("qpdf", this)) {
                 qpdfExe = BuildConfig::qpdfExecutable();
             }
@@ -224,26 +221,23 @@ void PdfRepairDialog::onStartRepair()
         m_lblStatus->setText(tr("🟢 PDF repaired successfully!"));
         emit fileRepaired(outPath);
 
-        QMessageBox::StandardButton openNow = QMessageBox::question(
-            this,
-            tr("Repair Succeeded"),
-            tr("<p>The PDF file has been successfully repaired and saved to:</p>"
-               "<p><b>%1</b></p>"
-               "<p>Would you like to open it now in BubezView?</p>").arg(outPath.toHtmlEscaped()),
-            QMessageBox::Yes | QMessageBox::No,
-            QMessageBox::Yes
-        );
-        if (openNow == QMessageBox::Yes) {
+        if (FramelessDialog::askConfirmation(
+                this,
+                tr("Repair Succeeded"),
+                tr("<p>The PDF file has been successfully repaired and saved to:</p>"
+                   "<p><b>%1</b></p>"
+                   "<p>Would you like to open it now in BubezView?</p>").arg(outPath.toHtmlEscaped()))) {
             accept();
         }
     } else {
         m_lblStatus->setStyleSheet("font-size: 11px; color: #dc2626; font-weight: bold; padding: 4px;");
         m_lblStatus->setText(tr("❌ Repair failed or document unrecoverable."));
-        QMessageBox::critical(
+        FramelessDialog::showMessage(
             this,
             tr("Repair Failed"),
             tr("<p>QPDF was unable to reconstruct the structure of this document.</p>"
-               "<p><i>Diagnostic detail:</i><br><code>%1</code></p>").arg(stdErr.isEmpty() ? tr("File severely truncated or unreadable.") : stdErr.toHtmlEscaped())
+               "<p><i>Diagnostic detail:</i><br><code>%1</code></p>").arg(stdErr.isEmpty() ? tr("File severely truncated or unreadable.") : stdErr.toHtmlEscaped()),
+            MessageSeverity::Error
         );
     }
 }

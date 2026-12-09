@@ -12,11 +12,19 @@
 SmoothWaveformScrubber::SmoothWaveformScrubber(QWidget *parent)
     : QWidget(parent)
     , m_peaks(makeDefaultEnvelope(110))
+    , m_aliveFlag(std::make_shared<std::atomic<bool>>(true))
 {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setMinimumHeight(34);
     setCursor(Qt::PointingHandCursor);
     setMouseTracking(true);
+}
+
+SmoothWaveformScrubber::~SmoothWaveformScrubber()
+{
+    if (m_aliveFlag) {
+        m_aliveFlag->store(false, std::memory_order_release);
+    }
 }
 
 QVector<float> SmoothWaveformScrubber::makeDefaultEnvelope(int count)
@@ -45,13 +53,17 @@ void SmoothWaveformScrubber::loadAudioWaveform(const QString &filePath)
 
     if (filePath.isEmpty()) return;
 
+    std::shared_ptr<std::atomic<bool>> alive = m_aliveFlag;
     QPointer<SmoothWaveformScrubber> guard(this);
     QString targetPath = filePath;
-    QThreadPool::globalInstance()->start([guard, targetPath]() {
-        if (!guard || guard->m_currentFilePath != targetPath) {
+    QThreadPool::globalInstance()->start([alive, guard, targetPath]() {
+        if (!alive || !alive->load(std::memory_order_acquire)) {
             return;
         }
         QVector<float> rawPeaks = AudioProcessor::generateWaveformPeaks(targetPath, 110);
+        if (!alive->load(std::memory_order_acquire)) {
+            return;
+        }
         // Check if real non-flat peaks were extracted
         float maxPeak = 0.0f;
         for (float v : rawPeaks) {
@@ -84,12 +96,19 @@ void SmoothWaveformScrubber::loadAudioWaveform(const QString &filePath)
             smoothed[i] = std::clamp(val, 0.12f, 1.0f);
         }
 
-        QMetaObject::invokeMethod(qApp, [guard, targetPath, smoothed]() {
-            if (guard && guard->m_currentFilePath == targetPath) {
+        if (!alive->load(std::memory_order_acquire)) {
+            return;
+        }
+        QCoreApplication *app = QCoreApplication::instance();
+        if (!app) {
+            return;
+        }
+        QMetaObject::invokeMethod(app, [alive, guard, targetPath, smoothed]() {
+            if (alive->load(std::memory_order_acquire) && guard && guard->m_currentFilePath == targetPath) {
                 guard->m_peaks = smoothed;
                 guard->update();
             }
-        });
+        }, Qt::QueuedConnection);
     });
 }
 

@@ -10,8 +10,6 @@
 #include <QPointer>
 #include <QDialog>
 #include <mpv/client.h>
-#include "mpv_video_widget.h"
-#include "equalizer_widget.h"
 #include "core/audio/audio_processor.h"
 #include <QListWidget>
 #include <QLineEdit>
@@ -21,13 +19,11 @@
 #include <QCheckBox>
 
 /**
- * @brief Universal high-performance audio and video playback widget utilizing libmpv.
+ * @brief High-performance audio-only playback & Audio Studio widget utilizing libmpv.
  *
- * Automatically detects whether media is audio-only or contains a video stream,
- * provides hardware-accelerated (GPU) video rendering via MpvVideoWidget (OpenGL),
- * high-fidelity 64-bit float audio playback with SoX resampling, and complete playback
- * controls (play/pause, seek slider, timestamp, volume, speed, loop, track and subtitle selection).
- * Also integrates quick Swiss-knife audio tools (Trim, Tag editor, Audio extraction).
+ * Provides high-fidelity 64-bit float audio playback with 28-bit libsoxr resampling,
+ * vinyl cover art, waveform scrubber, tracklist drawer, and the integrated Audio Studio
+ * (Trim, Filters, Pitch/Channels, 10-band Equalizer, Export & Save).
  */
 #include "core/interfaces/i_media_viewer.h"
 
@@ -102,31 +98,13 @@ public:
      * @brief Checks if media is currently playing.
      * @return True if actively playing, false if paused or stopped.
      */
-    bool isPlaying() const { return m_isPlaying; }
+    bool isPlaying() const override { return m_isPlaying; }
 
     /**
-     * @brief Checks if audiophile Bit-Perfect mode is enabled.
-     * @return True if Bit-Perfect mode is active.
+     * @brief Sets whether the next loadFile() call should start playback automatically.
+     * @param autoPlay True to start playing on the next load; false to load paused.
      */
-    bool isBitPerfect() const { return m_isBitPerfect; }
-
-    /**
-     * @brief Gets the current audio output device identifier.
-     * @return Audio output endpoint string (e.g., "auto" or "alsa/...").
-     */
-    QString currentAudioDevice() const { return m_currentAudioDevice; }
-
-    /**
-     * @brief Restarts PipeWire/WirePlumber user services to immediately release ALSA endpoints and unblock mixer.
-     */
-    static void resetAudioMixer();
-    void resetMixer() override { resetAudioMixer(); }
-
-    /**
-     * @brief Requests PipeWire / WirePlumber to release ALSA hardware endpoints via FreeDesktop ReserveDevice1 DBus protocol.
-     * @param cardIndex Specific ALSA card index to release, or -1 for all sound cards.
-     */
-    static void requestAlsaDeviceRelease(int cardIndex = -1);
+    void setAutoPlayNextLoad(bool autoPlay) override { m_autoPlayNextLoad = autoPlay; }
 
     /**
      * @brief Gets the audio title currently displayed in the audio cover widget.
@@ -200,6 +178,11 @@ public slots:
      * @brief Opens the Audio Tag & Metadata editor dialog or switches to Tags workspace.
      */
     void openAudioTagDialog() override;
+    void undoActiveWorkspace() override;
+    void resetAudioStudioEdits() override;
+    bool hasAudioStudioModifications() const override;
+    bool saveAudioStudio() override;
+    bool saveAsAudioStudio() override;
 
     /**
      * @brief Toggles the collapsible audio tracklist drawer.
@@ -212,36 +195,9 @@ public slots:
     void updateTracklistDrawer();
 
     /**
-     * @brief Applies channel mode routing (Stereo, Mono, Swap, Karaoke).
-     */
-    void applyChannelMode(ChannelMode mode);
-
-    /**
      * @brief Extracts audio track from the current video file.
      */
-    void extractAudioTrack();
-
-    /**
-     * @brief Toggles audiophile Bit-Perfect playback mode.
-     */
-    void toggleBitPerfect();
-
-    /**
-     * @brief Enables or disables Bit-Perfect mode.
-     * @param enabled True to enable Bit-Perfect stream pass-through.
-     */
-    void setBitPerfect(bool enabled);
-
-    /**
-     * @brief Displays the audio output device selection popup menu (Direct ALSA / PipeWire).
-     */
-    void showAudioDeviceMenu();
-
-    /**
-     * @brief Selects the active audio output endpoint.
-     * @param deviceName mpv audio-device string or "auto".
-     */
-    void selectAudioDevice(const QString &deviceName);
+    void extractAudioTrack() override {}
 
     /**
      * @brief Requests a seek to target position with optional throttling during drags.
@@ -309,31 +265,20 @@ private slots:
     void setPosition(int position);
     void applyVolume(int sliderValue);
     void showSpeedMenu();
-    void showAudioTracksMenu();
-    void showSubtitlesMenu();
     void processMpvEvents();
-    void onVideoContextReady();
 
 protected:
-    bool eventFilter(QObject *watched, QEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
 private:
     void setupUi();
     QString formatTime(qint64 ms) const;
     void executeSeek(qint64 targetMs, bool exact = false);
-    QString detectDefaultAlsaDevice();
     void updateLoopButtonStyle();
     void updateAutoAdvanceUi();
     void updatePlaybackStateUi(bool playing);
-    void updateBitPerfectUi();
-    void applyBitPerfectSettings();
-    void applyEqualizerSettings(const EqualizerPreset &preset, bool bypassed);
-    void updateAudioDeviceUi();
-    void applyAudioDeviceSettings(bool forceReload = false);
     void handleMpvPropertyChange(mpv_event_property *prop);
     void updateAudioBadgeAndCover();
-    void reloadCurrentTrack(int delayMs = -1);
     void scanAudioSiblings();
 
     void playNextTrack();
@@ -344,7 +289,6 @@ private:
     void loadWorkspaceMetadata(const QString &filePath);
 
     mpv_handle *m_mpv;
-    MpvVideoWidget *m_videoWidget;
 
     class QStackedWidget *m_audioStackedWidget = nullptr;
     QLabel *m_workspaceOverlay = nullptr;
@@ -367,30 +311,27 @@ private:
     QLabel *m_audioSpecsLabel = nullptr;
     QLabel *m_audioFileDetailsLabel = nullptr;
     QWidget *m_tagsBadgeContainer = nullptr;
-    QHBoxLayout *m_tagsBadgeLayout = nullptr;
+    QVBoxLayout *m_tagsBadgeLayout = nullptr;
+    QHBoxLayout *m_tagsBadgeRow1Layout = nullptr;
+    QHBoxLayout *m_tagsBadgeRow2Layout = nullptr;
+    QLabel *m_badgeTitle = nullptr;
+    QLabel *m_badgeArtist = nullptr;
+    QLabel *m_badgeAlbumArtist = nullptr;
     QLabel *m_badgeGenre = nullptr;
     QLabel *m_badgeTrack = nullptr;
     QLabel *m_badgeDate = nullptr;
     QLabel *m_badgeTech = nullptr;
-    QLabel *m_badgeComment = nullptr;
     StereoOscilloscopeWidget *m_audioOscilloscope = nullptr;
     bool m_isCompactAudioLayout = false;
 
-    // Embedded Full Audio Studio (Page 1: Trim, Filters, Pitch & Ch., Equalizer) & Album Tag Editor (Page 2: Tags)
+    // Embedded Full Audio Studio (Page 1: Trim, Filters, Pitch & Ch., Equalizer, Summary)
     AudioTrimDialog *m_embeddedTrimDialog = nullptr;
-    AudioTagDialog *m_embeddedTagDialog = nullptr;
-    EqualizerWidget *m_equalizerWidget = nullptr;
-    ChannelMode m_currentChannelMode = ChannelMode::Original;
 
     QWidget *m_controlsWidget;
     QFrame *m_waveformContainer;
     SmoothWaveformScrubber *m_waveformScrubber;
     QLabel *m_waveTimeLeftLabel;
     QLabel *m_waveTimeRightLabel;
-    QWidget *m_videoSliderWidget;
-    QSlider *m_sliderPosition;
-    QLabel *m_timeLeftLabel;
-    QLabel *m_timeRightLabel;
     QLabel *m_bottomTitleLabel;
     QLabel *m_bottomFileLabel;
     QPushButton *m_btnShuffle;
@@ -403,21 +344,13 @@ private:
     QPushButton *m_btnVolume;
     QSlider *m_sliderVolume;
     QPushButton *m_btnSpeed;
-    QPushButton *m_btnBitPerfect;
-    QPushButton *m_btnAudioDevice;
-    QPushButton *m_btnAudioTracks;
-    QPushButton *m_btnSubtitles;
     QPushButton *m_btnTrim;
     QPushButton *m_btnTags;
     QPushButton *m_btnEqualizer;
-    QPushButton *m_btnExtractAudio;
     QPushButton *m_btnTracklist = nullptr;
     QFrame *m_tracklistDrawer = nullptr;
     QListWidget *m_tracklistWidget = nullptr;
 
-    QPointer<QDialog> m_equalizerDialog;
-
-    QString m_pendingVideoFile;
     QString m_currentFilePath;
     QStringList m_siblingFiles;
     QStringList m_audioSiblingFiles;
@@ -431,12 +364,10 @@ private:
     bool m_isAutoAdvance;
     bool m_isShuffle;
     bool m_isPlaying;
-    bool m_isBitPerfect;
-    QString m_currentAudioDevice;
-    QString m_lastBitPerfectDevice;
     bool m_isUserSeeking;
     qint64 m_pendingSeekMs;
     QTimer *m_seekThrottleTimer;
-    QTimer *m_reloadTimer;
     bool m_isEditMode = false;
+    bool m_autoPlayNextLoad = false;
+    bool m_desiredPlayOnLoad = false;
 };

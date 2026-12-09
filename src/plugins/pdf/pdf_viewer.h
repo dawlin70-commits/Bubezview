@@ -9,13 +9,13 @@
 #include <QTemporaryDir>
 #include <memory>
 #include "pdf_page_widget.h"
+#include "pdf_crypto_signature_dialog.h"
 
 class QLabel;
 class QPushButton;
 class QToolButton;
 class QSpinBox;
 class QStackedWidget;
-class PdfStudioPanel;
 class PdfPageOrganizerWidget;
 class QGraphicsOpacityEffect;
 class QPropertyAnimation;
@@ -55,6 +55,9 @@ public:
      */
     bool loadFile(const QString &filePath) override { return loadFile(filePath, false); }
     bool loadFile(const QString &filePath, bool preserveHistory);
+    bool wasLastLoadCancelledByUser() const override { return m_lastLoadCancelledByUser; }
+    QString activePassword() const override { return m_activePassword; }
+    void setNextLoadPassword(const QString &password) override { m_nextLoadPassword = password; }
 
     /**
      * @brief Loads a pre-parsed Poppler document directly, optionally with a pre-rendered initial page image.
@@ -146,6 +149,7 @@ public:
     QImage renderCurrentPageForOcr(int dpi = 300) const;
 
     bool isModified() const { return m_isModified; }
+    void flushPendingEdits() override;
     void setModified(bool mod);
 
     /**
@@ -165,6 +169,8 @@ public:
      * @brief Shows document properties and metadata dialog.
      */
     void showDocumentInfo() override;
+    QList<QPair<QString, QString>> documentInfoFields() const override;
+    void setOnShowDocumentInfoRequested(std::function<void()> cb) override { m_showInfoCallback = std::move(cb); }
 
     /**
      * @brief Exports the currently viewed page to the given image or text format.
@@ -231,7 +237,6 @@ public slots:
     void openStudioPanel(int tabIndex = 0) override;
     void closeStudioPanel() override;
     bool isStudioPanelVisible() const override;
-    PdfStudioPanel *studioPanel() const { return m_studioPanel; }
 
     // PDF Annotation & Tool Launchers
     void startHighlighter(const QColor &color = QColor(255, 235, 59), double opacity = 0.40, bool isSpotlight = false) override;
@@ -239,6 +244,7 @@ public slots:
     void exitContinuousToolMode();
     void openTypewriterDialog();
     void openSignatureDialog();
+    void openSignatureDialogAt(int pageIndex, const QRectF &normalizedRect) override;
     void openCryptoSignatureDialog(int defaultTab = 0) override;
     void openInsertImageDialog();
     void openWatermarkDialog();
@@ -270,7 +276,6 @@ public slots:
     void organizerInsertBlank() override;
     void organizerAddPdf() override;
     void organizerReverse() override;
-    void organizerReset() override;
 
     QList<PdfHistoryStep> historySteps() const override;
     void restoreHistoryStep(int index) override;
@@ -284,6 +289,11 @@ public slots:
     void onEraseOriginalText(int pageIndex, const QRectF &pointRect, const QRectF &normalizedRect);
     void updateTextBgProperties(PdfTextBgMode mode, const QColor &color) override;
     void commitInPlaceTextEdit() override;
+    void setInsertedImageScale(int percent) override;
+    void fitInsertedImageToPage() override;
+    void smartFitInsertedImage() override;
+    void ocrInsertedImage() override;
+    void commitInsertedImage() override;
     void onSnapshotAreaSelected(const QRectF &pointRect);
     void onCutAreaRequested(const QRectF &pointRect);
     void onCopyAreaRequested(const QRectF &pointRect);
@@ -308,6 +318,11 @@ public slots:
      * @return True if a match was found; false otherwise.
      */
     bool findPrev(const QString &text, bool matchCase, bool *wrapped = nullptr);
+
+    /**
+     * @brief Clears active search state and removes visual match highlighting.
+     */
+    void clearSearch();
 
     /**
      * @brief Refreshes visual appearance and canvas styling based on the active ThemePreset.
@@ -362,6 +377,16 @@ signals:
     void scanTextRequested();
 
     /**
+     * @brief Emitted when signing is triggered from PdfPageWidget while not yet in Edit Mode.
+     */
+    void quickSignRequested();
+
+    /**
+     * @brief Emitted when a graphical or cryptographic signing session finishes or is cancelled.
+     */
+    void quickSignSessionEnded();
+
+    /**
      * @brief Emitted when OCR text scanning is requested on a specific cropped snippet image.
      */
     void scanSnippetRequested(const QImage &snippet);
@@ -381,13 +406,13 @@ private:
     void hidePageHud();
     void updateHudPosition();
 
-    void ensureStudioPanelCreated();
     bool handleViewportWheel(QWheelEvent *event, QObject *source);
     void prepareForManualZoom();
     void renderCurrentPage(int transitionDirection = 0, bool preserveScroll = false);
     void populateOutline();
     void buildOutlineBranch(QStandardItem *parentItem, const QVector<Poppler::OutlineItem> &items);
     void pushUndoState(const QString &description = QString());
+    bool restoreSnapshotFile(const QString &snapshotPath, int overrideTargetPage = -1, bool preserveScroll = true);
     void clearUndoRedoStacks();
     void resetDocument();
     void loadEmbeddedFonts();
@@ -398,7 +423,12 @@ private:
     std::unique_ptr<QTemporaryDir> m_tempFontDir;
     bool m_embeddedFontsLoaded = false;
     quint64 m_fontLoadGen = 0;
+    void scheduleSignatureBannerVerification();
     void verifyAndRefreshSignatureBanner();
+    QList<PdfDigitalSignatureInfo> m_cachedSignatures;
+    bool m_signaturesVerified = false;
+    bool m_isPlacingSignature = false;
+    quint64 m_sigVerifyGen = 0;
     QString currentDocumentSourcePath() const;
     QPixmap captureCurrentPageThumbnail() const;
 
@@ -419,8 +449,6 @@ private:
     QScrollArea *m_scrollArea;
     PdfPageOrganizerWidget *m_pageGridOrganizer = nullptr;
     PdfPageWidget *m_pageWidget;
-    PdfStudioPanel *m_studioPanel = nullptr;
-    bool m_studioPanelWasVisible = false;
 
     // Floating HUD Page Navigation Pill Overlay
     QWidget *m_pillContainer = nullptr;
@@ -458,6 +486,14 @@ private:
     qint64 m_lastWheelPageTime = 0;
     int m_lastWheelPageDir = 0;
     bool m_isEditMode = true;
+    bool m_lastLoadCancelledByUser = false;
+    QString m_activePassword;
+    QString m_nextLoadPassword;
+    int m_searchHighlightPage = -1;
+    int m_searchMatchIndex = -1;
+    QString m_lastSearchText;
+    bool m_lastSearchCase = false;
+    std::function<void()> m_showInfoCallback;
 };
 
 

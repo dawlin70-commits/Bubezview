@@ -12,6 +12,7 @@
 #include <QMap>
 #include <QSet>
 #include <atomic>
+#include <memory>
 
 class QLineEdit;
 class QComboBox;
@@ -31,6 +32,11 @@ class ThumbnailWorker : public QThread
 public:
     explicit ThumbnailWorker(const QStringList &filePaths, QObject *parent = nullptr);
     ~ThumbnailWorker() override;
+
+    /**
+     * @brief Signals the worker loop to abort without blocking the calling thread.
+     */
+    void cancel();
 
     /**
      * @brief Signals the worker loop to abort and waits for thread completion.
@@ -183,8 +189,9 @@ public:
     /**
      * @brief Toggles Folder Studio Edit Mode (loads bubez_folder.so lazily on demand).
      * @param editMode True to display Folder Studio; false to return to the gallery grid.
+     * @param suppressGalleryReload When true and @p editMode is false, defers reloading a dirty gallery (e.g. entering Studio Preview).
      */
-    void setEditMode(bool editMode);
+    void setEditMode(bool editMode, bool suppressGalleryReload = false);
 
     /**
      * @brief Returns whether Folder Studio Edit Mode is currently active.
@@ -238,6 +245,12 @@ signals:
      *                     (e.g. duplicate group items or currently filtered gallery files).
      */
     void filePreviewRequested(const QString &filePath, const QStringList &contextFiles = QStringList());
+
+    /**
+     * @brief Emitted when Folder Studio requests exiting Edit Mode and opening @p folderPath in the main viewer.
+     * @param folderPath Target folder path to display in normal gallery mode.
+     */
+    void studioOpenFolderRequested(const QString &folderPath);
 
     /**
      * @brief Emitted when a folder has finished scanning items.
@@ -310,6 +323,7 @@ private:
     QListWidget *m_listWidget;
 
     QPointer<ThumbnailWorker> m_worker;
+    QList<QPointer<ThumbnailWorker>> m_retiringWorkers;
     QHash<QString, QListWidgetItem*> m_pathToItem;
     QMap<QString, int> m_folderScrollPositions;
     QSet<QString> m_deepMatchedPaths;
@@ -318,10 +332,11 @@ private:
     QString m_currentFolder;
     QString m_cardHiddenForTransition;
     quint64 m_loadGeneration = 0;
-    std::atomic<quint64> m_deepFilterGeneration{0};
+    std::shared_ptr<std::atomic<quint64>> m_deepFilterGeneration = std::make_shared<std::atomic<quint64>>(0);
     bool m_showFolders = false;
     bool m_isEditMode = false;
-    int m_activeStudioTool = 0;
+    bool m_galleryDirtyInEditMode = false;
+    int m_activeStudioTool = 2; ///< Default to FolderStudioTool::TreeOrganizer (Organize)
     int m_itemCount;
     qint64 m_totalSize;
 };

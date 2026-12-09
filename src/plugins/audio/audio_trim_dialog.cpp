@@ -1,6 +1,7 @@
 #include "audio_trim_dialog.h"
 #include "audio_tag_dialog.h"
 #include "theme_manager.h"
+#include "vector_icons.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGridLayout>
@@ -8,6 +9,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QFileInfo>
@@ -15,661 +17,44 @@
 #include <QTabBar>
 #include <QAbstractItemView>
 #include <QAbstractSpinBox>
+#include <QPointer>
 #include <clocale>
 #include <cmath>
 #include <algorithm>
 
-// ============================================================================
-// WaveformWidget Implementation
-// ============================================================================
-WaveformWidget::WaveformWidget(QWidget *parent)
-    : QWidget(parent)
-    , m_startMs(0)
-    , m_endMs(0)
-    , m_totalMs(1)
-    , m_currentMs(0)
-    , m_draggingStart(false)
-    , m_draggingEnd(false)
-    , m_draggingRange(false)
-    , m_dragOriginX(0)
+namespace {
+/**
+ * @brief Draws a crisp vector start/end marker icon for trim point buttons.
+ * @param isStart True for Start [A] marker, false for End [B] marker.
+ * @param color Stroke and fill color.
+ * @return High-DPI QIcon.
+ */
+QIcon createTrimMarkerIcon(bool isStart, const QColor &color)
 {
-    setMinimumHeight(92);
-    setCursor(Qt::PointingHandCursor);
-}
-
-void WaveformWidget::setPeaks(const QVector<float> &peaks)
-{
-    m_peaks = peaks;
-    update();
-}
-
-void WaveformWidget::setSelection(qint64 startMs, qint64 endMs, qint64 totalMs)
-{
-    m_startMs = qBound<qint64>(0, startMs, totalMs);
-    m_endMs = qBound<qint64>(m_startMs, endMs, totalMs);
-    m_totalMs = qMax<qint64>(1, totalMs);
-    update();
-}
-
-void WaveformWidget::setCurrentPlayPosition(qint64 currentMs, qint64 totalMs)
-{
-    m_currentMs = currentMs;
-    m_totalMs = qMax<qint64>(1, totalMs);
-    update();
-}
-
-qint64 WaveformWidget::pixelToMs(int x) const
-{
-    if (width() <= 0) return 0;
-    double fraction = static_cast<double>(qBound(0, x, width())) / static_cast<double>(width());
-    return static_cast<qint64>(fraction * m_totalMs);
-}
-
-int WaveformWidget::msToPixel(qint64 ms) const
-{
-    if (m_totalMs <= 0) return 0;
-    double fraction = static_cast<double>(ms) / static_cast<double>(m_totalMs);
-    return static_cast<int>(fraction * width());
-}
-
-void WaveformWidget::paintEvent(QPaintEvent *)
-{
-    QPainter p(this);
+    QPixmap pix(32, 32);
+    pix.fill(Qt::transparent);
+    QPainter p(&pix);
     p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(color, 2.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(color);
 
-    int w = width();
-    int h = height();
-    int cy = h / 2;
-
-    ThemePreset preset = ThemeManager::currentPreset();
-    QColor canvasBg("#1a1d21");
-    QColor canvasBorder("#2a2f35");
-    QColor baselineColor("#2a2f35");
-    QColor barInactive("#47515f");
-    QColor barActive("#61afef");
-    QColor regionColor(97, 175, 239, 40);
-
-    if (preset == ThemePreset::BreezeDark) {
-        canvasBg = QColor("#151719");
-        canvasBorder = QColor("#23272b");
-        baselineColor = QColor("#23272b");
-        barInactive = QColor("#3e444b");
-        barActive = QColor("#3daee9");
-        regionColor = QColor(61, 174, 233, 40);
-    } else if (preset == ThemePreset::ModernLight) {
-        canvasBg = QColor("#ffffff");
-        canvasBorder = QColor("#d2d2d7");
-        baselineColor = QColor("#e5e5ea");
-        barInactive = QColor("#c7c7cc");
-        barActive = QColor("#007aff");
-        regionColor = QColor(0, 122, 255, 40);
-    } else if (preset == ThemePreset::BreezeLight) {
-        canvasBg = QColor("#fcfcfc");
-        canvasBorder = QColor("#bdc3c7");
-        baselineColor = QColor("#d8dbde");
-        barInactive = QColor("#bdc3c7");
-        barActive = QColor("#3daee9");
-        regionColor = QColor(61, 174, 233, 40);
-    }
-
-    // Background canvas with subtle rounded border
-    p.setPen(QPen(canvasBorder, 1));
-    p.setBrush(canvasBg);
-    p.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 6, 6);
-
-    int startX = msToPixel(m_startMs);
-    int endX = msToPixel(m_endMs);
-
-    // Selected region highlight with gradient
-    if (endX > startX) {
-        p.fillRect(QRect(startX, 1, endX - startX, h - 2), regionColor);
-    }
-
-    // Center baseline
-    p.setPen(QPen(baselineColor, 1));
-    p.drawLine(0, cy, w, cy);
-
-    // Render waveform bars
-    if (!m_peaks.isEmpty()) {
-        int count = m_peaks.size();
-        double barWidth = static_cast<double>(w) / static_cast<double>(count);
-        for (int i = 0; i < count; ++i) {
-            double bx = i * barWidth;
-            double barH = m_peaks[i] * (h - 24);
-            double y1 = cy - barH / 2.0;
-            double y2 = cy + barH / 2.0;
-
-            bool inRange = (bx >= startX && bx <= endX);
-            p.setPen(QPen(inRange ? barActive : barInactive, qMax(1.0, barWidth - 1.0)));
-            p.drawLine(QPointF(bx + barWidth / 2.0, y1), QPointF(bx + barWidth / 2.0, y2));
-        }
-    }
-
-    // Current playhead line
-    if (m_currentMs > 0 && m_currentMs <= m_totalMs) {
-        int playX = msToPixel(m_currentMs);
-        p.setPen(QPen(QColor("#ef4444"), 2));
-        p.drawLine(playX, 2, playX, h - 2);
-    }
-
-    // Marker [A
-    p.setPen(QPen(QColor("#10b981"), 2));
-    p.drawLine(startX, 0, startX, h);
-    p.setBrush(QColor("#10b981"));
-    QPolygon headA;
-    headA << QPoint(startX, 0) << QPoint(startX + 12, 0) << QPoint(startX, 16);
-    p.drawPolygon(headA);
-
-    // Marker B]
-    p.setPen(QPen(QColor("#f59e0b"), 2));
-    p.drawLine(endX, 0, endX, h);
-    p.setBrush(QColor("#f59e0b"));
-    QPolygon headB;
-    headB << QPoint(endX, 0) << QPoint(endX - 12, 0) << QPoint(endX, 16);
-    p.drawPolygon(headB);
-}
-
-void WaveformWidget::mousePressEvent(QMouseEvent *event)
-{
-    int x = event->pos().x();
-    int startX = msToPixel(m_startMs);
-    int endX = msToPixel(m_endMs);
-
-    if (std::abs(x - startX) <= 10) {
-        m_draggingStart = true;
-    } else if (std::abs(x - endX) <= 10) {
-        m_draggingEnd = true;
-    } else if (event->button() == Qt::LeftButton) {
-        qint64 clickedMs = pixelToMs(x);
-        emit seekRequested(clickedMs);
-    }
-}
-
-void WaveformWidget::mouseMoveEvent(QMouseEvent *event)
-{
-    int x = event->pos().x();
-    int startX = msToPixel(m_startMs);
-    int endX = msToPixel(m_endMs);
-
-    if (m_draggingStart) {
-        qint64 newStart = qBound<qint64>(0, pixelToMs(x), m_endMs - 100);
-        m_startMs = newStart;
-        emit rangeSelected(m_startMs, m_endMs);
-        update();
-    } else if (m_draggingEnd) {
-        qint64 newEnd = qBound<qint64>(m_startMs + 100, pixelToMs(x), m_totalMs);
-        m_endMs = newEnd;
-        emit rangeSelected(m_startMs, m_endMs);
-        update();
+    if (isStart) {
+        // Vertical bar on left + right-pointing bracket/arrow
+        p.drawLine(7, 6, 7, 26);
+        QPolygonF tri;
+        tri << QPointF(13, 9) << QPointF(25, 16) << QPointF(13, 23);
+        p.drawPolygon(tri);
     } else {
-        if (std::abs(x - startX) <= 10 || std::abs(x - endX) <= 10) {
-            setCursor(Qt::SizeHorCursor);
-        } else {
-            setCursor(Qt::PointingHandCursor);
-        }
+        // Left-pointing arrow + vertical bar on right
+        QPolygonF tri;
+        tri << QPointF(19, 9) << QPointF(7, 16) << QPointF(19, 23);
+        p.drawPolygon(tri);
+        p.drawLine(25, 6, 25, 26);
     }
+    return QIcon(pix);
 }
 
-void WaveformWidget::mouseReleaseEvent(QMouseEvent *)
-{
-    m_draggingStart = false;
-    m_draggingEnd = false;
-    m_draggingRange = false;
-}
-
-// ============================================================================
-// SpectrumWidget Implementation
-// ============================================================================
-SpectrumWidget::SpectrumWidget(QWidget *parent)
-    : QWidget(parent)
-    , m_lowCutHz(0)
-    , m_denoiseDb(0)
-    , m_dehumHz(0)
-    , m_voiceEnhance(false)
-    , m_deesser(false)
-    , m_voiceFreqHz(3000)
-    , m_voiceGainDb(3.5)
-    , m_deessFreqHz(6500)
-    , m_deessDepthDb(-6.0)
-    , m_highCutHz(0)
-    , m_isPlaying(false)
-    , m_activeDragNode(DragNode::None)
-{
-    m_realBands.fill(0.0f, 36);
-    setFixedHeight(150);
-    setMouseTracking(true);
-    setCursor(Qt::CrossCursor);
-    setToolTip(tr("Interactive 4-Node Acoustic Curve:\n• Drag Low-Cut (Blue) / High-Cut (Purple) horizontally\n• Drag Voice Presence (Green) and De-Esser (Yellow) in 2D (Frequency & Gain/Cut)"));
-}
-
-void SpectrumWidget::setFilterParameters(int lowCutHz, int denoiseDb, int dehumHz,
-                                         bool voiceEnhance, bool deesser,
-                                         int voiceFreqHz, double voiceGainDb,
-                                         int deessFreqHz, double deessDepthDb,
-                                         int highCutHz)
-{
-    m_lowCutHz = lowCutHz;
-    m_denoiseDb = denoiseDb;
-    m_dehumHz = dehumHz;
-    m_voiceEnhance = voiceEnhance;
-    m_deesser = deesser;
-    m_voiceFreqHz = voiceFreqHz;
-    m_voiceGainDb = voiceGainDb;
-    m_deessFreqHz = deessFreqHz;
-    m_deessDepthDb = deessDepthDb;
-    m_highCutHz = highCutHz;
-    update();
-}
-
-void SpectrumWidget::setSpectrumFftData(const QVector<float> &bands)
-{
-    if (bands.size() != m_realBands.size()) {
-        m_realBands.resize(bands.size());
-    }
-
-    // Apply smooth attack and gentle decay per band
-    for (int i = 0; i < bands.size(); ++i) {
-        float target = bands[i];
-        if (target > m_realBands[i]) {
-            m_realBands[i] = m_realBands[i] * 0.35f + target * 0.65f; // Fast attack
-        } else {
-            m_realBands[i] = m_realBands[i] * 0.72f; // Smooth decay
-        }
-    }
-    update();
-}
-
-void SpectrumWidget::setPlaying(bool playing)
-{
-    m_isPlaying = playing;
-    if (!m_isPlaying) {
-        m_realBands.fill(0.0f);
-    }
-    update();
-}
-
-double SpectrumWidget::freqToX(double freq) const
-{
-    if (freq <= 20.0) return 4.0;
-    if (freq >= 20000.0) return static_cast<double>(width() - 4);
-    double minLog = std::log10(20.0);
-    double maxLog = std::log10(20000.0);
-    double curLog = std::log10(freq);
-    double frac = (curLog - minLog) / (maxLog - minLog);
-    return 4.0 + frac * static_cast<double>(width() - 8);
-}
-
-double SpectrumWidget::xToFreq(double x) const
-{
-    if (x <= 4.0) return 20.0;
-    if (x >= width() - 4) return 20000.0;
-    double frac = (x - 4.0) / static_cast<double>(width() - 8);
-    double minLog = std::log10(20.0);
-    double maxLog = std::log10(20000.0);
-    double curLog = minLog + frac * (maxLog - minLog);
-    return std::pow(10.0, curLog);
-}
-
-void SpectrumWidget::paintEvent(QPaintEvent *)
-{
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, true);
-
-    int w = width();
-    int h = height();
-
-    bool isDark = palette().window().color().lightness() < 128;
-
-    // Theme palette colors
-    QColor canvasBg = isDark ? QColor("#181b1f") : QColor("#ffffff");
-    QColor canvasBorder = isDark ? QColor("#2a2f35") : QColor("#cbd5e1");
-    QColor gridLineColor = isDark ? QColor("#24282f") : QColor("#e2e8f0");
-    QColor gridTextColor = isDark ? QColor("#64748b") : QColor("#475569");
-    QColor zeroDbLine = isDark ? QColor("#2d333b") : QColor("#cbd5e1");
-    QColor zeroDbText = isDark ? QColor("#475569") : QColor("#64748b");
-    QColor curveColor = isDark ? QColor("#61afef") : QColor("#0284c7");
-    QColor curveFillStart = isDark ? QColor(97, 175, 239, 45) : QColor(2, 132, 199, 45);
-    QColor curveFillEnd = isDark ? QColor(97, 175, 239, 5) : QColor(2, 132, 199, 5);
-    QColor barGradTop = isDark ? QColor(97, 175, 239, 90) : QColor(2, 132, 199, 95);
-    QColor barGradBottom = isDark ? QColor(16, 185, 129, 25) : QColor(16, 185, 129, 30);
-
-    // 1. Canvas background
-    QRect bgRect(0, 0, w, h);
-    p.setPen(QPen(canvasBorder, 1));
-    p.setBrush(canvasBg);
-    p.drawRoundedRect(bgRect.adjusted(0, 0, -1, -1), 6, 6);
-
-    // 2. Frequency grid lines (logarithmic scale)
-    const struct GridFreq {
-        double freq;
-        const char *label;
-    } gridFreqs[] = {
-        {50.0, "50"}, {100.0, "100"}, {250.0, "250"}, {500.0, "500"},
-        {1000.0, "1k"}, {2000.0, "2k"}, {5000.0, "5k"}, {10000.0, "10k"}
-    };
-
-    p.setFont(QFont("sans-serif", 8));
-    for (const auto &gf : gridFreqs) {
-        int x = static_cast<int>(freqToX(gf.freq));
-        p.setPen(QPen(gridLineColor, 1, Qt::DotLine));
-        p.drawLine(x, 4, x, h - 18);
-        p.setPen(gridTextColor);
-        p.drawText(x - 14, h - 4, QString::fromLatin1(gf.label));
-    }
-
-    // 3. dB Reference Lines (0 dB at y = 48)
-    int y0db = 48;
-    p.setPen(QPen(zeroDbLine, 1, Qt::DashLine));
-    p.drawLine(4, y0db, w - 4, y0db);
-    p.setPen(zeroDbText);
-    p.drawText(6, y0db - 3, "0 dB");
-
-    // 4. Real FFT Spectrum Bars
-    if (m_isPlaying && !m_realBands.isEmpty()) {
-        int numBars = m_realBands.size();
-        double barWidth = static_cast<double>(w - 8) / numBars;
-        for (int i = 0; i < numBars; ++i) {
-            double barX = 4.0 + i * barWidth;
-            float energy = m_realBands[i];
-            if (energy > 0.015f) {
-                int barH = static_cast<int>(energy * (h - 52));
-                barH = std::clamp(barH, 2, h - 52);
-                QRectF barRect(barX + 1, h - 18 - barH, barWidth - 2, barH);
-
-                QLinearGradient grad(barRect.topLeft(), barRect.bottomLeft());
-                grad.setColorAt(0.0, barGradTop);
-                grad.setColorAt(1.0, barGradBottom);
-                p.fillRect(barRect, grad);
-            }
-        }
-    }
-
-    // 5. Frequency Response Curve
-    QPainterPath curvePath;
-    QPainterPath fillPath;
-    bool pathStarted = false;
-
-    for (int x = 4; x <= w - 4; x += 2) {
-        double freq = xToFreq(x);
-        double gainDb = 0.0;
-
-        // Low-cut rolloff (-24 dB / octave below cutoff)
-        if (m_lowCutHz > 0 && freq < m_lowCutHz) {
-            double octaves = std::log2(static_cast<double>(m_lowCutHz) / std::max(10.0, freq));
-            gainDb -= octaves * 24.0;
-        }
-
-        // High-cut rolloff (-24 dB / octave above cutoff)
-        if (m_highCutHz > 0 && m_highCutHz < 20000 && freq > m_highCutHz) {
-            double octaves = std::log2(freq / static_cast<double>(m_highCutHz));
-            gainDb -= octaves * 24.0;
-        }
-
-        // De-hum notch at 50Hz / 60Hz
-        if (m_dehumHz > 0) {
-            double diff = std::abs(freq - m_dehumHz);
-            if (diff < 15.0) {
-                gainDb -= 20.0 * (1.0 - diff / 15.0);
-            }
-        }
-
-        // Parametric Voice presence boost (bell curve)
-        if (m_voiceEnhance && m_voiceGainDb > 0.05) {
-            double octDist = std::log2(freq / std::max(20, m_voiceFreqHz));
-            gainDb += m_voiceGainDb * std::exp(-0.5 * std::pow(octDist / 0.5, 2));
-        }
-
-        // Parametric De-esser sibilance attenuation (bell dip)
-        if (m_deesser && m_deessDepthDb < -0.05) {
-            double octDist = std::log2(freq / std::max(20, m_deessFreqHz));
-            gainDb += m_deessDepthDb * std::exp(-0.5 * std::pow(octDist / 0.45, 2));
-        }
-
-        // Noise floor attenuation indicator
-        if (m_denoiseDb > 0) {
-            gainDb -= (m_denoiseDb * 0.1);
-        }
-
-        gainDb = std::max(-30.0, std::min(14.0, gainDb));
-        int y = y0db - static_cast<int>(gainDb * 2.6);
-        y = std::max(6, std::min(h - 20, y));
-
-        if (!pathStarted) {
-            curvePath.moveTo(x, y);
-            fillPath.moveTo(x, h - 18);
-            fillPath.lineTo(x, y);
-            pathStarted = true;
-        } else {
-            curvePath.lineTo(x, y);
-            fillPath.lineTo(x, y);
-        }
-    }
-
-    fillPath.lineTo(w - 4, h - 18);
-    fillPath.closeSubpath();
-
-    // Fill under curve
-    QLinearGradient fillGrad(0, 0, 0, h);
-    fillGrad.setColorAt(0.0, curveFillStart);
-    fillGrad.setColorAt(1.0, curveFillEnd);
-    p.fillPath(fillPath, fillGrad);
-
-    // Draw main curve line
-    p.setPen(QPen(curveColor, 2.2));
-    p.drawPath(curvePath);
-
-    // 6. Draw 4 Interactive Parametric Nodes
-
-    // --- Node 1: Low-Cut Filter ---
-    if (m_lowCutHz > 0) {
-        int cutX = static_cast<int>(freqToX(m_lowCutHz));
-        p.setPen(QPen(QColor("#38bdf8"), 1.8, Qt::DashLine));
-        p.drawLine(cutX, 4, cutX, h - 18);
-
-        // Handle
-        p.setBrush(QColor("#0284c7"));
-        p.setPen(QPen(QColor("#ffffff"), 1.8));
-        p.drawEllipse(QPoint(cutX, y0db), 6, 6);
-
-        QRect markerRect(cutX - 28, 6, 56, 16);
-        p.setPen(QColor("#0284c7"));
-        p.setBrush(isDark ? QColor("#0f172a") : QColor("#e0f2fe"));
-        p.drawRoundedRect(markerRect, 3, 3);
-        p.setPen(QColor("#38bdf8"));
-        p.setFont(QFont("sans-serif", 7, QFont::Bold));
-        p.drawText(markerRect, Qt::AlignCenter, QString("%1 Hz").arg(m_lowCutHz));
-    }
-
-    // --- Node 2: Voice Presence Bell ---
-    if (m_voiceEnhance) {
-        int vx = static_cast<int>(freqToX(m_voiceFreqHz));
-        int vy = y0db - static_cast<int>(m_voiceGainDb * 2.6);
-        vy = std::clamp(vy, 10, h - 24);
-
-        // Glowing outer halo
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(16, 185, 129, 60));
-        p.drawEllipse(QPoint(vx, vy), 10, 10);
-
-        // Node handle
-        p.setPen(QPen(QColor("#ffffff"), 2));
-        p.setBrush(QColor("#10b981"));
-        p.drawEllipse(QPoint(vx, vy), 6, 6);
-
-        // Floating badge
-        QRect voiceBadge(vx - 36, vy - 20, 72, 16);
-        p.setPen(QColor("#059669"));
-        p.setBrush(isDark ? QColor("#064e3b") : QColor("#d1fae5"));
-        p.drawRoundedRect(voiceBadge, 3, 3);
-        p.setPen(QColor("#10b981"));
-        p.setFont(QFont("sans-serif", 7, QFont::Bold));
-        p.drawText(voiceBadge, Qt::AlignCenter, QString("+%1dB @ %2k").arg(m_voiceGainDb, 0, 'f', 1).arg(m_voiceFreqHz / 1000.0, 0, 'f', 1));
-    }
-
-    // --- Node 3: De-Esser Notch ---
-    if (m_deesser) {
-        int dx = static_cast<int>(freqToX(m_deessFreqHz));
-        int dy = y0db - static_cast<int>(m_deessDepthDb * 2.6);
-        dy = std::clamp(dy, 10, h - 24);
-
-        // Glowing outer halo
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(245, 158, 11, 60));
-        p.drawEllipse(QPoint(dx, dy), 10, 10);
-
-        // Node handle
-        p.setPen(QPen(QColor("#ffffff"), 2));
-        p.setBrush(QColor("#f59e0b"));
-        p.drawEllipse(QPoint(dx, dy), 6, 6);
-
-        // Floating badge
-        QRect deessBadge(dx - 36, dy + 10, 72, 16);
-        p.setPen(QColor("#d97706"));
-        p.setBrush(isDark ? QColor("#451a03") : QColor("#fef3c7"));
-        p.drawRoundedRect(deessBadge, 3, 3);
-        p.setPen(QColor("#f59e0b"));
-        p.setFont(QFont("sans-serif", 7, QFont::Bold));
-        p.drawText(deessBadge, Qt::AlignCenter, QString("%1dB @ %2k").arg(m_deessDepthDb, 0, 'f', 1).arg(m_deessFreqHz / 1000.0, 0, 'f', 1));
-    }
-
-    // --- Node 4: High-Cut Filter ---
-    if (m_highCutHz > 0 && m_highCutHz < 20000) {
-        int hx = static_cast<int>(freqToX(m_highCutHz));
-        p.setPen(QPen(QColor("#c084fc"), 1.8, Qt::DashLine));
-        p.drawLine(hx, 4, hx, h - 18);
-
-        // Handle
-        p.setBrush(QColor("#9333ea"));
-        p.setPen(QPen(QColor("#ffffff"), 1.8));
-        p.drawEllipse(QPoint(hx, y0db), 6, 6);
-
-        QRect markerRect(hx - 28, 6, 56, 16);
-        p.setPen(QColor("#9333ea"));
-        p.setBrush(isDark ? QColor("#3b0764") : QColor("#f3e8ff"));
-        p.drawRoundedRect(markerRect, 3, 3);
-        p.setPen(QColor("#c084fc"));
-        p.setFont(QFont("sans-serif", 7, QFont::Bold));
-        p.drawText(markerRect, Qt::AlignCenter, QString("%1 kHz").arg(m_highCutHz / 1000.0, 0, 'f', 1));
-    }
-}
-
-void SpectrumWidget::mousePressEvent(QMouseEvent *event)
-{
-    if (event->button() != Qt::LeftButton) return;
-
-    QPoint pos = event->pos();
-    int y0db = 48;
-
-    // Check hit tests for the 4 nodes
-    QPoint voicePt(static_cast<int>(freqToX(m_voiceFreqHz)), y0db - static_cast<int>(m_voiceGainDb * 2.6));
-    QPoint deessPt(static_cast<int>(freqToX(m_deessFreqHz)), y0db - static_cast<int>(m_deessDepthDb * 2.6));
-    int lowCutX = (m_lowCutHz > 0) ? static_cast<int>(freqToX(m_lowCutHz)) : static_cast<int>(freqToX(40));
-    int highCutX = (m_highCutHz > 0 && m_highCutHz < 20000) ? static_cast<int>(freqToX(m_highCutHz)) : static_cast<int>(freqToX(18000));
-
-    auto dist = [](const QPoint &a, const QPoint &b) {
-        return std::sqrt(std::pow(a.x() - b.x(), 2) + std::pow(a.y() - b.y(), 2));
-    };
-
-    if (m_voiceEnhance && dist(pos, voicePt) <= 16.0) {
-        m_activeDragNode = DragNode::Voice;
-    } else if (m_deesser && dist(pos, deessPt) <= 16.0) {
-        m_activeDragNode = DragNode::DeEsser;
-    } else if (std::abs(pos.x() - lowCutX) <= 14) {
-        m_activeDragNode = DragNode::LowCut;
-    } else if (m_highCutHz > 0 && std::abs(pos.x() - highCutX) <= 14) {
-        m_activeDragNode = DragNode::HighCut;
-    } else {
-        // Quick assign by region clicked
-        double clickedFreq = xToFreq(pos.x());
-        if (clickedFreq < 400.0) {
-            m_activeDragNode = DragNode::LowCut;
-            m_lowCutHz = std::clamp(static_cast<int>(clickedFreq), 0, 500);
-            emit lowCutChanged(m_lowCutHz);
-            update();
-        } else if (clickedFreq > 12000.0) {
-            m_activeDragNode = DragNode::HighCut;
-            m_highCutHz = std::clamp(static_cast<int>(clickedFreq), 4000, 20000);
-            emit highCutChanged(m_highCutHz);
-            update();
-        } else if (clickedFreq >= 800.0 && clickedFreq <= 4500.0) {
-            m_activeDragNode = DragNode::Voice;
-            m_voiceFreqHz = std::clamp(static_cast<int>(clickedFreq), 1000, 5000);
-            m_voiceGainDb = std::clamp((y0db - pos.y()) / 2.6, 1.0, 12.0);
-            m_voiceEnhance = true;
-            emit voiceParamChanged(m_voiceFreqHz, m_voiceGainDb);
-            update();
-        } else {
-            m_activeDragNode = DragNode::DeEsser;
-            m_deessFreqHz = std::clamp(static_cast<int>(clickedFreq), 4000, 10000);
-            m_deessDepthDb = std::clamp((y0db - pos.y()) / 2.6, -18.0, -1.0);
-            m_deesser = true;
-            emit deessParamChanged(m_deessFreqHz, m_deessDepthDb);
-            update();
-        }
-    }
-}
-
-void SpectrumWidget::mouseMoveEvent(QMouseEvent *event)
-{
-    QPoint pos = event->pos();
-    int y0db = 48;
-
-    if (m_activeDragNode == DragNode::None) {
-        // Update cursor icon on hover over nodes
-        QPoint voicePt(static_cast<int>(freqToX(m_voiceFreqHz)), y0db - static_cast<int>(m_voiceGainDb * 2.6));
-        QPoint deessPt(static_cast<int>(freqToX(m_deessFreqHz)), y0db - static_cast<int>(m_deessDepthDb * 2.6));
-        int lowCutX = (m_lowCutHz > 0) ? static_cast<int>(freqToX(m_lowCutHz)) : -100;
-        int highCutX = (m_highCutHz > 0 && m_highCutHz < 20000) ? static_cast<int>(freqToX(m_highCutHz)) : -100;
-
-        auto dist = [](const QPoint &a, const QPoint &b) {
-            return std::sqrt(std::pow(a.x() - b.x(), 2) + std::pow(a.y() - b.y(), 2));
-        };
-
-        if ((m_voiceEnhance && dist(pos, voicePt) <= 16.0) ||
-            (m_deesser && dist(pos, deessPt) <= 16.0)) {
-            setCursor(Qt::SizeAllCursor);
-        } else if (std::abs(pos.x() - lowCutX) <= 12 || std::abs(pos.x() - highCutX) <= 12) {
-            setCursor(Qt::SizeHorCursor);
-        } else {
-            setCursor(Qt::CrossCursor);
-        }
-        return;
-    }
-
-    if (m_activeDragNode == DragNode::LowCut) {
-        int hz = std::clamp(static_cast<int>(xToFreq(pos.x())), 0, 500);
-        m_lowCutHz = hz;
-        emit lowCutChanged(hz);
-        update();
-    } else if (m_activeDragNode == DragNode::HighCut) {
-        int hz = std::clamp(static_cast<int>(xToFreq(pos.x())), 4000, 20000);
-        m_highCutHz = hz;
-        emit highCutChanged(hz);
-        update();
-    } else if (m_activeDragNode == DragNode::Voice) {
-        int freq = std::clamp(static_cast<int>(xToFreq(pos.x())), 1000, 5000);
-        double gain = std::clamp((y0db - pos.y()) / 2.6, 0.5, 12.0);
-        m_voiceFreqHz = freq;
-        m_voiceGainDb = gain;
-        m_voiceEnhance = true;
-        emit voiceParamChanged(m_voiceFreqHz, m_voiceGainDb);
-        update();
-    } else if (m_activeDragNode == DragNode::DeEsser) {
-        int freq = std::clamp(static_cast<int>(xToFreq(pos.x())), 4000, 10000);
-        double depth = std::clamp((y0db - pos.y()) / 2.6, -18.0, -1.0);
-        m_deessFreqHz = freq;
-        m_deessDepthDb = depth;
-        m_deesser = true;
-        emit deessParamChanged(m_deessFreqHz, m_deessDepthDb);
-        update();
-    }
-}
-
-void SpectrumWidget::mouseReleaseEvent(QMouseEvent *)
-{
-    m_activeDragNode = DragNode::None;
-    setCursor(Qt::CrossCursor);
-}
+} // namespace
 
 // ============================================================================
 // AudioTrimDialog Implementation
@@ -678,7 +63,6 @@ AudioTrimDialog::AudioTrimDialog(const QString &audioFilePath, QWidget *parent, 
     : FramelessDialog(parent)
     , m_filePath(audioFilePath)
     , m_isEmbedded(isEmbedded)
-    , m_lblInfo(nullptr)
     , m_tabWidget(nullptr)
     , m_waveform(nullptr)
     , m_lblStart(nullptr)
@@ -689,7 +73,6 @@ AudioTrimDialog::AudioTrimDialog(const QString &audioFilePath, QWidget *parent, 
     , m_btnSetEnd(nullptr)
     , m_spinFadeIn(nullptr)
     , m_spinFadeOut(nullptr)
-    , m_chkLossless(nullptr)
     , m_comboPresets(nullptr)
     , m_btnPlayFilters(nullptr)
     , m_btnBypass(nullptr)
@@ -709,11 +92,7 @@ AudioTrimDialog::AudioTrimDialog(const QString &audioFilePath, QWidget *parent, 
     , m_comboFormat(nullptr)
     , m_comboBitrate(nullptr)
     , m_comboSampleRate(nullptr)
-    , m_btnOpenTagEditor(nullptr)
-    , m_lblStatusBadge(nullptr)
     , m_progressBar(nullptr)
-    , m_btnSave(nullptr)
-    , m_btnCancel(nullptr)
     , m_previewMpv(nullptr)
     , m_playbackTimer(new QTimer(this))
     , m_startMs(0)
@@ -726,6 +105,9 @@ AudioTrimDialog::AudioTrimDialog(const QString &audioFilePath, QWidget *parent, 
     if (m_isEmbedded) {
         setWindowFlags(Qt::Widget);
         headerBar()->setVisible(false);
+        if (layout()) {
+            layout()->setContentsMargins(0, 0, 0, 0);
+        }
         container()->setStyleSheet("background: transparent; border: none;");
     } else {
         setWindowTitle(tr("Audio Suite & Tools - BubezView"));
@@ -735,13 +117,23 @@ AudioTrimDialog::AudioTrimDialog(const QString &audioFilePath, QWidget *parent, 
 
     applyTheme();
 
-    // Initialize libmpv instance for instant sub-clip looping
+    // Initialize libmpv instance for audio-only sub-clip preview looping
     std::setlocale(LC_NUMERIC, "C");
     m_previewMpv = mpv_create();
     if (m_previewMpv) {
         mpv_set_option_string(m_previewMpv, "terminal", "no");
         mpv_set_option_string(m_previewMpv, "msg-level", "all=no");
+        // Strictly disable video & embedded album-art display so mpv never spawns an external window
+        mpv_set_option_string(m_previewMpv, "vid", "no");
+        mpv_set_option_string(m_previewMpv, "audio-display", "no");
+        mpv_set_option_string(m_previewMpv, "vo", "null");
+        // Explicitly configure standard desktop audio outputs and keep instance ready when idle
+        mpv_set_option_string(m_previewMpv, "ao", "pulse,pipewire,alsa,jack,null");
+        mpv_set_option_string(m_previewMpv, "audio-device", "auto");
+        mpv_set_option_string(m_previewMpv, "audio-exclusive", "no");
         mpv_set_option_string(m_previewMpv, "audio-fallback-to-null", "yes");
+        mpv_set_option_string(m_previewMpv, "idle", "yes");
+        mpv_set_option_string(m_previewMpv, "keep-open", "yes");
         mpv_initialize(m_previewMpv);
     }
 
@@ -772,7 +164,6 @@ void AudioTrimDialog::loadAudioFile(const QString &audioFilePath)
     stopPreview();
     m_filePath = audioFilePath;
     if (m_filePath.isEmpty() || !QFileInfo::exists(m_filePath)) {
-        if (m_lblInfo) m_lblInfo->clear();
         return;
     }
 
@@ -780,16 +171,41 @@ void AudioTrimDialog::loadAudioFile(const QString &audioFilePath)
     m_startMs = 0;
     m_endMs = m_meta.durationMs > 0 ? m_meta.durationMs : 10000;
 
-    updateHeaderInfoLabel();
+    // Decode PCM once (capped at 360s) and derive the 260 waveform peaks directly in C++
+    // for standard-length tracks, eliminating a redundant second full-file ffmpeg decode.
+    m_pcmData = AudioProcessor::extractPcmData(m_filePath, m_pcmSampleRate, 360);
 
     if (m_waveform) {
-        QVector<float> peaks = AudioProcessor::generateWaveformPeaks(m_filePath, 260);
+        constexpr int kNumBars = 2400;
+        QVector<float> peaks;
+        if (!m_pcmData.isEmpty() && (m_meta.durationMs <= 0 || m_meta.durationMs <= 360000)) {
+            peaks.resize(kNumBars);
+            const int totalSamples = m_pcmData.size();
+            float globalMax = 0.01f;
+            for (int i = 0; i < kNumBars; ++i) {
+                const int start = static_cast<int>((static_cast<qint64>(i) * totalSamples) / kNumBars);
+                const int end = std::max(start + 1,
+                    static_cast<int>((static_cast<qint64>(i + 1) * totalSamples) / kNumBars));
+                float bucketMax = 0.0f;
+                for (int s = start; s < end && s < totalSamples; ++s) {
+                    const float mag = std::abs(m_pcmData[s]);
+                    if (mag > bucketMax) bucketMax = mag;
+                }
+                peaks[i] = bucketMax;
+                if (bucketMax > globalMax) globalMax = bucketMax;
+            }
+            for (int i = 0; i < kNumBars; ++i) {
+                peaks[i] = qBound(0.05f, peaks[i] / globalMax, 1.0f);
+            }
+        } else {
+            // Fallback for very long tracks (> 6 min) or empty PCM extraction
+            peaks = AudioProcessor::generateWaveformPeaks(m_filePath, 1200);
+        }
         m_waveform->setPeaks(peaks);
         m_waveform->setSelection(m_startMs, m_endMs, m_meta.durationMs);
         m_waveform->setCurrentPlayPosition(0, m_meta.durationMs);
+        m_waveform->resetZoom();
     }
-
-    m_pcmData = AudioProcessor::extractPcmData(m_filePath, m_pcmSampleRate, 360);
 
     if (m_sliderSeekFilters) {
         m_sliderSeekFilters->blockSignals(true);
@@ -800,8 +216,25 @@ void AudioTrimDialog::loadAudioFile(const QString &audioFilePath)
         m_lblTimeFilters->setText(QString("00:00.0 / %1").arg(formatTime(m_meta.durationMs)));
     }
 
+    if (m_btnAutoDetectSilence) {
+        QSignalBlocker b(m_btnAutoDetectSilence);
+        m_btnAutoDetectSilence->setChecked(false);
+    }
+    if (m_trimContextStack) {
+        m_trimContextStack->setCurrentIndex(0);
+    }
+    if (m_autoSilenceTimer) {
+        m_autoSilenceTimer->stop();
+    }
+
     updateTimeLabels();
+    m_restoringUndo = true;
     applyPreviewFilters();
+    m_restoringUndo = false;
+
+    m_undoStack.clear();
+    m_undoStack.append(captureSnapshot());
+    m_lastUndoTimer.invalidate();
 }
 
 void AudioTrimDialog::setCurrentTabIndex(int index)
@@ -831,27 +264,6 @@ void AudioTrimDialog::stopStudioPreview()
 void AudioTrimDialog::refreshTheme()
 {
     applyTheme();
-    updateHeaderInfoLabel();
-}
-
-void AudioTrimDialog::updateHeaderInfoLabel()
-{
-    if (!m_lblInfo || m_filePath.isEmpty()) return;
-    QFileInfo fi(m_filePath);
-    ThemePreset preset = ThemeManager::currentPreset();
-    bool isDark = (preset == ThemePreset::DarkSlate || preset == ThemePreset::BreezeDark);
-    QString titleColor = isDark ? "#eff0f1" : "#1e293b";
-    QString subColor = isDark ? "#959ca7" : "#64748b";
-    QString infoText = QString("<div style='font-size: 14px; font-weight: bold; color: %1;'>%2</div>"
-                               "<div style='font-size: 11px; color: %3; margin-top: 2px;'>%4 &nbsp;|&nbsp; %5 kHz &nbsp;|&nbsp; %6 %7 &nbsp;|&nbsp; %8 kbps</div>")
-                           .arg(titleColor, fi.fileName(),
-                                subColor,
-                                m_meta.codecName.isEmpty() ? fi.suffix().toUpper() : m_meta.codecName,
-                                QString::number(m_meta.sampleRate / 1000.0, 'f', 1),
-                                QString::number(m_meta.channels),
-                                (m_meta.channels == 2 ? tr("channels (Stereo)") : tr("channel (Mono)")),
-                                QString::number(m_meta.bitRate));
-    m_lblInfo->setText(infoText);
 }
 
 void AudioTrimDialog::installWheelGuards()
@@ -892,26 +304,23 @@ void AudioTrimDialog::setupUi()
     mainLayout->setContentsMargins(4, 2, 4, 2);
     mainLayout->setSpacing(6);
 
-    // 1. Shared Header Information
-    m_lblInfo = new QLabel(this);
-    updateHeaderInfoLabel();
-    mainLayout->addWidget(m_lblInfo);
-
-    // 2. Shared Minimal Studio Preview Bar (visible on Filters, Channels/Pitch, and Equalizer tabs)
+    // 1. Shared Minimal Studio Preview Bar (visible on Filters, Channels/Pitch, and Equalizer tabs)
     m_studioPreviewBar = new QWidget(this);
     QHBoxLayout *playBar = new QHBoxLayout(m_studioPreviewBar);
-    playBar->setContentsMargins(4, 4, 4, 4);
-    playBar->setSpacing(10);
+    playBar->setContentsMargins(6, 2, 10, 2);
+    playBar->setSpacing(8);
 
-    m_btnPlayFilters = new QPushButton(tr("▶ Play Preview"), m_studioPreviewBar);
+    m_btnPlayFilters = new QPushButton(tr("Play Preview"), m_studioPreviewBar);
+    m_btnPlayFilters->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Play, Qt::white, 15));
+    m_btnPlayFilters->setIconSize(QSize(15, 15));
     m_btnPlayFilters->setCursor(Qt::PointingHandCursor);
-    m_btnPlayFilters->setMinimumWidth(145);
+    m_btnPlayFilters->setMinimumWidth(120);
     m_btnPlayFilters->setStyleSheet(
         "QPushButton {"
         "   background-color: #0284c7;"
         "   color: #ffffff;"
         "   font-weight: bold;"
-        "   padding: 6px 14px;"
+        "   padding: 5px 12px;"
         "   border-radius: 6px;"
         "   border: 1px solid #0369a1;"
         "}"
@@ -923,14 +332,14 @@ void AudioTrimDialog::setupUi()
     m_btnBypass = new QPushButton(tr("🎧 A/B Bypass (Compare Original)"), m_studioPreviewBar);
     m_btnBypass->setCheckable(true);
     m_btnBypass->setCursor(Qt::PointingHandCursor);
-    m_btnBypass->setMinimumWidth(230);
+    m_btnBypass->setMinimumWidth(200);
     m_btnBypass->setToolTip(tr("Temporarily disable all active filters and equalizer to compare with original audio in real-time."));
     m_btnBypass->setStyleSheet(
         "QPushButton {"
         "   background-color: #282c32;"
         "   color: #eff0f1;"
         "   font-weight: bold;"
-        "   padding: 6px 14px;"
+        "   padding: 5px 12px;"
         "   border-radius: 6px;"
         "   border: 1px solid #475569;"
         "}"
@@ -952,6 +361,9 @@ void AudioTrimDialog::setupUi()
 
     m_lblTimeFilters = new QLabel(QString("00:00.0 / %1").arg(formatTime(m_meta.durationMs)), m_studioPreviewBar);
     m_lblTimeFilters->setStyleSheet("font-family: monospace; font-size: 12px; font-weight: bold;");
+    m_lblTimeFilters->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+    m_lblTimeFilters->setMinimumWidth(128);
+    m_lblTimeFilters->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     playBar->addWidget(m_lblTimeFilters);
 
     m_studioPreviewBar->setVisible(false); // Hidden on Tab 0 (Trim), shown on Tabs 1..3
@@ -977,87 +389,6 @@ void AudioTrimDialog::setupUi()
     });
     mainLayout->addWidget(m_tabWidget, 1);
 
-    // 4. Shared Footer: Format, Bitrate, Sample Rate, Tag Editor, Action Buttons
-    QHBoxLayout *footerLayout = new QHBoxLayout();
-    footerLayout->setContentsMargins(2, 2, 2, 2);
-    footerLayout->setSpacing(6);
-
-    QLabel *lblOutFmt = new QLabel(tr("Format:"), this);
-    footerLayout->addWidget(lblOutFmt);
-
-    m_comboFormat = new QComboBox(this);
-    m_comboFormat->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_comboFormat->setMinimumContentsLength(14);
-    m_comboFormat->setMinimumWidth(120);
-    m_comboFormat->addItem(tr("Original Format (Lossless Copy)"), "copy");
-    m_comboFormat->addItem("MP3", "mp3");
-    m_comboFormat->addItem("FLAC", "flac");
-    m_comboFormat->addItem("WAV", "wav");
-    m_comboFormat->addItem("AAC / M4A", "aac");
-    m_comboFormat->addItem("OGG Vorbis", "ogg");
-    connect(m_comboFormat, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &AudioTrimDialog::onFormatChanged);
-    footerLayout->addWidget(m_comboFormat);
-
-    QLabel *lblBitrate = new QLabel(tr("Bitrate:"), this);
-    footerLayout->addWidget(lblBitrate);
-
-    m_comboBitrate = new QComboBox(this);
-    m_comboBitrate->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_comboBitrate->setMinimumContentsLength(8);
-    m_comboBitrate->setMinimumWidth(82);
-    connect(m_comboBitrate, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &AudioTrimDialog::onFilterChanged);
-    footerLayout->addWidget(m_comboBitrate);
-
-    QLabel *lblSamplerate = new QLabel(tr("Sample Rate:"), this);
-    footerLayout->addWidget(lblSamplerate);
-
-    m_comboSampleRate = new QComboBox(this);
-    m_comboSampleRate->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_comboSampleRate->setMinimumContentsLength(8);
-    m_comboSampleRate->setMinimumWidth(82);
-    connect(m_comboSampleRate, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &AudioTrimDialog::onFilterChanged);
-    footerLayout->addWidget(m_comboSampleRate);
-
-    updateFormatOptions();
-
-    m_btnOpenTagEditor = new QPushButton(tr("🏷️ Tag Editor..."), this);
-    m_btnOpenTagEditor->setToolTip(tr("Edit metadata, titles, and album art for this file"));
-    connect(m_btnOpenTagEditor, &QPushButton::clicked, this, &AudioTrimDialog::onOpenTagEditorClicked);
-    if (m_isEmbedded) {
-        m_btnOpenTagEditor->setVisible(false);
-    }
-    footerLayout->addWidget(m_btnOpenTagEditor);
-
-    m_lblStatusBadge = new QLabel(this);
-    footerLayout->addWidget(m_lblStatusBadge);
-    footerLayout->addStretch();
-
-    m_btnCancel = new QPushButton(m_isEmbedded ? tr("Back to Player") : tr("Cancel"), this);
-    connect(m_btnCancel, &QPushButton::clicked, this, &QDialog::reject);
-    if (m_isEmbedded) {
-        m_btnCancel->setVisible(false);
-    }
-    footerLayout->addWidget(m_btnCancel);
-
-    m_btnSave = new QPushButton(tr("💾 Save Audio..."), this);
-    m_btnSave->setCursor(Qt::PointingHandCursor);
-    m_btnSave->setMinimumWidth(118);
-    m_btnSave->setStyleSheet(
-        "QPushButton {"
-        "   background-color: #0284c7;"
-        "   color: #ffffff;"
-        "   font-weight: bold;"
-        "   padding: 5px 12px;"
-        "   border-radius: 6px;"
-        "   border: 1px solid #0369a1;"
-        "}"
-        "QPushButton:hover { background-color: #0369a1; }"
-    );
-    connect(m_btnSave, &QPushButton::clicked, this, &AudioTrimDialog::onSaveClicked);
-    footerLayout->addWidget(m_btnSave);
-
-    mainLayout->addLayout(footerLayout);
-
     m_progressBar = new QProgressBar(this);
     m_progressBar->setVisible(false);
     m_progressBar->setStyleSheet("QProgressBar { border-radius: 4px; height: 6px; text-align: center; } QProgressBar::chunk { background-color: #0284c7; border-radius: 4px; }");
@@ -1074,11 +405,33 @@ QWidget *AudioTrimDialog::createTrimTab()
     tabLayout->setContentsMargins(10, 6, 10, 6);
     tabLayout->setSpacing(7);
 
-    // 1. Waveform Visualizer
+    // 1. Compact Zoomable Waveform Visualizer + Scrollbar
     m_waveform = new WaveformWidget(tab);
     connect(m_waveform, &WaveformWidget::rangeSelected, this, &AudioTrimDialog::onRangeChangedFromWaveform);
     connect(m_waveform, &WaveformWidget::seekRequested, this, &AudioTrimDialog::onWaveformSeek);
-    tabLayout->addWidget(m_waveform, 1);
+    tabLayout->addWidget(m_waveform, 0);
+
+    m_waveformScrollBar = new QScrollBar(Qt::Horizontal, tab);
+    m_waveformScrollBar->setFixedHeight(10);
+    m_waveformScrollBar->setVisible(false);
+    connect(m_waveform, &WaveformWidget::viewRangeChanged, this, [this](qint64 viewStart, qint64 viewEnd, qint64 total) {
+        if (!m_waveformScrollBar) return;
+        const qint64 span = qMax<qint64>(1, viewEnd - viewStart);
+        const bool zoomed = (span < total);
+        m_waveformScrollBar->setVisible(zoomed);
+        if (zoomed) {
+            QSignalBlocker blocker(m_waveformScrollBar);
+            m_waveformScrollBar->setRange(0, static_cast<int>(qMax<qint64>(0, total - span)));
+            m_waveformScrollBar->setPageStep(static_cast<int>(span));
+            m_waveformScrollBar->setValue(static_cast<int>(viewStart));
+        }
+    });
+    connect(m_waveformScrollBar, &QScrollBar::valueChanged, this, [this](int val) {
+        if (!m_waveform) return;
+        const qint64 span = qMax<qint64>(1, m_waveform->viewEndMs() - m_waveform->viewStartMs());
+        m_waveform->setViewRange(val, val + span);
+    });
+    tabLayout->addWidget(m_waveformScrollBar, 0);
 
     // 2. Selection Timestamps
     QHBoxLayout *timeLayout = new QHBoxLayout();
@@ -1098,13 +451,16 @@ QWidget *AudioTrimDialog::createTrimTab()
     // 3. Quick Markers & Preview Controls
     QHBoxLayout *btnLayout = new QHBoxLayout();
     btnLayout->setSpacing(8);
-    m_btnPlayPreview = new QPushButton(tr("▶ Play Selection (A-B Loop)"), tab);
+    m_btnPlayPreview = new QPushButton(tr("Play"), tab);
+    m_btnPlayPreview->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Play, Qt::white, 15));
+    m_btnPlayPreview->setIconSize(QSize(15, 15));
+    m_btnPlayPreview->setToolTip(tr("Play selected A-B loop range"));
     m_btnPlayPreview->setCursor(Qt::PointingHandCursor);
     m_btnPlayPreview->setStyleSheet(
         "QPushButton {"
         "   background-color: #0284c7;"
         "   color: #ffffff;"
-        "   padding: 6px 12px;"
+        "   padding: 6px 14px;"
         "   font-size: 12px;"
         "   font-weight: bold;"
         "   border-radius: 6px;"
@@ -1114,71 +470,70 @@ QWidget *AudioTrimDialog::createTrimTab()
     );
     connect(m_btnPlayPreview, &QPushButton::clicked, this, &AudioTrimDialog::onPlayPreviewClicked);
 
-    m_btnSetStart = new QPushButton(tr("Set Start [A] Here"), tab);
+    m_btnSetStart = new QPushButton(tr("Start [A]"), tab);
+    m_btnSetStart->setIcon(createTrimMarkerIcon(true, QColor("#10b981")));
+    m_btnSetStart->setIconSize(QSize(14, 14));
+    m_btnSetStart->setToolTip(tr("Set trim start point [A] to current playhead position"));
     m_btnSetStart->setCursor(Qt::PointingHandCursor);
-    m_btnSetStart->setStyleSheet(
-        "QPushButton {"
-        "   background-color: rgba(16, 185, 129, 0.15);"
-        "   color: #10b981;"
-        "   padding: 6px 12px;"
-        "   font-size: 12px;"
-        "   font-weight: bold;"
-        "   border: 1px solid #10b981;"
-        "   border-radius: 6px;"
-        "}"
-        "QPushButton:hover { background-color: rgba(16, 185, 129, 0.25); }"
-    );
     connect(m_btnSetStart, &QPushButton::clicked, this, &AudioTrimDialog::onSetStartCurrent);
 
-    m_btnSetEnd = new QPushButton(tr("Set End [B] Here"), tab);
+    m_btnSetEnd = new QPushButton(tr("End [B]"), tab);
+    m_btnSetEnd->setIcon(createTrimMarkerIcon(false, QColor("#f59e0b")));
+    m_btnSetEnd->setIconSize(QSize(14, 14));
+    m_btnSetEnd->setToolTip(tr("Set trim end point [B] to current playhead position"));
     m_btnSetEnd->setCursor(Qt::PointingHandCursor);
-    m_btnSetEnd->setStyleSheet(
-        "QPushButton {"
-        "   background-color: rgba(245, 158, 11, 0.15);"
-        "   color: #f59e0b;"
-        "   padding: 6px 12px;"
-        "   font-size: 12px;"
-        "   font-weight: bold;"
-        "   border: 1px solid #f59e0b;"
-        "   border-radius: 6px;"
-        "}"
-        "QPushButton:hover { background-color: rgba(245, 158, 11, 0.25); }"
-    );
     connect(m_btnSetEnd, &QPushButton::clicked, this, &AudioTrimDialog::onSetEndCurrent);
 
-    m_btnAutoDetectSilence = new QPushButton(tr("⚡ Auto-Snap Silence"), tab);
+    m_btnAutoDetectSilence = new QPushButton(tr("Auto-Silence"), tab);
+    m_btnAutoDetectSilence->setCheckable(true);
+    m_btnAutoDetectSilence->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Scissors, QColor("#94a3b8"), 15));
+    m_btnAutoDetectSilence->setIconSize(QSize(15, 15));
     m_btnAutoDetectSilence->setCursor(Qt::PointingHandCursor);
-    m_btnAutoDetectSilence->setStyleSheet(
-        "QPushButton {"
-        "   background-color: rgba(97, 175, 239, 0.15);"
-        "   color: #38bdf8;"
-        "   padding: 6px 12px;"
-        "   font-size: 12px;"
-        "   font-weight: bold;"
-        "   border: 1px solid #0284c7;"
-        "   border-radius: 6px;"
-        "}"
-        "QPushButton:hover { background-color: rgba(97, 175, 239, 0.25); }"
-    );
-    m_btnAutoDetectSilence->setToolTip(tr("Automatically detect start and end of audio, trimming leading and trailing silence."));
-    connect(m_btnAutoDetectSilence, &QPushButton::clicked, this, &AudioTrimDialog::onAutoDetectSilenceClicked);
+    connect(m_btnAutoDetectSilence, &QPushButton::toggled, this, &AudioTrimDialog::setAutoSilencePanelOpen);
+    updateAutoSilenceTooltip();
 
-    m_btnSplitCue = new QPushButton(tr("📑 Split by CUE..."), tab);
+    m_btnSplitCue = new QPushButton(tr("Split CUE"), tab);
+    m_btnSplitCue->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Playlist, QColor("#94a3b8"), 15));
+    m_btnSplitCue->setIconSize(QSize(15, 15));
     m_btnSplitCue->setCursor(Qt::PointingHandCursor);
-    m_btnSplitCue->setStyleSheet(
-        "QPushButton {"
-        "   background-color: rgba(168, 85, 247, 0.15);"
-        "   color: #c084fc;"
-        "   padding: 6px 12px;"
-        "   font-size: 12px;"
-        "   font-weight: bold;"
-        "   border: 1px solid #a855f7;"
-        "   border-radius: 6px;"
-        "}"
-        "QPushButton:hover { background-color: rgba(168, 85, 247, 0.25); }"
-    );
     m_btnSplitCue->setToolTip(tr("Automatically split audio into individual tracks using a CUE sheet file."));
     connect(m_btnSplitCue, &QPushButton::clicked, this, &AudioTrimDialog::onSplitCueClicked);
+
+    m_btnZoomIn = new QPushButton(tab);
+    m_btnZoomIn->setFixedSize(30, 30);
+    m_btnZoomIn->setIconSize(QSize(16, 16));
+    m_btnZoomIn->setCursor(Qt::PointingHandCursor);
+    m_btnZoomIn->setToolTip(tr("Zoom in waveform (or mouse wheel up)"));
+    connect(m_btnZoomIn, &QPushButton::clicked, this, [this]() {
+        if (m_waveform) m_waveform->zoomIn();
+    });
+
+    m_btnZoomOut = new QPushButton(tab);
+    m_btnZoomOut->setFixedSize(30, 30);
+    m_btnZoomOut->setIconSize(QSize(16, 16));
+    m_btnZoomOut->setCursor(Qt::PointingHandCursor);
+    m_btnZoomOut->setToolTip(tr("Zoom out waveform (or mouse wheel down)"));
+    connect(m_btnZoomOut, &QPushButton::clicked, this, [this]() {
+        if (m_waveform) m_waveform->zoomOut();
+    });
+
+    m_btnZoomSelection = new QPushButton(tab);
+    m_btnZoomSelection->setFixedSize(30, 30);
+    m_btnZoomSelection->setIconSize(QSize(15, 15));
+    m_btnZoomSelection->setCursor(Qt::PointingHandCursor);
+    m_btnZoomSelection->setToolTip(tr("Zoom to selected range [A - B]"));
+    connect(m_btnZoomSelection, &QPushButton::clicked, this, [this]() {
+        if (m_waveform) m_waveform->zoomToSelection();
+    });
+
+    m_btnZoomReset = new QPushButton(tab);
+    m_btnZoomReset->setFixedSize(30, 30);
+    m_btnZoomReset->setIconSize(QSize(15, 15));
+    m_btnZoomReset->setCursor(Qt::PointingHandCursor);
+    m_btnZoomReset->setToolTip(tr("Reset waveform zoom to full track (100%)"));
+    connect(m_btnZoomReset, &QPushButton::clicked, this, [this]() {
+        if (m_waveform) m_waveform->resetZoom();
+    });
 
     btnLayout->addWidget(m_btnPlayPreview);
     btnLayout->addWidget(m_btnSetStart);
@@ -1186,10 +541,18 @@ QWidget *AudioTrimDialog::createTrimTab()
     btnLayout->addWidget(m_btnAutoDetectSilence);
     btnLayout->addWidget(m_btnSplitCue);
     btnLayout->addStretch();
+    btnLayout->addWidget(m_btnZoomIn);
+    btnLayout->addWidget(m_btnZoomOut);
+    btnLayout->addWidget(m_btnZoomSelection);
+    btnLayout->addWidget(m_btnZoomReset);
     tabLayout->addLayout(btnLayout);
 
-    // 4. Trimming Options (Fades & Lossless)
-    QGroupBox *grpTrim = new QGroupBox(tr("Trimming && Fades Options"), tab);
+    // 4. Contextual Bottom Panel: swaps cleanly between Fades (Page 0) and Auto-Silence (Page 1)
+    m_trimContextStack = new QStackedWidget(tab);
+    m_trimContextStack->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+
+    // Page 0: Trimming & Fades Options
+    QGroupBox *grpTrim = new QGroupBox(tr("Trimming && Fades Options"), m_trimContextStack);
     QGridLayout *grid = new QGridLayout(grpTrim);
     grid->setContentsMargins(10, 8, 10, 8);
     grid->setHorizontalSpacing(14);
@@ -1217,28 +580,58 @@ QWidget *AudioTrimDialog::createTrimTab()
     connect(m_spinFadeOut, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, &AudioTrimDialog::onFilterChanged);
     grid->addWidget(m_spinFadeOut, 0, 3);
 
-    m_chkLossless = new QCheckBox(tr("Lightning Lossless Mode (Instant copy, no re-encode)"), grpTrim);
-    m_chkLossless->setChecked(true);
-    m_chkLossless->setToolTip(tr("When no fades or audio filters are active, Lossless Mode cuts the audio in ~0.1s preserving 100% original quality without recompression."));
-    connect(m_chkLossless, &QCheckBox::toggled, this, [this](bool checked) {
-        if (checked) {
-            m_spinFadeIn->setValue(0.0);
-            m_spinFadeOut->setValue(0.0);
-            m_comboPresets->setCurrentIndex(0);
-            m_sliderLowCut->setValue(0);
-            m_sliderDenoise->setValue(0);
-            m_comboDehum->setCurrentIndex(0);
-            m_chkDeclick->setChecked(false);
-            m_chkDeesser->setChecked(false);
-            m_chkVoiceEnhance->setChecked(false);
-            m_chkNormalize->setChecked(false);
-            m_chkNoiseGate->setChecked(false);
-            applyPreviewFilters();
+    m_trimContextStack->addWidget(grpTrim);
+
+    // Page 1: Contextual Auto-Silence Controls (replaces Fades while tuning edge silence threshold)
+    QGroupBox *grpSilence = new QGroupBox(tr("Auto-Silence Settings"), m_trimContextStack);
+    QHBoxLayout *silLayout = new QHBoxLayout(grpSilence);
+    silLayout->setContentsMargins(10, 8, 10, 8);
+    silLayout->setSpacing(10);
+
+    silLayout->addWidget(new QLabel(tr("Silence Threshold:"), grpSilence));
+    m_sliderSilenceDb = new QSlider(Qt::Horizontal, grpSilence);
+    m_sliderSilenceDb->setRange(-70, -15);
+    m_sliderSilenceDb->setValue(m_autoSilenceDb);
+    m_sliderSilenceDb->setToolTip(tr("Noise floor threshold in dB (lower = gentler, preserves soft intros/outros)"));
+    silLayout->addWidget(m_sliderSilenceDb, 1);
+
+    m_lblSilenceDbVal = new QLabel(QString("%1 dB").arg(m_autoSilenceDb), grpSilence);
+    m_lblSilenceDbVal->setFixedWidth(50);
+    m_lblSilenceDbVal->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_lblSilenceDbVal->setStyleSheet("font-family: monospace; font-weight: bold;");
+    silLayout->addWidget(m_lblSilenceDbVal);
+
+    m_btnAutoSilenceDone = new QPushButton(tr("✓ Done"), grpSilence);
+    m_btnAutoSilenceDone->setCursor(Qt::PointingHandCursor);
+    m_btnAutoSilenceDone->setStyleSheet(
+        "QPushButton { background-color: #0284c7; color: #ffffff; font-weight: bold; padding: 5px 12px; border-radius: 6px; border: 1px solid #0369a1; }"
+        "QPushButton:hover { background-color: #0369a1; }"
+    );
+    connect(m_btnAutoSilenceDone, &QPushButton::clicked, this, [this]() {
+        if (m_btnAutoDetectSilence) {
+            m_btnAutoDetectSilence->setChecked(false);
+        } else {
+            setAutoSilencePanelOpen(false);
         }
     });
-    grid->addWidget(m_chkLossless, 1, 0, 1, 4);
+    silLayout->addWidget(m_btnAutoSilenceDone);
 
-    tabLayout->addWidget(grpTrim);
+    m_trimContextStack->addWidget(grpSilence);
+    m_trimContextStack->setCurrentIndex(0);
+
+    m_autoSilenceTimer = new QTimer(this);
+    m_autoSilenceTimer->setSingleShot(true);
+    connect(m_autoSilenceTimer, &QTimer::timeout, this, &AudioTrimDialog::onAutoDetectSilenceClicked);
+
+    connect(m_sliderSilenceDb, &QSlider::valueChanged, this, [this](int db) {
+        m_autoSilenceDb = db;
+        if (m_lblSilenceDbVal) m_lblSilenceDbVal->setText(QString("%1 dB").arg(db));
+        updateAutoSilenceTooltip();
+        scheduleAutoSilenceRun();
+    });
+
+    tabLayout->addWidget(m_trimContextStack);
+    tabLayout->addStretch(1);
 
     return tab;
 }
@@ -1247,13 +640,13 @@ QWidget *AudioTrimDialog::createFiltersTab()
 {
     QWidget *tab = new QWidget(this);
     QVBoxLayout *tabLayout = new QVBoxLayout(tab);
-    tabLayout->setContentsMargins(14, 12, 14, 12);
-    tabLayout->setSpacing(12);
+    tabLayout->setContentsMargins(8, 6, 8, 6);
+    tabLayout->setSpacing(6);
 
     // 1. Acoustic Presets Header Bar
     QHBoxLayout *presetLayout = new QHBoxLayout();
     QLabel *lblPreset = new QLabel(tr("Acoustic Scenario Preset:"), tab);
-    lblPreset->setStyleSheet("font-weight: bold; font-size: 13px;");
+    lblPreset->setStyleSheet("font-weight: bold; font-size: 12px;");
     presetLayout->addWidget(lblPreset);
 
     m_comboPresets = new QComboBox(tab);
@@ -1266,11 +659,17 @@ QWidget *AudioTrimDialog::createFiltersTab()
     m_comboPresets->addItem(tr("🎚️ Manual & Custom Tuning..."), 6);
     connect(m_comboPresets, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &AudioTrimDialog::onPresetSelected);
     presetLayout->addWidget(m_comboPresets, 1);
+
+    QPushButton *btnResetFilters = new QPushButton(tr("↺ Reset"), tab);
+    btnResetFilters->setCursor(Qt::PointingHandCursor);
+    btnResetFilters->setToolTip(tr("Reset all acoustic filters and restoration controls to Off"));
+    connect(btnResetFilters, &QPushButton::clicked, this, &AudioTrimDialog::resetFilters);
+    presetLayout->addWidget(btnResetFilters);
     tabLayout->addLayout(presetLayout);
 
     // 2. Interactive Spectrum Analyzer & Curve Widget
     m_spectrumWidget = new SpectrumWidget(tab);
-    m_spectrumWidget->setFixedHeight(150);
+    m_spectrumWidget->setFixedHeight(112);
     connect(m_spectrumWidget, &SpectrumWidget::lowCutChanged, this, [this](int hz) {
         if (m_sliderLowCut) m_sliderLowCut->setValue(hz);
     });
@@ -1291,13 +690,14 @@ QWidget *AudioTrimDialog::createFiltersTab()
 
     // 3. Acoustic Cleaning & Enhancement GroupBoxes (Side-by-side or neatly grouped)
     QHBoxLayout *groupsLayout = new QHBoxLayout();
-    groupsLayout->setSpacing(12);
+    groupsLayout->setSpacing(8);
 
     // Left Box: Noise & Rumble Removal
     QGroupBox *grpNoise = new QGroupBox(tr("Noise, Rumble && Cutoff Filters"), tab);
     QGridLayout *gridNoise = new QGridLayout(grpNoise);
-    gridNoise->setHorizontalSpacing(10);
-    gridNoise->setVerticalSpacing(6);
+    gridNoise->setContentsMargins(10, 8, 10, 8);
+    gridNoise->setHorizontalSpacing(8);
+    gridNoise->setVerticalSpacing(4);
     gridNoise->setColumnStretch(1, 1);
 
     QLabel *lblLowCut = new QLabel(tr("Low-Cut (High-Pass):"), grpNoise);
@@ -1310,7 +710,7 @@ QWidget *AudioTrimDialog::createFiltersTab()
     gridNoise->addWidget(m_sliderLowCut, 0, 1);
 
     m_lblLowCutVal = new QLabel(tr("Off"), grpNoise);
-    m_lblLowCutVal->setMinimumWidth(82);
+    m_lblLowCutVal->setMinimumWidth(68);
     m_lblLowCutVal->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     gridNoise->addWidget(m_lblLowCutVal, 0, 2);
 
@@ -1324,7 +724,7 @@ QWidget *AudioTrimDialog::createFiltersTab()
     gridNoise->addWidget(m_sliderHighCut, 1, 1);
 
     m_lblHighCutVal = new QLabel(tr("Off"), grpNoise);
-    m_lblHighCutVal->setMinimumWidth(82);
+    m_lblHighCutVal->setMinimumWidth(68);
     m_lblHighCutVal->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     gridNoise->addWidget(m_lblHighCutVal, 1, 2);
 
@@ -1338,11 +738,12 @@ QWidget *AudioTrimDialog::createFiltersTab()
     gridNoise->addWidget(m_sliderDenoise, 2, 1);
 
     m_lblDenoiseVal = new QLabel(tr("Off"), grpNoise);
-    m_lblDenoiseVal->setMinimumWidth(82);
+    m_lblDenoiseVal->setMinimumWidth(68);
     m_lblDenoiseVal->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     gridNoise->addWidget(m_lblDenoiseVal, 2, 2);
 
     QLabel *lblDehum = new QLabel(tr("De-Hum Notch:"), grpNoise);
+    lblDehum->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
     gridNoise->addWidget(lblDehum, 3, 0);
 
     m_comboDehum = new QComboBox(grpNoise);
@@ -1361,7 +762,8 @@ QWidget *AudioTrimDialog::createFiltersTab()
     // Right Box: Voice & Dynamics Enhancement
     QGroupBox *grpVoice = new QGroupBox(tr("Voice Clarity && Dynamics"), tab);
     QVBoxLayout *vboxVoice = new QVBoxLayout(grpVoice);
-    vboxVoice->setSpacing(6);
+    vboxVoice->setContentsMargins(10, 8, 10, 8);
+    vboxVoice->setSpacing(4);
 
     // Parametric Voice Presence
     QHBoxLayout *rowVoiceHdr = new QHBoxLayout();
@@ -1379,14 +781,26 @@ QWidget *AudioTrimDialog::createFiltersTab()
     m_sliderVoiceFreq = new QSlider(Qt::Horizontal, grpVoice);
     m_sliderVoiceFreq->setRange(1000, 5000);
     m_sliderVoiceFreq->setValue(3000);
-    connect(m_sliderVoiceFreq, &QSlider::valueChanged, this, &AudioTrimDialog::onManualControlChanged);
+    connect(m_sliderVoiceFreq, &QSlider::valueChanged, this, [this](int) {
+        if (!m_updatingPresetUI && !m_restoringUndo && m_chkVoiceEnhance && !m_chkVoiceEnhance->isChecked()) {
+            QSignalBlocker b(m_chkVoiceEnhance);
+            m_chkVoiceEnhance->setChecked(true);
+        }
+        onManualControlChanged();
+    });
     rowVoiceSliders->addWidget(m_sliderVoiceFreq, 1);
 
     rowVoiceSliders->addWidget(new QLabel(tr("Gain:"), grpVoice));
     m_sliderVoiceGain = new QSlider(Qt::Horizontal, grpVoice);
     m_sliderVoiceGain->setRange(5, 120);
     m_sliderVoiceGain->setValue(35);
-    connect(m_sliderVoiceGain, &QSlider::valueChanged, this, &AudioTrimDialog::onManualControlChanged);
+    connect(m_sliderVoiceGain, &QSlider::valueChanged, this, [this](int) {
+        if (!m_updatingPresetUI && !m_restoringUndo && m_chkVoiceEnhance && !m_chkVoiceEnhance->isChecked()) {
+            QSignalBlocker b(m_chkVoiceEnhance);
+            m_chkVoiceEnhance->setChecked(true);
+        }
+        onManualControlChanged();
+    });
     rowVoiceSliders->addWidget(m_sliderVoiceGain, 1);
     vboxVoice->addLayout(rowVoiceSliders);
 
@@ -1406,14 +820,26 @@ QWidget *AudioTrimDialog::createFiltersTab()
     m_sliderDeessFreq = new QSlider(Qt::Horizontal, grpVoice);
     m_sliderDeessFreq->setRange(4000, 10000);
     m_sliderDeessFreq->setValue(6500);
-    connect(m_sliderDeessFreq, &QSlider::valueChanged, this, &AudioTrimDialog::onManualControlChanged);
+    connect(m_sliderDeessFreq, &QSlider::valueChanged, this, [this](int) {
+        if (!m_updatingPresetUI && !m_restoringUndo && m_chkDeesser && !m_chkDeesser->isChecked()) {
+            QSignalBlocker b(m_chkDeesser);
+            m_chkDeesser->setChecked(true);
+        }
+        onManualControlChanged();
+    });
     rowDeessSliders->addWidget(m_sliderDeessFreq, 1);
 
     rowDeessSliders->addWidget(new QLabel(tr("Cut:"), grpVoice));
     m_sliderDeessDepth = new QSlider(Qt::Horizontal, grpVoice);
     m_sliderDeessDepth->setRange(-180, -10);
     m_sliderDeessDepth->setValue(-60);
-    connect(m_sliderDeessDepth, &QSlider::valueChanged, this, &AudioTrimDialog::onManualControlChanged);
+    connect(m_sliderDeessDepth, &QSlider::valueChanged, this, [this](int) {
+        if (!m_updatingPresetUI && !m_restoringUndo && m_chkDeesser && !m_chkDeesser->isChecked()) {
+            QSignalBlocker b(m_chkDeesser);
+            m_chkDeesser->setChecked(true);
+        }
+        onManualControlChanged();
+    });
     rowDeessSliders->addWidget(m_sliderDeessDepth, 1);
     vboxVoice->addLayout(rowDeessSliders);
 
@@ -1437,7 +863,7 @@ QWidget *AudioTrimDialog::createEqualizerTab()
 {
     QWidget *tab = new QWidget(this);
     QVBoxLayout *tabLayout = new QVBoxLayout(tab);
-    tabLayout->setContentsMargins(12, 10, 12, 10);
+    tabLayout->setContentsMargins(6, 4, 6, 4);
 
     m_equalizerWidget = new EqualizerWidget(tab);
     connect(m_equalizerWidget, &EqualizerWidget::configurationChanged, this, [this](const EqualizerPreset &, bool) {
@@ -1546,10 +972,53 @@ QWidget *AudioTrimDialog::createDspTab()
     connect(m_chkReverse, &QCheckBox::toggled, this, &AudioTrimDialog::onFilterChanged);
     pitchGrid->addWidget(m_chkReverse, 2, 0, 1, 4);
 
-    // Remove Silence checkbox
+    // Remove Silence checkbox + contextual threshold/duration controls for internal pauses
     m_chkRemoveSilence = new QCheckBox(tr("✂️ Auto Silence Removal (Trim long gaps between sounds)"), grpPitchTempo);
-    connect(m_chkRemoveSilence, &QCheckBox::toggled, this, &AudioTrimDialog::onFilterChanged);
     pitchGrid->addWidget(m_chkRemoveSilence, 3, 0, 1, 4);
+
+    m_removeSilenceOptsWidget = new QWidget(grpPitchTempo);
+    QHBoxLayout *gapLayout = new QHBoxLayout(m_removeSilenceOptsWidget);
+    gapLayout->setContentsMargins(24, 2, 0, 2);
+    gapLayout->setSpacing(10);
+
+    gapLayout->addWidget(new QLabel(tr("Threshold:"), m_removeSilenceOptsWidget));
+    m_sliderGapSilenceDb = new QSlider(Qt::Horizontal, m_removeSilenceOptsWidget);
+    m_sliderGapSilenceDb->setRange(-70, -15);
+    m_sliderGapSilenceDb->setValue(-50);
+    m_sliderGapSilenceDb->setToolTip(tr("Noise floor threshold in dB below which audio is treated as silence"));
+    gapLayout->addWidget(m_sliderGapSilenceDb, 1);
+
+    m_lblGapSilenceDbVal = new QLabel(QStringLiteral("-50 dB"), m_removeSilenceOptsWidget);
+    m_lblGapSilenceDbVal->setFixedWidth(50);
+    m_lblGapSilenceDbVal->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_lblGapSilenceDbVal->setStyleSheet("font-family: monospace; font-weight: bold;");
+    gapLayout->addWidget(m_lblGapSilenceDbVal);
+
+    gapLayout->addWidget(new QLabel(tr("Min Pause:"), m_removeSilenceOptsWidget));
+    m_spinGapSilenceSec = new QDoubleSpinBox(m_removeSilenceOptsWidget);
+    m_spinGapSilenceSec->setRange(0.1, 5.0);
+    m_spinGapSilenceSec->setSingleStep(0.1);
+    m_spinGapSilenceSec->setDecimals(1);
+    m_spinGapSilenceSec->setSuffix(tr(" s"));
+    m_spinGapSilenceSec->setValue(0.5);
+    m_spinGapSilenceSec->setFixedWidth(80);
+    m_spinGapSilenceSec->setToolTip(tr("Minimum duration of internal pauses to cut out"));
+    gapLayout->addWidget(m_spinGapSilenceSec);
+
+    m_removeSilenceOptsWidget->setVisible(false);
+    pitchGrid->addWidget(m_removeSilenceOptsWidget, 4, 0, 1, 4);
+
+    connect(m_chkRemoveSilence, &QCheckBox::toggled, this, [this](bool checked) {
+        if (m_removeSilenceOptsWidget) m_removeSilenceOptsWidget->setVisible(checked);
+        onFilterChanged();
+    });
+    connect(m_sliderGapSilenceDb, &QSlider::valueChanged, this, [this](int db) {
+        if (m_lblGapSilenceDbVal) m_lblGapSilenceDbVal->setText(QString("%1 dB").arg(db));
+        onFilterChanged();
+    });
+    connect(m_spinGapSilenceSec, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) {
+        onFilterChanged();
+    });
 
     tabLayout->addWidget(grpPitchTempo);
     tabLayout->addStretch();
@@ -1680,15 +1149,39 @@ QWidget *AudioTrimDialog::createSummaryTab()
 
     tabLayout->addWidget(grpChanges);
 
-    // 3. Export Card
+    // 3. Export Card (Interactive Target Format, Bitrate & Sample Rate + Save buttons)
     QGroupBox *grpExport = new QGroupBox(tr("Target && Export"), tab);
     QVBoxLayout *exportLayout = new QVBoxLayout(grpExport);
-    exportLayout->setContentsMargins(14, 16, 14, 14);
-    exportLayout->setSpacing(12);
+    exportLayout->setContentsMargins(14, 14, 14, 12);
+    exportLayout->setSpacing(10);
 
-    m_lblSummaryTarget = new QLabel(grpExport);
-    m_lblSummaryTarget->setStyleSheet("font-size: 12px;");
-    exportLayout->addWidget(m_lblSummaryTarget);
+    QHBoxLayout *exportParamsRow = new QHBoxLayout();
+    exportParamsRow->setSpacing(10);
+
+    exportParamsRow->addWidget(new QLabel(tr("Format:"), grpExport));
+    m_comboFormat = new QComboBox(grpExport);
+    m_comboFormat->addItem(tr("Original (No Re-encode)"), QStringLiteral("copy"));
+    m_comboFormat->addItem(QStringLiteral("MP3"), QStringLiteral("mp3"));
+    m_comboFormat->addItem(QStringLiteral("FLAC (Lossless)"), QStringLiteral("flac"));
+    m_comboFormat->addItem(QStringLiteral("WAV (PCM)"), QStringLiteral("wav"));
+    m_comboFormat->addItem(QStringLiteral("AAC / M4A"), QStringLiteral("aac"));
+    m_comboFormat->addItem(QStringLiteral("OGG Vorbis"), QStringLiteral("ogg"));
+    m_comboFormat->addItem(QStringLiteral("Opus"), QStringLiteral("opus"));
+    connect(m_comboFormat, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &AudioTrimDialog::onFormatChanged);
+    exportParamsRow->addWidget(m_comboFormat, 1);
+
+    exportParamsRow->addWidget(new QLabel(tr("Bitrate:"), grpExport));
+    m_comboBitrate = new QComboBox(grpExport);
+    connect(m_comboBitrate, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &AudioTrimDialog::onFilterChanged);
+    exportParamsRow->addWidget(m_comboBitrate, 1);
+
+    exportParamsRow->addWidget(new QLabel(tr("Sample Rate:"), grpExport));
+    m_comboSampleRate = new QComboBox(grpExport);
+    connect(m_comboSampleRate, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &AudioTrimDialog::onFilterChanged);
+    exportParamsRow->addWidget(m_comboSampleRate, 1);
+
+    exportLayout->addLayout(exportParamsRow);
+    updateFormatOptions();
 
     QHBoxLayout *saveBtnLayout = new QHBoxLayout();
     saveBtnLayout->setSpacing(12);
@@ -1840,18 +1333,38 @@ void AudioTrimDialog::updateSummaryTab()
         m_lblSummaryNoChanges->setVisible(!anyActive);
     }
 
-    // Target label
-    if (m_lblSummaryTarget) {
-        QString fmt = m_comboFormat ? m_comboFormat->currentText() : tr("Original");
-        QString br = (m_comboBitrate && m_comboBitrate->isEnabled()) ? m_comboBitrate->currentText() : tr("N/A (Lossless / VBR)");
-        QString sr = (m_comboSampleRate && m_comboSampleRate->isEnabled()) ? m_comboSampleRate->currentText() : tr("Auto");
-        m_lblSummaryTarget->setText(tr("<b>Target Format:</b> %1 &nbsp;&nbsp;|&nbsp;&nbsp; <b>Bitrate:</b> %2 &nbsp;&nbsp;|&nbsp;&nbsp; <b>Sample Rate:</b> %3").arg(fmt, br, sr));
+    // Disable in-place overwrite when converting to a different container format
+    if (m_btnSummaryOverwrite) {
+        const bool isCopyFormat = (!m_comboFormat || m_comboFormat->currentData().toString() == QLatin1String("copy"));
+        m_btnSummaryOverwrite->setEnabled(isCopyFormat);
+        m_btnSummaryOverwrite->setToolTip(isCopyFormat
+            ? tr("Replace the original audio file with the edited version")
+            : tr("Use 'Save Audio File As...' when converting to a different format"));
     }
 }
 
 void AudioTrimDialog::onPresetSelected(int index)
 {
+    if (index == 6) {
+        return; // Manual mode — keep user's current settings intact
+    }
+
     m_updatingPresetUI = true;
+
+    // Block individual control signals so MPV filter chain is rebuilt only once
+    QSignalBlocker bLow(m_sliderLowCut), bHigh(m_sliderHighCut), bDen(m_sliderDenoise),
+                   bHum(m_comboDehum), bDecl(m_chkDeclick), bDeess(m_chkDeesser),
+                   bVoice(m_chkVoiceEnhance), bGate(m_chkNoiseGate), bNorm(m_chkNormalize),
+                   bVF(m_sliderVoiceFreq), bVG(m_sliderVoiceGain),
+                   bDF(m_sliderDeessFreq), bDD(m_sliderDeessDepth);
+
+    // Baseline defaults shared by presets
+    if (m_sliderHighCut) m_sliderHighCut->setValue(20000);
+    if (m_chkNormalize) m_chkNormalize->setChecked(false);
+    if (m_sliderVoiceFreq) m_sliderVoiceFreq->setValue(3000);
+    if (m_sliderVoiceGain) m_sliderVoiceGain->setValue(35);
+    if (m_sliderDeessFreq) m_sliderDeessFreq->setValue(6500);
+    if (m_sliderDeessDepth) m_sliderDeessDepth->setValue(-60);
 
     switch (index) {
     case 0: // None
@@ -1908,20 +1421,13 @@ void AudioTrimDialog::onPresetSelected(int index)
         m_chkVoiceEnhance->setChecked(false);
         m_chkNoiseGate->setChecked(false);
         break;
-    case 6: // Manual
     default:
         break;
     }
 
+    m_lastUndoTimer.invalidate(); // Make each preset change a distinct Undo step
+    onManualControlChanged();
     m_updatingPresetUI = false;
-
-    // Update readout labels
-    int lowCut = m_sliderLowCut->value();
-    m_lblLowCutVal->setText(lowCut > 0 ? QString("%1 Hz").arg(lowCut) : tr("Off"));
-    int denoise = m_sliderDenoise->value();
-    m_lblDenoiseVal->setText(denoise > 0 ? QString("%1 dB").arg(denoise) : tr("Off"));
-
-    applyPreviewFilters();
 }
 
 void AudioTrimDialog::onManualControlChanged()
@@ -1972,406 +1478,15 @@ void AudioTrimDialog::onPlayFiltersClicked()
 
 void AudioTrimDialog::onFiltersSeek(int val)
 {
-    if (m_previewMpv && m_meta.durationMs > 0) {
-        double frac = static_cast<double>(val) / 1000.0;
-        double sec = (frac * m_meta.durationMs) / 1000.0;
-        mpv_command_string(m_previewMpv, QString("seek %1 absolute").arg(sec).toUtf8().constData());
+    if (m_meta.durationMs <= 0) return;
+    const double frac = static_cast<double>(val) / 1000.0;
+    const double sec = (frac * m_meta.durationMs) / 1000.0;
+    if (m_lblTimeFilters) {
+        m_lblTimeFilters->setText(QString("%1 / %2")
+            .arg(formatTime(static_cast<qint64>(sec * 1000.0)), formatTime(m_meta.durationMs)));
     }
-}
-
-void AudioTrimDialog::applyTheme()
-{
-    ThemePreset preset = ThemeManager::currentPreset();
-
-    if (preset == ThemePreset::DarkSlate) {
-        setStyleSheet(
-            "QLabel {"
-            "   color: #eff0f1;"
-            "   font-size: 13px;"
-            "}"
-            "QGroupBox {"
-            "   border: 1px solid #2a2f35;"
-            "   border-radius: 8px;"
-            "   margin-top: 12px;"
-            "   padding-top: 18px;"
-            "   padding-bottom: 12px;"
-            "   padding-left: 14px;"
-            "   padding-right: 14px;"
-            "   font-weight: bold;"
-            "   font-size: 13px;"
-            "   color: #eff0f1;"
-            "}"
-            "QGroupBox::title {"
-            "   subcontrol-origin: margin;"
-            "   subcontrol-position: top left;"
-            "   left: 12px;"
-            "   padding: 0 4px;"
-            "   color: #61afef;"
-            "}"
-            "QDoubleSpinBox, QSpinBox {"
-            "   background-color: #282c32;"
-            "   color: #eff0f1;"
-            "   border: 1px solid #353b44;"
-            "   border-radius: 6px;"
-            "   padding: 6px 10px;"
-            "   font-size: 13px;"
-            "   selection-background-color: #0284c7;"
-            "}"
-            "QDoubleSpinBox:focus, QSpinBox:focus {"
-            "   border-color: #61afef;"
-            "}"
-            "QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {"
-            "   background-color: #22262b;"
-            "   border: none;"
-            "   width: 18px;"
-            "}"
-            "QComboBox {"
-            "   background-color: #282c32;"
-            "   color: #eff0f1;"
-            "   border: 1px solid #353b44;"
-            "   border-radius: 6px;"
-            "   padding: 6px 12px;"
-            "   font-size: 13px;"
-            "   min-height: 20px;"
-            "}"
-            "QComboBox:focus {"
-            "   border-color: #61afef;"
-            "}"
-            "QComboBox::drop-down {"
-            "   border: none;"
-            "   background-color: transparent;"
-            "   width: 24px;"
-            "}"
-            "QComboBox QAbstractItemView {"
-            "   background-color: #1e2226;"
-            "   color: #eff0f1;"
-            "   border: 1px solid #2d333b;"
-            "   selection-background-color: #383c42;"
-            "   selection-color: #ffffff;"
-            "   padding: 4px;"
-            "}"
-            "QCheckBox {"
-            "   color: #eff0f1;"
-            "   font-size: 13px;"
-            "   spacing: 8px;"
-            "}"
-            "QCheckBox::indicator {"
-            "   width: 18px;"
-            "   height: 18px;"
-            "   background-color: #282c32;"
-            "   border: 1px solid #353b44;"
-            "   border-radius: 4px;"
-            "}"
-            "QCheckBox::indicator:checked {"
-            "   background-color: #0284c7;"
-            "   border-color: #61afef;"
-            "}"
-            "QTabWidget::pane {"
-            "   border: 1px solid #2a2f35;"
-            "   border-radius: 8px;"
-            "   background-color: #22262b;"
-            "   top: -1px;"
-            "}"
-            "QTabBar::tab {"
-            "   background-color: #1a1d21;"
-            "   color: #959ca7;"
-            "   border: 1px solid #2a2f35;"
-            "   border-bottom: none;"
-            "   border-top-left-radius: 6px;"
-            "   border-top-right-radius: 6px;"
-            "   padding: 7px 18px;"
-            "   margin-right: 4px;"
-            "   font-weight: bold;"
-            "   font-size: 13px;"
-            "}"
-            "QTabBar::tab:selected {"
-            "   background-color: #22262b;"
-            "   color: #61afef;"
-            "   border-color: #2a2f35;"
-            "   border-bottom: 1px solid #22262b;"
-            "}"
-            "QTabBar::tab:hover:!selected {"
-            "   background-color: #282c32;"
-            "   color: #eff0f1;"
-            "}"
-            "QSlider::groove:horizontal {"
-            "   height: 6px;"
-            "   background: #282c32;"
-            "   border-radius: 3px;"
-            "}"
-            "QSlider::sub-page:horizontal {"
-            "   background: #0284c7;"
-            "   border-radius: 3px;"
-            "}"
-            "QSlider::handle:horizontal {"
-            "   background: #eff0f1;"
-            "   border: 2px solid #0284c7;"
-            "   width: 16px;"
-            "   margin-top: -5px;"
-            "   margin-bottom: -5px;"
-            "   border-radius: 8px;"
-            "}"
-            "QSlider::handle:horizontal:hover {"
-            "   background: #ffffff;"
-            "   border-color: #61afef;"
-            "}"
-            "QPushButton {"
-            "   background-color: #282c32;"
-            "   color: #eff0f1;"
-            "   border: 1px solid #353b44;"
-            "   border-radius: 6px;"
-            "   padding: 7px 16px;"
-            "   font-size: 13px;"
-            "}"
-            "QPushButton:hover {"
-            "   background-color: #353b44;"
-            "   color: #ffffff;"
-            "}"
-        );
-    } else if (preset == ThemePreset::BreezeDark) {
-        setStyleSheet(
-            "QLabel {"
-            "   color: #eff0f1;"
-            "   font-size: 13px;"
-            "}"
-            "QGroupBox {"
-            "   border: 1px solid #23272b;"
-            "   border-radius: 8px;"
-            "   margin-top: 12px;"
-            "   padding-top: 18px;"
-            "   padding-bottom: 12px;"
-            "   padding-left: 14px;"
-            "   padding-right: 14px;"
-            "   font-weight: bold;"
-            "   font-size: 13px;"
-            "   color: #eff0f1;"
-            "}"
-            "QGroupBox::title {"
-            "   subcontrol-origin: margin;"
-            "   subcontrol-position: top left;"
-            "   left: 12px;"
-            "   padding: 0 4px;"
-            "   color: #3daee9;"
-            "}"
-            "QDoubleSpinBox, QSpinBox {"
-            "   background-color: #22262a;"
-            "   color: #eff0f1;"
-            "   border: 1px solid #2a3037;"
-            "   border-radius: 6px;"
-            "   padding: 6px 10px;"
-            "   font-size: 13px;"
-            "   selection-background-color: #3daee9;"
-            "}"
-            "QDoubleSpinBox:focus, QSpinBox:focus {"
-            "   border-color: #3daee9;"
-            "}"
-            "QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {"
-            "   background-color: #181b1d;"
-            "   border: none;"
-            "   width: 18px;"
-            "}"
-            "QComboBox {"
-            "   background-color: #22262a;"
-            "   color: #eff0f1;"
-            "   border: 1px solid #2a3037;"
-            "   border-radius: 6px;"
-            "   padding: 6px 12px;"
-            "   font-size: 13px;"
-            "   min-height: 20px;"
-            "}"
-            "QComboBox:focus {"
-            "   border-color: #3daee9;"
-            "}"
-            "QComboBox::drop-down {"
-            "   border: none;"
-            "   background-color: transparent;"
-            "   width: 24px;"
-            "}"
-            "QComboBox QAbstractItemView {"
-            "   background-color: #1e2226;"
-            "   color: #eff0f1;"
-            "   border: 1px solid #2d333b;"
-            "   selection-background-color: #2a3037;"
-            "   selection-color: #ffffff;"
-            "   padding: 4px;"
-            "}"
-            "QCheckBox {"
-            "   color: #eff0f1;"
-            "   font-size: 13px;"
-            "   spacing: 8px;"
-            "}"
-            "QCheckBox::indicator {"
-            "   width: 18px;"
-            "   height: 18px;"
-            "   background-color: #22262a;"
-            "   border: 1px solid #2a3037;"
-            "   border-radius: 4px;"
-            "}"
-            "QCheckBox::indicator:checked {"
-            "   background-color: #3daee9;"
-            "   border-color: #3daee9;"
-            "}"
-            "QTabWidget::pane {"
-            "   border: 1px solid #31363b;"
-            "   border-radius: 6px;"
-            "   background-color: #232629;"
-            "   top: -1px;"
-            "}"
-            "QTabBar::tab {"
-            "   background-color: #1b1e20;"
-            "   color: #bdc3c7;"
-            "   border: 1px solid #31363b;"
-            "   border-bottom: none;"
-            "   border-top-left-radius: 5px;"
-            "   border-top-right-radius: 5px;"
-            "   padding: 7px 18px;"
-            "   margin-right: 3px;"
-            "   font-weight: bold;"
-            "   font-size: 13px;"
-            "}"
-            "QTabBar::tab:selected {"
-            "   background-color: #232629;"
-            "   color: #3daee9;"
-            "   border-color: #31363b;"
-            "   border-bottom: 1px solid #232629;"
-            "}"
-            "QTabBar::tab:hover:!selected {"
-            "   background-color: #2a2e32;"
-            "   color: #eff0f1;"
-            "}"
-            "QSlider::groove:horizontal {"
-            "   height: 6px;"
-            "   background: #2a2e32;"
-            "   border-radius: 3px;"
-            "}"
-            "QSlider::sub-page:horizontal {"
-            "   background: #3daee9;"
-            "   border-radius: 3px;"
-            "}"
-            "QSlider::handle:horizontal {"
-            "   background: #eff0f1;"
-            "   border: 2px solid #3daee9;"
-            "   width: 16px;"
-            "   margin-top: -5px;"
-            "   margin-bottom: -5px;"
-            "   border-radius: 8px;"
-            "}"
-            "QPushButton {"
-            "   background-color: #22262a;"
-            "   color: #eff0f1;"
-            "   border: 1px solid #2a3037;"
-            "   border-radius: 6px;"
-            "   padding: 7px 16px;"
-            "   font-size: 13px;"
-            "}"
-            "QPushButton:hover {"
-            "   background-color: #2a3037;"
-            "   color: #ffffff;"
-            "}"
-        );
-    } else {
-        setStyleSheet(
-            "QGroupBox {"
-            "   border: 1px solid palette(mid);"
-            "   border-radius: 8px;"
-            "   margin-top: 12px;"
-            "   padding-top: 18px;"
-            "   padding-bottom: 12px;"
-            "   padding-left: 14px;"
-            "   padding-right: 14px;"
-            "   font-weight: bold;"
-            "   font-size: 13px;"
-            "   color: palette(window-text);"
-            "}"
-            "QGroupBox::title {"
-            "   subcontrol-origin: margin;"
-            "   subcontrol-position: top left;"
-            "   left: 12px;"
-            "   padding: 0 4px;"
-            "   color: palette(highlight);"
-            "}"
-            "QDoubleSpinBox, QSpinBox {"
-            "   background-color: palette(base);"
-            "   color: palette(window-text);"
-            "   border: 1px solid palette(mid);"
-            "   border-radius: 6px;"
-            "   padding: 6px 10px;"
-            "   font-size: 13px;"
-            "}"
-            "QComboBox {"
-            "   background-color: palette(base);"
-            "   color: palette(window-text);"
-            "   border: 1px solid palette(mid);"
-            "   border-radius: 6px;"
-            "   padding: 6px 12px;"
-            "   font-size: 13px;"
-            "   min-height: 20px;"
-            "}"
-            "QCheckBox {"
-            "   color: palette(window-text);"
-            "   font-size: 13px;"
-            "   spacing: 8px;"
-            "}"
-            "QTabWidget::pane {"
-            "   border: 1px solid #cbd5e1;"
-            "   border-radius: 6px;"
-            "   background-color: palette(window);"
-            "   top: -1px;"
-            "}"
-            "QTabBar::tab {"
-            "   background-color: #f1f5f9;"
-            "   color: #475569;"
-            "   border: 1px solid #cbd5e1;"
-            "   border-bottom: none;"
-            "   border-top-left-radius: 6px;"
-            "   border-top-right-radius: 6px;"
-            "   padding: 7px 18px;"
-            "   margin-right: 4px;"
-            "   font-weight: bold;"
-            "   font-size: 13px;"
-            "}"
-            "QTabBar::tab:selected {"
-            "   background-color: palette(window);"
-            "   color: #0284c7;"
-            "   border-color: #cbd5e1;"
-            "   border-bottom: 1px solid palette(window);"
-            "}"
-            "QTabBar::tab:hover:!selected {"
-            "   background-color: #e2e8f0;"
-            "   color: #1e293b;"
-            "}"
-            "QSlider::groove:horizontal {"
-            "   height: 6px;"
-            "   background: #e2e8f0;"
-            "   border-radius: 3px;"
-            "}"
-            "QSlider::sub-page:horizontal {"
-            "   background: #0284c7;"
-            "   border-radius: 3px;"
-            "}"
-            "QSlider::handle:horizontal {"
-            "   background: #ffffff;"
-            "   border: 2px solid #0284c7;"
-            "   width: 16px;"
-            "   margin-top: -5px;"
-            "   margin-bottom: -5px;"
-            "   border-radius: 8px;"
-            "}"
-            "QSlider::handle:horizontal:hover {"
-            "   background: #0284c7;"
-            "}"
-            "QPushButton {"
-            "   background-color: palette(button);"
-            "   color: palette(button-text);"
-            "   border: 1px solid #cbd5e1;"
-            "   border-radius: 6px;"
-            "   padding: 7px 16px;"
-            "   font-size: 13px;"
-            "}"
-            "QPushButton:hover {"
-            "   background-color: #f1f5f9;"
-            "}"
-        );
+    if (m_previewMpv) {
+        mpv_command_string(m_previewMpv, QString("seek %1 absolute").arg(sec).toUtf8().constData());
     }
 }
 
@@ -2409,9 +1524,17 @@ void AudioTrimDialog::onRangeChangedFromWaveform(qint64 startMs, qint64 endMs)
 
 void AudioTrimDialog::onWaveformSeek(qint64 posMs)
 {
-    if (m_previewMpv) {
+    if (!m_previewMpv) return;
+
+    // Clicking outside [A, B] lets the user audition freely without snapping back to A
+    m_loopSelectionOnly = (posMs >= m_startMs && posMs <= m_endMs);
+
+    if (m_isPreviewPlaying) {
         double sec = static_cast<double>(posMs) / 1000.0;
-        mpv_command_string(m_previewMpv, QString("seek %1 absolute").arg(sec).toUtf8().constData());
+        mpv_command_string(m_previewMpv, QString("seek %1 absolute").arg(sec, 0, 'f', 3).toUtf8().constData());
+        if (m_waveform) m_waveform->setCurrentPlayPosition(posMs, m_meta.durationMs);
+    } else {
+        startPreview(posMs);
     }
 }
 
@@ -2472,15 +1595,6 @@ void AudioTrimDialog::applyPreviewFilters()
         filters << QString("lavfi=[afade=t=out:st=%1:d=%2]").arg(QString::number(fadeStart, 'f', 3), QString::number(fadeOut, 'f', 2));
     }
 
-    // If bypass is active, do not apply any acoustic filters so user hears raw original audio
-    if (m_isBypassActive) {
-        mpv_set_property_string(m_previewMpv, "af", "");
-        if (m_spectrumWidget) {
-            m_spectrumWidget->setFilterParameters(0, 0, 0, false, false);
-        }
-        return;
-    }
-
     int lowCut = m_sliderLowCut ? m_sliderLowCut->value() : 0;
     if (lowCut > 0) {
         filters << QString("lavfi=[highpass=f=%1]").arg(lowCut);
@@ -2512,13 +1626,15 @@ void AudioTrimDialog::applyPreviewFilters()
     }
 
     if (m_chkNoiseGate && m_chkNoiseGate->isChecked()) {
-        filters << "lavfi=[agate=threshold=-35dB:ratio=3:range=-40dB:attack=10:release=150]";
+        // FFmpeg agate expects linear 0..1 amplitude values (-35 dB ~= 0.0178, -40 dB = 0.01)
+        filters << "lavfi=[agate=threshold=0.0178:ratio=3:range=0.01:attack=10:release=150]";
     }
 
     int voiceFreq = m_sliderVoiceFreq ? m_sliderVoiceFreq->value() : 3000;
     double voiceGain = m_sliderVoiceGain ? (m_sliderVoiceGain->value() / 10.0) : 3.5;
     if (m_chkVoiceEnhance && m_chkVoiceEnhance->isChecked()) {
-        filters << QString("lavfi=[speechnorm=e=4:r=0.0001:l=1,equalizer=f=%1:width_type=q:w=1:g=%2]").arg(voiceFreq).arg(voiceGain, 0, 'f', 1);
+        // Pure parametric vocal presence boost matching the interactive spectrum curve
+        filters << QString("lavfi=[equalizer=f=%1:width_type=q:w=1:g=%2]").arg(voiceFreq).arg(voiceGain, 0, 'f', 1);
     }
 
     if (m_chkNormalize && m_chkNormalize->isChecked()) {
@@ -2566,9 +1682,12 @@ void AudioTrimDialog::applyPreviewFilters()
         filters << "lavfi=[areverse]";
     }
 
-    // Intelligent silence removal
+    // Intelligent internal silence removal (stop_periods=-1 trims ALL pauses, not just the first)
     if (m_chkRemoveSilence && m_chkRemoveSilence->isChecked()) {
-        filters << "lavfi=[silenceremove=start_periods=1:start_duration=0.1:start_threshold=-50dB:stop_periods=1:stop_duration=0.5:stop_threshold=-50dB]";
+        const int gapDb = m_sliderGapSilenceDb ? m_sliderGapSilenceDb->value() : -50;
+        const double gapSec = m_spinGapSilenceSec ? m_spinGapSilenceSec->value() : 0.5;
+        filters << QString("lavfi=[silenceremove=start_periods=1:start_duration=0.1:start_threshold=%1dB:stop_periods=-1:stop_duration=%2:stop_threshold=%1dB]")
+                       .arg(gapDb).arg(gapSec, 0, 'f', 2);
     }
 
     // 10-Band Graphic Equalizer, Pre-Amp, Limiter, Stereo Width
@@ -2593,7 +1712,9 @@ void AudioTrimDialog::applyPreviewFilters()
         }
     }
 
-    QString afStr = filters.join(",");
+    // When A/B Bypass is active, send an empty filter chain to mpv so user hears raw original audio
+    // while keeping spectrum visualization, summary state, and Undo history fully synchronized.
+    const QString afStr = m_isBypassActive ? QString() : filters.join(",");
     mpv_set_property_string(m_previewMpv, "af", afStr.toUtf8().constData());
 
     if (m_spectrumWidget) {
@@ -2605,616 +1726,8 @@ void AudioTrimDialog::applyPreviewFilters()
                                               highCut);
     }
 
-    int targetSr = m_comboSampleRate ? m_comboSampleRate->currentData().toInt() : 0;
-    int targetBr = m_comboBitrate ? m_comboBitrate->currentData().toInt() : 0;
-
-    bool hasAudioFilters = (lowCut > 0) || (highCut < 20000) || (dehum > 0) || (denoise > 0) ||
-                           (m_chkDeclick && m_chkDeclick->isChecked()) ||
-                           (m_chkDeesser && m_chkDeesser->isChecked()) ||
-                           (m_chkNoiseGate && m_chkNoiseGate->isChecked()) ||
-                           (m_chkVoiceEnhance && m_chkVoiceEnhance->isChecked()) ||
-                           (m_chkNormalize && m_chkNormalize->isChecked()) ||
-                           (fadeIn > 0.0) || (fadeOut > 0.0) ||
-                           (chMode != 0) || (pitchSemitones != 0) || (speedVal != 100) ||
-                           (m_chkReverse && m_chkReverse->isChecked()) ||
-                           (m_chkRemoveSilence && m_chkRemoveSilence->isChecked()) ||
-                           hasActiveEq ||
-                           (targetSr > 0) || (targetBr > 0);
-
-    if (m_chkLossless) {
-        if (hasAudioFilters) {
-            m_chkLossless->blockSignals(true);
-            m_chkLossless->setChecked(false);
-            m_chkLossless->setEnabled(false);
-            m_chkLossless->setToolTip(tr("Lossless copy is disabled because audio filters or fades require re-encoding."));
-            m_chkLossless->blockSignals(false);
-            if (m_lblStatusBadge) {
-                m_lblStatusBadge->setStyleSheet("color: #f59e0b; font-size: 11px; font-weight: bold; padding: 3px 8px; background: rgba(245, 158, 11, 0.12); border-radius: 4px; border: 1px solid rgba(245, 158, 11, 0.25);");
-                m_lblStatusBadge->setText(tr("🎛️ Re-encoding (Audio Filters Active)"));
-            }
-        } else {
-            QString fmt = m_comboFormat ? m_comboFormat->currentData().toString() : "copy";
-            bool canBeLossless = (fmt == "copy");
-            m_chkLossless->setEnabled(canBeLossless);
-            if (canBeLossless) {
-                m_chkLossless->setChecked(true);
-                m_chkLossless->setToolTip(QString());
-            }
-            if (m_lblStatusBadge) {
-                m_lblStatusBadge->setStyleSheet("color: #10b981; font-size: 11px; font-weight: bold; padding: 3px 8px; background: rgba(16, 185, 129, 0.12); border-radius: 4px; border: 1px solid rgba(16, 185, 129, 0.25);");
-                m_lblStatusBadge->setText(tr("⚡ Instant Lossless Ready"));
-            }
-        }
-    }
-
     emit studioModificationsChanged(hasActiveTrim(), hasActiveFilters(), hasActiveDsp(), hasActiveEq);
     updateSummaryTab();
+    recordUndoSnapshot();
 }
 
-bool AudioTrimDialog::hasActiveTrim() const
-{
-    bool rangeModified = (m_startMs > 50) || (m_meta.durationMs > 0 && m_endMs < m_meta.durationMs - 50);
-    bool fadesModified = (m_spinFadeIn && m_spinFadeIn->value() > 0.0) || (m_spinFadeOut && m_spinFadeOut->value() > 0.0);
-    return rangeModified || fadesModified;
-}
-
-bool AudioTrimDialog::hasActiveFilters() const
-{
-    return (m_sliderLowCut && m_sliderLowCut->value() > 0) ||
-           (m_sliderHighCut && m_sliderHighCut->value() < 20000) ||
-           (m_sliderDenoise && m_sliderDenoise->value() > 0) ||
-           (m_comboDehum && m_comboDehum->currentIndex() > 0) ||
-           (m_chkDeclick && m_chkDeclick->isChecked()) ||
-           (m_chkDeesser && m_chkDeesser->isChecked()) ||
-           (m_chkVoiceEnhance && m_chkVoiceEnhance->isChecked()) ||
-           (m_chkNormalize && m_chkNormalize->isChecked()) ||
-           (m_chkNoiseGate && m_chkNoiseGate->isChecked());
-}
-
-bool AudioTrimDialog::hasActiveDsp() const
-{
-    return (m_comboChannels && m_comboChannels->currentIndex() > 0) ||
-           (m_sliderPitch && m_sliderPitch->value() != 0) ||
-           (m_sliderSpeed && m_sliderSpeed->value() != 100) ||
-           (m_chkReverse && m_chkReverse->isChecked()) ||
-           (m_chkRemoveSilence && m_chkRemoveSilence->isChecked());
-}
-
-bool AudioTrimDialog::hasActiveEq() const
-{
-    if (!m_equalizerWidget || m_equalizerWidget->isBypassed()) return false;
-    const EqualizerPreset eq = m_equalizerWidget->currentPreset();
-    if (std::abs(eq.preAmpDb) > 0.05 || std::abs(eq.stereoWidth - 1.0) > 0.01) return true;
-    for (double g : eq.bandGainsDb) {
-        if (std::abs(g) > 0.05) return true;
-    }
-    return false;
-}
-
-void AudioTrimDialog::resetTrim()
-{
-    m_startMs = 0;
-    m_endMs = m_meta.durationMs > 0 ? m_meta.durationMs : 10000;
-    if (m_waveform) {
-        m_waveform->setSelection(m_startMs, m_endMs, m_meta.durationMs);
-    }
-    if (m_spinFadeIn) m_spinFadeIn->setValue(0.0);
-    if (m_spinFadeOut) m_spinFadeOut->setValue(0.0);
-    updateTimeLabels();
-    applyPreviewFilters();
-}
-
-void AudioTrimDialog::resetFilters()
-{
-    if (m_comboPresets) m_comboPresets->setCurrentIndex(0);
-    if (m_sliderLowCut) m_sliderLowCut->setValue(0);
-    if (m_sliderHighCut) m_sliderHighCut->setValue(20000);
-    if (m_sliderDenoise) m_sliderDenoise->setValue(0);
-    if (m_comboDehum) m_comboDehum->setCurrentIndex(0);
-    if (m_chkDeclick) m_chkDeclick->setChecked(false);
-    if (m_chkDeesser) m_chkDeesser->setChecked(false);
-    if (m_chkVoiceEnhance) m_chkVoiceEnhance->setChecked(false);
-    if (m_chkNormalize) m_chkNormalize->setChecked(false);
-    if (m_chkNoiseGate) m_chkNoiseGate->setChecked(false);
-    applyPreviewFilters();
-}
-
-void AudioTrimDialog::resetDsp()
-{
-    if (m_comboChannels) m_comboChannels->setCurrentIndex(0);
-    if (m_sliderPitch) m_sliderPitch->setValue(0);
-    if (m_sliderSpeed) m_sliderSpeed->setValue(100);
-    if (m_chkReverse) m_chkReverse->setChecked(false);
-    if (m_chkRemoveSilence) m_chkRemoveSilence->setChecked(false);
-    applyPreviewFilters();
-}
-
-void AudioTrimDialog::resetEqualizer()
-{
-    if (m_equalizerWidget) {
-        m_equalizerWidget->resetToFlat();
-    }
-    applyPreviewFilters();
-}
-
-void AudioTrimDialog::resetAll()
-{
-    resetTrim();
-    resetFilters();
-    resetDsp();
-    resetEqualizer();
-}
-
-void AudioTrimDialog::updateFormatOptions()
-{
-    if (!m_comboFormat || !m_comboBitrate || !m_comboSampleRate) return;
-
-    QString fmt = m_comboFormat->currentData().toString();
-
-    m_comboBitrate->blockSignals(true);
-    m_comboSampleRate->blockSignals(true);
-
-    int prevBr = m_comboBitrate->currentData().toInt();
-    int prevSr = m_comboSampleRate->currentData().toInt();
-
-    m_comboBitrate->clear();
-    m_comboSampleRate->clear();
-
-    if (fmt == "copy") {
-        m_comboBitrate->addItem(tr("Auto (Original)"), 0);
-        m_comboBitrate->setEnabled(false);
-
-        m_comboSampleRate->addItem(tr("Auto (Original)"), 0);
-        m_comboSampleRate->setEnabled(false);
-    } else if (fmt == "mp3") {
-        m_comboBitrate->setEnabled(true);
-        m_comboBitrate->addItem(tr("Auto (Preserve)"), 0);
-        m_comboBitrate->addItem("128 kbps", 128);
-        m_comboBitrate->addItem("192 kbps", 192);
-        m_comboBitrate->addItem("256 kbps", 256);
-        m_comboBitrate->addItem("320 kbps", 320);
-
-        m_comboSampleRate->setEnabled(true);
-        m_comboSampleRate->addItem(tr("Auto (Original)"), 0);
-        m_comboSampleRate->addItem("44.1 kHz", 44100);
-        m_comboSampleRate->addItem("48.0 kHz", 48000);
-    } else if (fmt == "aac") {
-        m_comboBitrate->setEnabled(true);
-        m_comboBitrate->addItem(tr("Auto (Preserve)"), 0);
-        m_comboBitrate->addItem("128 kbps", 128);
-        m_comboBitrate->addItem("192 kbps", 192);
-        m_comboBitrate->addItem("256 kbps (Apple Standard)", 256);
-
-        m_comboSampleRate->setEnabled(true);
-        m_comboSampleRate->addItem(tr("Auto (Original)"), 0);
-        m_comboSampleRate->addItem("44.1 kHz", 44100);
-        m_comboSampleRate->addItem("48.0 kHz", 48000);
-    } else if (fmt == "ogg") {
-        m_comboBitrate->setEnabled(true);
-        m_comboBitrate->addItem(tr("Auto (Preserve)"), 0);
-        m_comboBitrate->addItem("128 kbps (Q4)", 128);
-        m_comboBitrate->addItem("192 kbps (Q6)", 192);
-        m_comboBitrate->addItem("256 kbps (Q8)", 256);
-        m_comboBitrate->addItem("320 kbps (Q9)", 320);
-
-        m_comboSampleRate->setEnabled(true);
-        m_comboSampleRate->addItem(tr("Auto (Original)"), 0);
-        m_comboSampleRate->addItem("44.1 kHz", 44100);
-        m_comboSampleRate->addItem("48.0 kHz", 48000);
-    } else if (fmt == "flac") {
-        m_comboBitrate->addItem(tr("N/A (Lossless VBR)"), 0);
-        m_comboBitrate->setEnabled(false);
-
-        m_comboSampleRate->setEnabled(true);
-        m_comboSampleRate->addItem(tr("Auto (Original)"), 0);
-        m_comboSampleRate->addItem("44.1 kHz", 44100);
-        m_comboSampleRate->addItem("48.0 kHz", 48000);
-        m_comboSampleRate->addItem("96.0 kHz (Hi-Res)", 96000);
-    } else if (fmt == "wav") {
-        m_comboBitrate->addItem(tr("N/A (16-bit PCM)"), 0);
-        m_comboBitrate->setEnabled(false);
-
-        m_comboSampleRate->setEnabled(true);
-        m_comboSampleRate->addItem(tr("Auto (Original)"), 0);
-        m_comboSampleRate->addItem("44.1 kHz", 44100);
-        m_comboSampleRate->addItem("48.0 kHz", 48000);
-        m_comboSampleRate->addItem("96.0 kHz (Hi-Res)", 96000);
-    }
-
-    int brIdx = m_comboBitrate->findData(prevBr);
-    m_comboBitrate->setCurrentIndex(brIdx >= 0 ? brIdx : 0);
-
-    int srIdx = m_comboSampleRate->findData(prevSr);
-    m_comboSampleRate->setCurrentIndex(srIdx >= 0 ? srIdx : 0);
-
-    m_comboBitrate->blockSignals(false);
-    m_comboSampleRate->blockSignals(false);
-}
-
-void AudioTrimDialog::onFilterChanged()
-{
-    applyPreviewFilters();
-}
-
-void AudioTrimDialog::startPreview()
-{
-    if (!m_previewMpv) return;
-
-    applyPreviewFilters();
-
-    QByteArray pathBytes = m_filePath.toUtf8();
-    const char *cmd[] = {"loadfile", pathBytes.constData(), "replace", nullptr};
-    mpv_command(m_previewMpv, cmd);
-
-    // If Tab 0 (Trim) is active, seek to startMs; if Tabs 1..3 are active and user seeked, keep position
-    double startSec = static_cast<double>(m_startMs) / 1000.0;
-    if (m_tabWidget && m_tabWidget->currentIndex() != 0 && m_sliderSeekFilters && m_meta.durationMs > 0) {
-        startSec = (static_cast<double>(m_sliderSeekFilters->value()) / 1000.0) * (static_cast<double>(m_meta.durationMs) / 1000.0);
-    }
-    mpv_command_string(m_previewMpv, QString("seek %1 absolute").arg(startSec).toUtf8().constData());
-
-    applyPreviewFilters();
-
-    int pause = 0;
-    mpv_set_property(m_previewMpv, "pause", MPV_FORMAT_FLAG, &pause);
-
-    m_isPreviewPlaying = true;
-    if (m_btnPlayPreview) m_btnPlayPreview->setText(tr("⏸ Pause Preview"));
-    if (m_btnPlayFilters) m_btnPlayFilters->setText(tr("⏸ Pause"));
-    if (m_spectrumWidget) m_spectrumWidget->setPlaying(true);
-    m_playbackTimer->start(50);
-}
-
-void AudioTrimDialog::stopPreview()
-{
-    if (!m_previewMpv) return;
-    const char *cmd[] = {"stop", nullptr};
-    mpv_command(m_previewMpv, cmd);
-    m_isPreviewPlaying = false;
-    if (m_btnPlayPreview) m_btnPlayPreview->setText(tr("▶ Play Selection (A-B Loop)"));
-    if (m_btnPlayFilters) m_btnPlayFilters->setText(tr("▶ Play Preview"));
-    if (m_spectrumWidget) m_spectrumWidget->setPlaying(false);
-    if (m_equalizerWidget) m_equalizerWidget->updateVuMeter(0.0f, 0.0f);
-    m_playbackTimer->stop();
-    if (m_waveform) m_waveform->setCurrentPlayPosition(0, m_meta.durationMs);
-}
-
-void AudioTrimDialog::updatePreviewTimer()
-{
-    if (!m_previewMpv || !m_isPreviewPlaying) return;
-
-    double pos = 0.0;
-    if (mpv_get_property(m_previewMpv, "time-pos", MPV_FORMAT_DOUBLE, &pos) == 0) {
-        qint64 currentMs = static_cast<qint64>(pos * 1000.0);
-        if (m_waveform) m_waveform->setCurrentPlayPosition(currentMs, m_meta.durationMs);
-
-        // Compute and pass real FFT magnitudes to SpectrumWidget and peaks to Equalizer VU meter
-        if (!m_pcmData.isEmpty() && m_pcmSampleRate > 0) {
-            int centerIdx = static_cast<int>((static_cast<double>(currentMs) / 1000.0) * m_pcmSampleRate);
-            int windowSize = 1024;
-            int startIdx = std::max(0, centerIdx - windowSize / 2);
-            int endIdx = std::min(static_cast<int>(m_pcmData.size()), startIdx + windowSize);
-
-            if (endIdx - startIdx >= 256) {
-                QVector<float> slice;
-                slice.reserve(endIdx - startIdx);
-                for (int i = startIdx; i < endIdx; ++i) {
-                    slice.append(m_pcmData[i]);
-                }
-
-                // Feed real-time peaks to Equalizer VU meter
-                if (m_equalizerWidget) {
-                    float peak = 0.0f;
-                    for (float s : slice) {
-                        float a = std::abs(s);
-                        if (a > peak) peak = a;
-                    }
-                    float eqGain = 1.0f;
-                    if (!m_equalizerWidget->isBypassed()) {
-                        eqGain = std::pow(10.0f, m_equalizerWidget->currentPreset().preAmpDb / 20.0f);
-                    }
-                    float peakL = std::clamp(peak * eqGain, 0.0f, 1.0f);
-                    float peakR = std::clamp(peak * eqGain * 0.95f, 0.0f, 1.0f);
-                    m_equalizerWidget->updateVuMeter(peakL, peakR);
-                }
-
-                if (m_spectrumWidget) {
-                    QVector<float> fftBands = AudioProcessor::computeFftMagnitudes(slice, m_pcmSampleRate, 36);
-
-                    // Modulate FFT bands by active filters (if not bypassed)
-                    if (!m_isBypassActive) {
-                        int lowCut = m_sliderLowCut ? m_sliderLowCut->value() : 0;
-                        int denoise = m_sliderDenoise ? m_sliderDenoise->value() : 0;
-                        bool voiceEnhance = m_chkVoiceEnhance && m_chkVoiceEnhance->isChecked();
-                        bool deesser = m_chkDeesser && m_chkDeesser->isChecked();
-
-                        // Apply filter attenuation/boost directly onto display bands
-                        double minLog = std::log10(20.0);
-                        double maxLog = std::log10(20000.0);
-                        for (int b = 0; b < fftBands.size(); ++b) {
-                            double frac = (static_cast<double>(b) + 0.5) / fftBands.size();
-                            double freq = std::pow(10.0, minLog + frac * (maxLog - minLog));
-
-                            if (lowCut > 0 && freq < lowCut) {
-                                double att = std::pow(freq / lowCut, 2.0);
-                                fftBands[b] *= static_cast<float>(att);
-                            }
-                            if (denoise > 0) {
-                                fftBands[b] = std::max(0.0f, fftBands[b] - (denoise * 0.012f));
-                            }
-                            if (deesser && std::abs(freq - 6500.0) < 2500.0) {
-                                fftBands[b] *= 0.65f;
-                            }
-                            if (voiceEnhance && std::abs(freq - 3000.0) < 1500.0) {
-                                fftBands[b] = std::min(1.0f, fftBands[b] * 1.35f);
-                            }
-                        }
-                    }
-
-                    m_spectrumWidget->setSpectrumFftData(fftBands);
-                }
-            }
-        }
-
-        // Update Filters Tab mini-player
-        if (m_sliderSeekFilters && m_meta.durationMs > 0) {
-            int sliderVal = static_cast<int>((static_cast<double>(currentMs) / m_meta.durationMs) * 1000.0);
-            m_sliderSeekFilters->blockSignals(true);
-            m_sliderSeekFilters->setValue(std::min(1000, std::max(0, sliderVal)));
-            m_sliderSeekFilters->blockSignals(false);
-        }
-        if (m_lblTimeFilters) {
-            m_lblTimeFilters->setText(QString("%1 / %2").arg(formatTime(currentMs), formatTime(m_meta.durationMs)));
-        }
-
-        // Loop behavior: in Tab 0 loop selection [startMs - endMs], in Tab 1 loop whole file
-        if (m_tabWidget && m_tabWidget->currentIndex() == 0) {
-            if (currentMs >= m_endMs || currentMs < m_startMs - 500) {
-                double startSec = static_cast<double>(m_startMs) / 1000.0;
-                mpv_command_string(m_previewMpv, QString("seek %1 absolute").arg(startSec).toUtf8().constData());
-                applyPreviewFilters();
-            }
-        } else {
-            if (m_meta.durationMs > 0 && currentMs >= m_meta.durationMs) {
-                mpv_command_string(m_previewMpv, "seek 0 absolute");
-                applyPreviewFilters();
-            }
-        }
-    }
-}
-
-void AudioTrimDialog::onFormatChanged(int)
-{
-    updateFormatOptions();
-    QString fmt = m_comboFormat->currentData().toString();
-    if (fmt != "copy") {
-        m_chkLossless->blockSignals(true);
-        m_chkLossless->setChecked(false);
-        m_chkLossless->setEnabled(false);
-        m_chkLossless->setToolTip(tr("Lossless mode is only available when keeping original format."));
-        m_chkLossless->blockSignals(false);
-        if (m_lblStatusBadge) {
-            m_lblStatusBadge->setStyleSheet("color: #0284c7; font-size: 11px; font-weight: bold; padding: 3px 8px; background: rgba(2, 132, 199, 0.12); border-radius: 4px; border: 1px solid rgba(2, 132, 199, 0.25);");
-            m_lblStatusBadge->setText(tr("🔄 Transcoding to %1").arg(fmt.toUpper()));
-        }
-    } else {
-        applyPreviewFilters();
-    }
-    updateSummaryTab();
-}
-
-void AudioTrimDialog::onSaveClicked()
-{
-    stopPreview();
-
-    QFileInfo fi(m_filePath);
-    QString ext = m_comboFormat->currentData().toString();
-    if (ext == "copy") {
-        ext = fi.suffix();
-    }
-
-    QString defaultName = fi.dir().filePath(QString("%1_processed.%2").arg(fi.baseName(), ext));
-    QString dest = QFileDialog::getSaveFileName(this, tr("Save Audio"), defaultName, QString("Audio (*.%1)").arg(ext));
-    if (dest.isEmpty()) return;
-
-    processAndSaveAudio(dest);
-}
-
-void AudioTrimDialog::onOverwriteClicked()
-{
-    stopPreview();
-    if (m_filePath.isEmpty()) return;
-
-    auto res = QMessageBox::question(
-        this,
-        tr("Overwrite Original File"),
-        tr("Are you sure you want to overwrite the original audio file?\n\n%1\n\nA temporary backup is created on disk during processing to protect your data.").arg(m_filePath),
-        QMessageBox::Yes | QMessageBox::No,
-        QMessageBox::No
-    );
-    if (res != QMessageBox::Yes) return;
-
-    processAndSaveAudio(m_filePath);
-}
-
-void AudioTrimDialog::processAndSaveAudio(const QString &dest)
-{
-    stopPreview();
-
-    AudioTrimOptions opts;
-    opts.startMs = m_startMs;
-    opts.endMs = m_endMs;
-    opts.fadeInSec = m_spinFadeIn->value();
-    opts.fadeOutSec = m_spinFadeOut->value();
-    opts.lowCutHz = m_sliderLowCut->value();
-    opts.highCutHz = m_sliderHighCut ? m_sliderHighCut->value() : 20000;
-    opts.denoiseDb = m_sliderDenoise->value();
-    opts.dehumHz = m_comboDehum->currentData().toInt();
-    opts.declick = m_chkDeclick->isChecked();
-    opts.deesser = m_chkDeesser->isChecked();
-    opts.deessFreqHz = m_sliderDeessFreq ? m_sliderDeessFreq->value() : 6500;
-    opts.deessDepthDb = m_sliderDeessDepth ? (m_sliderDeessDepth->value() / 10.0) : -6.0;
-    opts.voiceEnhancer = m_chkVoiceEnhance->isChecked();
-    opts.voiceFreqHz = m_sliderVoiceFreq ? m_sliderVoiceFreq->value() : 3000;
-    opts.voiceGainDb = m_sliderVoiceGain ? (m_sliderVoiceGain->value() / 10.0) : 3.5;
-    opts.normalizeLoudness = m_chkNormalize->isChecked();
-    opts.noiseGate = m_chkNoiseGate->isChecked();
-    opts.outputFormat = m_comboFormat->currentData().toString();
-    opts.channelMode = static_cast<ChannelMode>(m_comboChannels ? m_comboChannels->currentData().toInt() : 0);
-    opts.pitchSemitones = m_sliderPitch ? m_sliderPitch->value() : 0;
-    opts.timeStretch = m_sliderSpeed ? (m_sliderSpeed->value() / 100.0) : 1.0;
-    opts.reverseAudio = m_chkReverse && m_chkReverse->isChecked();
-    opts.removeSilence = m_chkRemoveSilence && m_chkRemoveSilence->isChecked();
-    opts.targetBitrateKbps = (m_comboBitrate && m_comboBitrate->isEnabled()) ? m_comboBitrate->currentData().toInt() : 0;
-    opts.targetSampleRate = (m_comboSampleRate && m_comboSampleRate->isEnabled()) ? m_comboSampleRate->currentData().toInt() : 0;
-
-    if (m_equalizerWidget && !m_equalizerWidget->isBypassed()) {
-        const EqualizerPreset eq = m_equalizerWidget->currentPreset();
-        bool hasActiveEq = (std::abs(eq.preAmpDb) > 0.05 || std::abs(eq.stereoWidth - 1.0) > 0.01);
-        if (!hasActiveEq) {
-            for (double g : eq.bandGainsDb) {
-                if (std::abs(g) > 0.05) {
-                    hasActiveEq = true;
-                    break;
-                }
-            }
-        }
-        opts.equalizerEnabled = hasActiveEq;
-        opts.equalizerPreset = eq;
-    }
-
-    opts.losslessCopy = m_chkLossless->isChecked() &&
-                        (opts.fadeInSec == 0.0) && (opts.fadeOutSec == 0.0) &&
-                        (opts.lowCutHz == 0) && (opts.highCutHz >= 20000) &&
-                        (opts.denoiseDb == 0) && (opts.dehumHz == 0) &&
-                        !opts.declick && !opts.deesser &&
-                        !opts.voiceEnhancer && !opts.normalizeLoudness && !opts.noiseGate &&
-                        (opts.channelMode == ChannelMode::Original) &&
-                        (opts.pitchSemitones == 0) && (opts.timeStretch == 1.0) &&
-                        !opts.reverseAudio && !opts.removeSilence &&
-                        !opts.equalizerEnabled &&
-                        (opts.targetSampleRate == 0) && (opts.targetBitrateKbps == 0);
-
-    m_progressBar->setVisible(true);
-    m_progressBar->setValue(30);
-    m_btnSave->setEnabled(false);
-    if (m_btnSummarySave) m_btnSummarySave->setEnabled(false);
-    if (m_btnSummaryOverwrite) m_btnSummaryOverwrite->setEnabled(false);
-    qApp->processEvents();
-
-    bool success = AudioProcessor::trimAudio(m_filePath, dest, opts, [this](int prog) {
-        m_progressBar->setValue(prog);
-        qApp->processEvents();
-    });
-
-    m_progressBar->setVisible(false);
-    m_btnSave->setEnabled(true);
-    if (m_btnSummarySave) m_btnSummarySave->setEnabled(true);
-    if (m_btnSummaryOverwrite) m_btnSummaryOverwrite->setEnabled(true);
-
-    if (success) {
-        m_savedPath = dest;
-        QMessageBox::information(this, tr("Success"), tr("Audio saved successfully!\n%1").arg(dest));
-        if (!m_isEmbedded) {
-            accept();
-        }
-    } else {
-        QMessageBox::critical(this, tr("Error"), tr("Failed to process or export audio file. Please check permissions or format compatibility."));
-    }
-}
-
-void AudioTrimDialog::onAutoDetectSilenceClicked()
-{
-    qint64 startMs = 0;
-    qint64 endMs = m_meta.durationMs;
-    bool ok = AudioProcessor::detectAudioBoundaries(m_filePath, startMs, endMs, -45);
-    if (ok) {
-        m_startMs = startMs;
-        m_endMs = endMs;
-        if (m_waveform) {
-            m_waveform->setSelection(m_startMs, m_endMs, m_meta.durationMs);
-        }
-        updateTimeLabels();
-        applyPreviewFilters();
-        QMessageBox::information(this, tr("Auto-Snap Silence"),
-                                tr("Silence detected successfully!\nAudio start: %1\nAudio end: %2")
-                                .arg(formatTime(m_startMs), formatTime(m_endMs)));
-    } else {
-        QMessageBox::warning(this, tr("Silence Detection"), tr("Could not detect silence or no silent intervals found."));
-    }
-}
-
-void AudioTrimDialog::onSplitCueClicked()
-{
-    stopPreview();
-    QFileInfo fi(m_filePath);
-    QString autoCuePath = fi.dir().filePath(fi.completeBaseName() + ".cue");
-    QString cuePath = autoCuePath;
-
-    if (!QFileInfo::exists(cuePath)) {
-        cuePath = QFileDialog::getOpenFileName(this, tr("Select CUE Sheet File"), fi.dir().path(), tr("CUE Sheet (*.cue)"));
-        if (cuePath.isEmpty()) return;
-    }
-
-    QList<CueTrack> tracks = AudioProcessor::parseCueSheet(cuePath, m_meta.durationMs);
-    if (tracks.isEmpty()) {
-        QMessageBox::warning(this, tr("CUE Sheet Error"), tr("No valid tracks found in CUE file:\n%1").arg(cuePath));
-        return;
-    }
-
-    int ret = QMessageBox::question(this, tr("Split CUE Tracks"),
-                                    tr("Found %1 tracks in CUE file.\nProceed with splitting into audio folder?")
-                                    .arg(tracks.size()));
-    if (ret != QMessageBox::Yes) return;
-
-    QString outputDir = QFileDialog::getExistingDirectory(this, tr("Destination Directory"), fi.dir().path());
-    if (outputDir.isEmpty()) return;
-
-    m_progressBar->setVisible(true);
-    m_progressBar->setValue(0);
-    qApp->processEvents();
-
-    bool success = AudioProcessor::splitCueSheet(m_filePath, cuePath, outputDir, [this](int cur, int tot, const QString &title) {
-        int pct = static_cast<int>((static_cast<double>(cur) / tot) * 100.0);
-        m_progressBar->setValue(pct);
-        if (m_lblStatusBadge) {
-            m_lblStatusBadge->setText(tr("Track %1/%2: %3").arg(cur).arg(tot).arg(title));
-        }
-        qApp->processEvents();
-    });
-
-    m_progressBar->setVisible(false);
-
-    if (success) {
-        QMessageBox::information(this, tr("Success"), tr("Successfully split %1 tracks into destination folder:\n%2").arg(tracks.size()).arg(outputDir));
-    } else {
-        QMessageBox::critical(this, tr("Error"), tr("An error occurred while splitting tracks."));
-    }
-}
-
-void AudioTrimDialog::onOpenTagEditorClicked()
-{
-    if (m_isEmbedded) {
-        emit openTagEditorRequested();
-        return;
-    }
-    AudioTagDialog tagDlg(m_filePath, QStringList(), this);
-    if (tagDlg.exec() == QDialog::Accepted) {
-        m_meta = AudioProcessor::readMetadata(m_filePath);
-        updateHeaderInfoLabel();
-    }
-}
-
-void AudioTrimDialog::onResetPitchClicked()
-{
-    if (m_sliderPitch) {
-        m_sliderPitch->setValue(0);
-    }
-}
-
-void AudioTrimDialog::onResetSpeedClicked()
-{
-    if (m_sliderSpeed) {
-        m_sliderSpeed->setValue(100);
-    }
-}

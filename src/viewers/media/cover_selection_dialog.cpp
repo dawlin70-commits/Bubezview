@@ -575,7 +575,11 @@ void CoverSelectionDialog::onAcceptSelection()
         m_selectedCoverPath = tempFile;
         accept();
     } else {
-        QMessageBox::warning(this, tr("Download Failed"), tr("Failed to download cover image: %1").arg(err));
+        FramelessDialog::showMessage(
+            this,
+            tr("Download Failed"),
+            tr("Failed to download cover image: %1").arg(err),
+            FramelessDialog::MessageSeverity::Warning);
         m_btnApply->setEnabled(true);
     }
 }

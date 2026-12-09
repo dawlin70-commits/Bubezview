@@ -16,6 +16,18 @@
 #include <functional>
 
 /**
+ * @enum ImageStudioTool
+ * @brief Tool sections selectable from the Image Edit top bar and displayed in the Image Studio side panel.
+ */
+enum class ImageStudioTool : int {
+    Transform = 0,  ///< Geometric transforms: rotate, flip, crop, resize, flatten alpha.
+    LightColor = 1, ///< Auto enhance and light/color adjustment sliders.
+    Presets = 2,    ///< Color grading presets and intensity control.
+    Effects = 3,    ///< Details & effects: sharpen, blur, vignette, invert colors.
+    Metadata = 4    ///< Lossless EXIF & XMP metadata editor (date, offline city/GPS, Google Lens, privacy strip).
+};
+
+/**
  * @class IImageStudioWidget
  * @brief Abstract studio panel interface implemented inside bubez_image.so.
  */
@@ -31,9 +43,33 @@ public:
     virtual void setSourceImage(const QImage &image) = 0;
 
     /**
+     * @brief Supplies the current file path on disk (used by the lossless EXIF/XMP metadata editor).
+     * @param filePath Absolute path to the active image file.
+     */
+    virtual void setSourceFilePath(const QString &filePath) = 0;
+
+    /**
+     * @brief Registers callback invoked after lossless metadata save/strip or Google Lens clipboard copy.
+     * @param cb Callback receiving a user-facing status message.
+     */
+    virtual void setOnMetadataStatus(std::function<void(const QString &statusMsg)> cb) = 0;
+
+    /**
      * @brief Synchronizes visual styling with the active BubezView theme preset.
      */
     virtual void updateTheme() = 0;
+
+    /**
+     * @brief Switches the side panel to display only the requested tool section.
+     * @param toolIndex Integer value of ImageStudioTool (0..3).
+     */
+    virtual void setActiveTool(int toolIndex) = 0;
+
+    /**
+     * @brief Returns the currently active tool section index.
+     * @return Integer value of ImageStudioTool (0..3).
+     */
+    virtual int activeTool() const = 0;
 
     /**
      * @brief Registers callback invoked whenever the studio produces an edited QImage.
@@ -64,6 +100,12 @@ public:
      * @param cb Callback functor.
      */
     virtual void setOnRequestRemoveTransparency(std::function<void()> cb) = 0;
+
+    /**
+     * @brief Registers callback invoked to open the Resize Image dialog.
+     * @param cb Callback functor.
+     */
+    virtual void setOnRequestResize(std::function<void()> cb) = 0;
 };
 
 /**

@@ -40,6 +40,11 @@ void NautilusPreviewer2Adaptor::ShowFile(const QString &uri, const QString &wind
     if (m_previewer) m_previewer->ShowFile(uri, windowHandle, closeIfAlreadyShown);
 }
 
+void NautilusPreviewer2Adaptor::ShowFile(const QString &uri, const QString &windowHandle, bool closeIfAlreadyShown, const QString &activationToken)
+{
+    if (m_previewer) m_previewer->ShowFile(uri, windowHandle, closeIfAlreadyShown, activationToken);
+}
+
 void NautilusPreviewer2Adaptor::Close()
 {
     if (m_previewer) m_previewer->Close();

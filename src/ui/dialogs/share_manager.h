@@ -117,12 +117,30 @@ public:
      * @param provider Target email delivery provider.
      * @param imageToCopy Optional QImage to place in the clipboard (for instant Ctrl+V paste in webmail).
      * @param asImageOnly When true and imageToCopy is valid, exports/attaches only the image instead of the original file.
+     * @param compressPdf When true and filePath is a PDF, compresses the PDF into a smaller temporary copy before attaching.
      */
     static void shareEmail(const QString &filePath,
                            QWidget *parent = nullptr,
                            EmailProvider provider = EmailProvider::SystemDefault,
                            const QImage &imageToCopy = QImage(),
-                           bool asImageOnly = false);
+                           bool asImageOnly = false,
+                           bool compressPdf = false);
+
+    /**
+     * @brief Compresses a PDF file into a smaller temporary copy suitable for email attachments.
+     *
+     * Uses Ghostscript (`gs`, `/ebook` 150 DPI profile) when available, falling back to `qpdf`
+     * stream recompression. If neither tool is installed, prompts the user with package installation
+     * guidance and an option to send the original uncompressed file.
+     *
+     * @param pdfPath Absolute path of the source PDF file.
+     * @param parent Optional parent widget for status/fallback dialogs.
+     * @param summaryOut Optional output string receiving a concise size-reduction summary (e.g. "8.4 MB -> 1.9 MB").
+     * @return Path to the compressed PDF (or original PDF if already optimal / user chose original), or empty string if cancelled.
+     */
+    static QString compressPdfForEmail(const QString &pdfPath,
+                                       QWidget *parent = nullptr,
+                                       QString *summaryOut = nullptr);
 
     /**
      * @brief Returns the last used EmailProvider from settings.

@@ -4,6 +4,7 @@
  */
 
 #include "settings_extra_tab.h"
+#include "dialogs/frameless_dialog.h"
 #include "first_run_wizard.h"
 #include "build_console_dialog.h"
 #include "plugin_manager.h"
@@ -609,13 +610,13 @@ void SettingsExtraTab::clearThumbnailCache()
 
 void SettingsExtraTab::uninstallApplication()
 {
-    QDialog dlg(this);
+    FramelessDialog dlg(this);
     dlg.setWindowTitle(tr("Uninstall BubezView"));
     dlg.setMinimumWidth(460);
 
-    QVBoxLayout *dlgLay = new QVBoxLayout(&dlg);
+    QVBoxLayout *dlgLay = dlg.contentLayout();
     dlgLay->setSpacing(12);
-    dlgLay->setContentsMargins(18, 18, 18, 18);
+    dlgLay->setContentsMargins(18, 12, 18, 18);
 
     QLabel *lblTitle = new QLabel(tr("<h3>Uninstall BubezView</h3>"), &dlg);
     dlgLay->addWidget(lblTitle);

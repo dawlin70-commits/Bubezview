@@ -8,22 +8,30 @@ pkg_check_modules(POPPLER_QT6 poppler-qt6)
 if(POPPLER_QT6_FOUND OR STATIC_PDF)
     message(STATUS "PDF Engine: Building bubez_pdf module with poppler-qt6 (${POPPLER_QT6_VERSION})")
 
-    # Core symbols (FramelessDialog, BaseStudioPanel, PdfCanvasTools, PdfDocumentOps,
-    # PdfHistoryWidget, PdfImageExtractDialog, PdfRepairDialog, PackageManagerHelper,
-    # FontResolutionHelper, GpuAccelerationManager, and Qt resources) are already exported
-    # by the bubezview executable (ENABLE_EXPORTS ON), avoiding duplicate compilation.
+    # Core UI/service symbols (FramelessDialog, BaseStudioPanel, PdfHistoryWidget,
+    # PdfImageExtractDialog, PdfRepairDialog, PackageManagerHelper, FontResolutionHelper,
+    # GpuAccelerationManager, and Qt resources) are exported by bubezview (ENABLE_EXPORTS ON).
+    # PdfCanvasTools and PdfDocumentOps are compiled directly into bubez_pdf.so so the plugin
+    # remains 100% self-contained even when bubezview core is built Qt6-only (without poppler-qt6).
     set(PDF_PLUGIN_SOURCES
         pdf_plugin.cpp
-        pdf_studio_panel.cpp
         pdf_crypto_signature_dialog.cpp
         pdf_page_organizer_dialog.cpp
         pdf_signature_dialog.cpp
-        pdf_typewriter_dialog.cpp
         pdf_watermark_dialog.cpp
         pdf_merge_dialog.cpp
         pdf_page_widget.cpp
+        pdf_page_widget_tools.cpp
+        pdf_page_widget_text.cpp
+        pdf_page_widget_events.cpp
         pdf_transform_box.cpp
+        pdf_transform_box_interaction.cpp
         pdf_viewer.cpp
+        pdf_viewer_editing.cpp
+        pdf_viewer_history_organizer.cpp
+        ${CMAKE_SOURCE_DIR}/src/viewers/pdf/pdf_canvas_tools.cpp
+        ${CMAKE_SOURCE_DIR}/src/viewers/pdf/pdf_document_ops.cpp
+        ${CMAKE_SOURCE_DIR}/src/viewers/pdf/pdf_acroform_controller.cpp
     )
 
     add_library(bubez_pdf MODULE ${PDF_PLUGIN_SOURCES})

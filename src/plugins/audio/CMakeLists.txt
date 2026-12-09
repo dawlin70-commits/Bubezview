@@ -13,12 +13,14 @@ if(MPV_FOUND)
     # (ENABLE_EXPORTS ON), avoiding duplicate compilation inside bubez_audio.so.
     set(AUDIO_PLUGIN_SOURCES
         media_plugin.cpp
-        audio_tag_dialog.cpp
+        waveform_widget.cpp
+        spectrum_widget.cpp
         audio_trim_dialog.cpp
-        cover_selection_dialog.cpp
+        audio_trim_dialog_theme.cpp
+        audio_trim_dialog_ops.cpp
         equalizer_widget.cpp
         media_viewer.cpp
-        mpv_video_widget.cpp
+        media_viewer_studio.cpp
         stereo_oscilloscope_widget.cpp
     )
 
@@ -42,9 +44,7 @@ if(MPV_FOUND)
         Qt6::Core
         Qt6::Gui
         Qt6::Widgets
-        Qt6::OpenGLWidgets
         Qt6::Network
-        Qt6::DBus
         ${MPV_LIBRARIES}
     )
 

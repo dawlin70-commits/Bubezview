@@ -57,7 +57,15 @@ const QStringList PluginManager::s_pdfExtensions = {
 };
 
 const QStringList PluginManager::s_archiveExtensions = {
-    "zip", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "zst", "tzst", "7z", "iso", "deb", "rpm", "cpio"
+    // Standard compressed archives
+    "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz2", "tbz", "xz", "txz",
+    "zst", "tzst", "lz4", "lzma", "tlz", "cab", "ar", "xar",
+    // Optical images & system packages
+    "iso", "deb", "rpm", "cpio",
+    // Comic book archives
+    "cbz", "cbr", "cb7", "cbt",
+    // Inspectable ZIP-based packages
+    "apk", "jar", "war", "xpi", "whl"
 };
 
 const QStringList PluginManager::s_mediaExtensions = {
@@ -75,7 +83,11 @@ const QStringList PluginManager::s_mediaExtensions = {
 };
 
 const QStringList PluginManager::s_officeExtensions = {
-    "docx", "doc", "xlsx", "xls", "xltx", "xlsm", "pptx", "ppt", "odt", "ods", "odp", "epub", "rtf"
+    "docx", "doc", "docm", "dotx", "dotm", "dot",
+    "xlsx", "xls", "xlsm", "xlsb", "xltx", "xltm", "xlt",
+    "pptx", "ppt", "pptm", "potx", "potm", "pot", "ppsx", "ppsm", "pps",
+    "odt", "ott", "ods", "ots", "odp", "otp", "odg",
+    "epub", "rtf", "pub", "vsdx"
 };
 
 PluginManager &PluginManager::instance()
@@ -163,6 +175,8 @@ FileCategory PluginManager::categorizeFile(const QString &filePath)
         return FileCategory::Pdf;
     }
     if (mime.inherits(QStringLiteral("application/zip")) ||
+        mime.inherits(QStringLiteral("application/vnd.rar")) ||
+        mime.inherits(QStringLiteral("application/x-rar")) ||
         mime.inherits(QStringLiteral("application/x-tar")) ||
         mime.inherits(QStringLiteral("application/x-compressed-tar")) ||
         mime.inherits(QStringLiteral("application/x-7z-compressed")) ||

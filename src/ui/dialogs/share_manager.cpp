@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMessageBox>
+#include <QInputDialog>
 #include <QCheckBox>
 #include <QProcess>
 #include <QSettings>
@@ -20,6 +21,8 @@
 #include <QLabel>
 #include <QTimer>
 #include <QPointer>
+
+static void showShareToast(QWidget *parent, const QString &message);
 
 ShareManager::ShareManager(QWidget *parentWidget, std::function<QString()> getFilePathCallback)
     : QObject(parentWidget)
@@ -201,14 +204,33 @@ void ShareManager::populateMenu(QMenu *menu)
 
     menu->clear();
     QStyle *st = QApplication::style();
+    QPointer<QWidget> parentPtr(m_parent);
 
-    auto addProtocolActions = [this, st](QMenu *targetMenu, std::function<QString()> pathProvider, bool allowImageProvider) {
-        // 1. KDE Connect (if installed)
-        if (isAvailable({"kdeconnect-cli", "org.kde.kdeconnect"})) {
+    // Always offer Copy File Path at the top of the Share menu
+    const QString topPath = m_getFilePath ? m_getFilePath() : QString();
+    if (!topPath.isEmpty()) {
+        QAction *actCopyPath = menu->addAction(
+            QIcon::fromTheme("edit-copy-path", QIcon::fromTheme("edit-copy")),
+            tr("📋 Copy File Path")
+        );
+        QObject::connect(actCopyPath, &QAction::triggered, menu, [parentPtr, topPath]() {
+            if (QClipboard *cb = QApplication::clipboard()) {
+                cb->setText(topPath);
+            }
+            if (parentPtr) {
+                showShareToast(parentPtr.data(), tr("📋 Path copied to clipboard: %1").arg(topPath));
+            }
+        });
+        menu->addSeparator();
+    }
+
+    auto addProtocolActions = [parentPtr, st](QMenu *targetMenu, std::function<QString()> pathProvider, bool allowImageProvider, const std::function<QImage()> &getImageCb, bool isPagedDoc) {
+        // 1. KDE Connect (if installed: prefer kdeconnect-handler GUI, fallback to kdeconnect-cli)
+        if (isAvailable({"kdeconnect-handler", "kdeconnect-cli", "org.kde.kdeconnect"})) {
             QIcon icon = QIcon::fromTheme("kdeconnect", st->standardIcon(QStyle::SP_DriveNetIcon));
             QAction *act = targetMenu->addAction(icon, tr("Send to device (KDE Connect)..."));
-            connect(act, &QAction::triggered, this, [this, pathProvider]() {
-                shareKdeConnect(pathProvider ? pathProvider() : QString(), m_parent);
+            QObject::connect(act, &QAction::triggered, targetMenu, [parentPtr, pathProvider]() {
+                shareKdeConnect(pathProvider ? pathProvider() : QString(), parentPtr.data());
             });
         }
 
@@ -216,8 +238,8 @@ void ShareManager::populateMenu(QMenu *menu)
         if (isAvailable({"localsend_app", "org.localsend.localsend_app", "localsend"})) {
             QIcon icon = QIcon::fromTheme("localsend", QIcon::fromTheme("network-workgroup", st->standardIcon(QStyle::SP_DriveNetIcon)));
             QAction *act = targetMenu->addAction(icon, tr("Send with LocalSend..."));
-            connect(act, &QAction::triggered, this, [this, pathProvider]() {
-                shareLocalSend(pathProvider ? pathProvider() : QString(), m_parent);
+            QObject::connect(act, &QAction::triggered, targetMenu, [parentPtr, pathProvider]() {
+                shareLocalSend(pathProvider ? pathProvider() : QString(), parentPtr.data());
             });
         }
 
@@ -225,8 +247,8 @@ void ShareManager::populateMenu(QMenu *menu)
         if (isAvailable({"bluetooth-sendto", "blueman-sendto"})) {
             QIcon icon = QIcon::fromTheme("preferences-system-bluetooth", st->standardIcon(QStyle::SP_DriveNetIcon));
             QAction *act = targetMenu->addAction(icon, tr("Send via Bluetooth..."));
-            connect(act, &QAction::triggered, this, [this, pathProvider]() {
-                shareBluetooth(pathProvider ? pathProvider() : QString(), m_parent);
+            QObject::connect(act, &QAction::triggered, targetMenu, [parentPtr, pathProvider]() {
+                shareBluetooth(pathProvider ? pathProvider() : QString(), parentPtr.data());
             });
         }
 
@@ -234,8 +256,8 @@ void ShareManager::populateMenu(QMenu *menu)
         if (isAvailable({"telegram-desktop", "org.telegram.desktop"})) {
             QIcon icon = QIcon::fromTheme("telegram", st->standardIcon(QStyle::SP_ArrowUp));
             QAction *act = targetMenu->addAction(icon, tr("Send with Telegram Desktop..."));
-            connect(act, &QAction::triggered, this, [this, pathProvider]() {
-                shareTelegram(pathProvider ? pathProvider() : QString(), m_parent);
+            QObject::connect(act, &QAction::triggered, targetMenu, [parentPtr, pathProvider]() {
+                shareTelegram(pathProvider ? pathProvider() : QString(), parentPtr.data());
             });
         }
 
@@ -244,11 +266,10 @@ void ShareManager::populateMenu(QMenu *menu)
             QIcon icon = QIcon::fromTheme("mail-message-new", st->standardIcon(QStyle::SP_FileDialogDetailedView));
             QMenu *emailMenu = targetMenu->addMenu(icon, tr("Send via Email"));
             const EmailProvider lastProv = lastEmailProvider();
-            const std::function<QImage()> imgCb = (allowImageProvider && m_getImage) ? m_getImage : nullptr;
-            const bool isPaged = allowImageProvider && m_isPagedDocument && static_cast<bool>(imgCb);
-            QPointer<QWidget> parentPtr(m_parent);
+            const std::function<QImage()> imgCb = (allowImageProvider && getImageCb) ? getImageCb : nullptr;
+            const bool isPaged = allowImageProvider && isPagedDoc && static_cast<bool>(imgCb);
 
-            auto addProviderEntries = [emailMenu, pathProvider, imgCb, parentPtr, lastProv](QMenu *menuTarget, bool asImageOnly) {
+            auto addProviderEntries = [pathProvider, imgCb, parentPtr, lastProv](QMenu *menuTarget, bool asImageOnly, bool compressPdf) {
                 struct ProvItem {
                     EmailProvider prov;
                     QString label;
@@ -262,57 +283,59 @@ void ShareManager::populateMenu(QMenu *menu)
 
                 for (const auto &item : items) {
                     QString text = item.label;
-                    if (!asImageOnly && item.prov == lastProv) {
+                    if (!asImageOnly && !compressPdf && item.prov == lastProv) {
                         text = QStringLiteral("★ ") + text;
                     }
                     QAction *act = menuTarget->addAction(text);
                     EmailProvider p = item.prov;
-                    QObject::connect(act, &QAction::triggered, [pathProvider, imgCb, parentPtr, p, asImageOnly]() {
+                    QObject::connect(act, &QAction::triggered, menuTarget, [pathProvider, imgCb, parentPtr, p, asImageOnly, compressPdf]() {
                         QString path = pathProvider ? pathProvider() : QString();
-                        QImage img = imgCb ? imgCb() : QImage();
-                        shareEmail(path, parentPtr.data(), p, img, asImageOnly);
+                        QImage img = (!compressPdf && imgCb) ? imgCb() : QImage();
+                        shareEmail(path, parentPtr.data(), p, img, asImageOnly, compressPdf);
                     });
                 }
             };
 
-            addProviderEntries(emailMenu, false);
+            addProviderEntries(emailMenu, false, false);
+
+            // Offer compressed PDF email attachment when sharing a PDF file directly
+            const QString previewPath = pathProvider ? pathProvider() : QString();
+            const bool isPdfFile = allowImageProvider && !previewPath.isEmpty()
+                && QFileInfo(previewPath).isFile()
+                && previewPath.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive);
+
+            if (isPdfFile || isPaged) {
+                emailMenu->addSeparator();
+            }
+
+            if (isPdfFile) {
+                QMenu *compressedPdfMenu = emailMenu->addMenu(
+                    QIcon::fromTheme("application-pdf", st->standardIcon(QStyle::SP_FileIcon)),
+                    tr("🗜️ Compressed PDF (Smaller Size)")
+                );
+                addProviderEntries(compressedPdfMenu, false, true);
+            }
 
             if (isPaged) {
-                emailMenu->addSeparator();
                 QMenu *pageImgMenu = emailMenu->addMenu(
                     QIcon::fromTheme("image-x-generic", st->standardIcon(QStyle::SP_FileIcon)),
                     tr("🖼️ Current Page as Image")
                 );
-                addProviderEntries(pageImgMenu, true);
+                addProviderEntries(pageImgMenu, true, false);
             }
         }
 
-        // 6. QR Code for smartphones (always available with built-in HTTP server & libqrencode)
+        // 6. QR Code for smartphones (always available with built-in HTTP server & QR encoder)
         {
             QIcon icon = QIcon::fromTheme("view-barcode-qr", st->standardIcon(QStyle::SP_MessageBoxInformation));
             QAction *act = targetMenu->addAction(icon, tr("Generate QR Code for smartphone..."));
-            connect(act, &QAction::triggered, this, [this, pathProvider]() {
-                shareQrCode(pathProvider ? pathProvider() : QString(), m_parent);
+            QObject::connect(act, &QAction::triggered, targetMenu, [parentPtr, pathProvider]() {
+                shareQrCode(pathProvider ? pathProvider() : QString(), parentPtr.data());
             });
         }
     };
 
-    addProtocolActions(menu, m_getFilePath, true);
-
-    // If the current target is a single file (e.g. viewing an image/PDF), also offer sharing its entire parent folder as .zip
-    QString currentPath = m_getFilePath ? m_getFilePath() : QString();
-    if (!currentPath.isEmpty() && QFileInfo(currentPath).isFile()) {
-        QString parentFolder = QFileInfo(currentPath).absolutePath();
-        if (!parentFolder.isEmpty() && QDir(parentFolder).exists()) {
-            menu->addSeparator();
-            QString folderName = QFileInfo(parentFolder).fileName();
-            QMenu *folderShareMenu = menu->addMenu(
-                QIcon::fromTheme("package-x-generic", st->standardIcon(QStyle::SP_DirIcon)),
-                tr("📦 Compress & Share Current Folder (%1.zip)").arg(folderName)
-            );
-            addProtocolActions(folderShareMenu, [parentFolder]() { return parentFolder; }, false);
-        }
-    }
+    addProtocolActions(menu, m_getFilePath, true, m_getImage, m_isPagedDocument);
 }
 
 QMenu* ShareManager::createShareMenu(QWidget *parent)
@@ -331,18 +354,98 @@ void ShareManager::shareKdeConnect(const QString &filePath, QWidget *parent)
         return;
     }
 
-    QString resolvedPath = ensureShareableFile(filePath, parent);
+    const QString resolvedPath = ensureShareableFile(filePath, parent);
     if (resolvedPath.isEmpty()) return;
 
-    QStringList cmd = getExecutable({"kdeconnect-cli", "org.kde.kdeconnect"});
-    if (!cmd.isEmpty()) {
-        QString program = cmd.takeFirst();
-        cmd.append("--share");
-        cmd.append(resolvedPath);
-        QProcess::startDetached(program, cmd);
-    } else {
+    // 1. Prefer kdeconnect-handler: opens KDE Connect's native graphical device picker
+    QString handlerBin = QStandardPaths::findExecutable(QStringLiteral("kdeconnect-handler"));
+    if (handlerBin.isEmpty()) {
+        const QStringList fallbackHandlerPaths = {
+            QStringLiteral("/usr/lib/kdeconnect-handler"),
+            QStringLiteral("/usr/libexec/kdeconnect-handler"),
+            QStringLiteral("/usr/lib64/libexec/kdeconnect-handler"),
+            QStringLiteral("/usr/lib/x86_64-linux-gnu/libexec/kdeconnect-handler")
+        };
+        for (const QString &candidate : fallbackHandlerPaths) {
+            if (QFileInfo(candidate).isExecutable()) {
+                handlerBin = candidate;
+                break;
+            }
+        }
+    }
+    if (!handlerBin.isEmpty()) {
+        if (QProcess::startDetached(handlerBin, QStringList() << QUrl::fromLocalFile(resolvedPath).toString())) {
+            return;
+        }
+    }
+
+    // 2. Fallback to kdeconnect-cli: query reachable paired devices and pass -d <id> --share <file>
+    QStringList cliCmd = getExecutable({QStringLiteral("kdeconnect-cli"), QStringLiteral("org.kde.kdeconnect")});
+    if (cliCmd.isEmpty()) {
         if (parent) {
             QMessageBox::information(parent, tr("KDE Connect"), tr("KDE Connect does not appear to be available on this system."));
+        }
+        return;
+    }
+
+    const QString program = cliCmd.takeFirst();
+    QStringList listArgs = cliCmd;
+    listArgs << QStringLiteral("-a") << QStringLiteral("--id-name-only");
+
+    QProcess listProc;
+    listProc.start(program, listArgs);
+    if (!listProc.waitForFinished(5000) || listProc.exitCode() != 0) {
+        if (parent) {
+            QMessageBox::warning(parent, tr("KDE Connect"),
+                                 tr("Could not query KDE Connect devices. Make sure KDE Connect daemon is running."));
+        }
+        return;
+    }
+
+    struct KdeDevice {
+        QString id;
+        QString name;
+    };
+    QList<KdeDevice> devices;
+    const QStringList lines = QString::fromUtf8(listProc.readAllStandardOutput()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString &rawLine : lines) {
+        const QString line = rawLine.trimmed();
+        const int sp = line.indexOf(QLatin1Char(' '));
+        if (sp > 0) {
+            devices.append({line.left(sp).trimmed(), line.mid(sp + 1).trimmed()});
+        }
+    }
+
+    if (devices.isEmpty()) {
+        if (parent) {
+            QMessageBox::information(parent, tr("KDE Connect"),
+                                     tr("No reachable KDE Connect device found.\nMake sure your phone is paired and on the same Wi-Fi network."));
+        }
+        return;
+    }
+
+    KdeDevice chosen = devices.first();
+    if (devices.size() > 1 && parent) {
+        QStringList labels;
+        for (const auto &d : devices) {
+            labels.append(d.name);
+        }
+        bool ok = false;
+        const QString picked = QInputDialog::getItem(
+            parent, tr("Send via KDE Connect"), tr("Select target device:"), labels, 0, false, &ok);
+        if (!ok) return;
+        const int idx = labels.indexOf(picked);
+        if (idx >= 0 && idx < devices.size()) {
+            chosen = devices[idx];
+        }
+    }
+
+    QStringList shareArgs = cliCmd;
+    shareArgs << QStringLiteral("-d") << chosen.id << QStringLiteral("--share") << resolvedPath;
+    if (!QProcess::startDetached(program, shareArgs)) {
+        if (parent) {
+            QMessageBox::warning(parent, tr("KDE Connect"),
+                                 tr("Failed to send file to '%1' via KDE Connect.").arg(chosen.name));
         }
     }
 }
@@ -492,11 +595,143 @@ static void showShareToast(QWidget *parent, const QString &message)
     });
 }
 
+QString ShareManager::compressPdfForEmail(const QString &pdfPath,
+                                          QWidget *parent,
+                                          QString *summaryOut)
+{
+    const QFileInfo srcInfo(pdfPath);
+    if (!srcInfo.exists() || !srcInfo.isFile()) {
+        return QString();
+    }
+
+    auto formatSize = [](qint64 bytes) -> QString {
+        if (bytes >= 1024LL * 1024LL) {
+            return QString::number(static_cast<double>(bytes) / (1024.0 * 1024.0), 'f', 2) + QStringLiteral(" MB");
+        }
+        return QString::number(qMax<qint64>(1, bytes / 1024LL)) + QStringLiteral(" KB");
+    };
+
+    const QString gsBin = QStandardPaths::findExecutable(QStringLiteral("gs"));
+    const QString qpdfBin = QStandardPaths::findExecutable(QStringLiteral("qpdf"));
+
+    if (gsBin.isEmpty() && qpdfBin.isEmpty()) {
+        if (parent) {
+            const auto reply = QMessageBox::question(
+                parent,
+                tr("PDF Compression Tool Not Found"),
+                tr("To compress PDF files before emailing, install <b>ghostscript</b> (recommended) or <b>qpdf</b>:\n\n"
+                   "• Arch / Manjaro: sudo pacman -S ghostscript qpdf\n"
+                   "• Debian / Ubuntu: sudo apt install ghostscript qpdf\n"
+                   "• Fedora: sudo dnf install ghostscript qpdf\n"
+                   "• openSUSE: sudo zypper install ghostscript qpdf\n\n"
+                   "Do you want to send the original uncompressed PDF (%1) instead?")
+                    .arg(formatSize(srcInfo.size())),
+                QMessageBox::Yes | QMessageBox::Cancel,
+                QMessageBox::Yes
+            );
+            if (reply == QMessageBox::Yes) {
+                return pdfPath;
+            }
+        }
+        return QString();
+    }
+
+    const QString outPath = QDir::tempPath() + QStringLiteral("/BubezShare_")
+        + srcInfo.completeBaseName() + QStringLiteral("_compressed.pdf");
+    QFile::remove(outPath);
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    bool ok = false;
+
+    // 1. Prefer Ghostscript (/ebook = 150 DPI image downsampling + stream compression)
+    if (!gsBin.isEmpty()) {
+        QProcess proc;
+        const QStringList args = {
+            QStringLiteral("-sDEVICE=pdfwrite"),
+            QStringLiteral("-dCompatibilityLevel=1.4"),
+            QStringLiteral("-dPDFSETTINGS=/ebook"),
+            QStringLiteral("-dNOPAUSE"),
+            QStringLiteral("-dQUIET"),
+            QStringLiteral("-dBATCH"),
+            QStringLiteral("-sOutputFile=") + outPath,
+            pdfPath
+        };
+        proc.start(gsBin, args);
+        ok = proc.waitForFinished(60000)
+            && proc.exitStatus() == QProcess::NormalExit
+            && proc.exitCode() == 0
+            && QFileInfo::exists(outPath)
+            && QFileInfo(outPath).size() > 0;
+        if (!ok) {
+            QFile::remove(outPath);
+        }
+    }
+
+    // 2. Fallback to qpdf stream & object-stream recompression
+    if (!ok && !qpdfBin.isEmpty()) {
+        QProcess proc;
+        const QStringList args = {
+            QStringLiteral("--compress-streams=y"),
+            QStringLiteral("--recompress-flate"),
+            QStringLiteral("--object-streams=generate"),
+            pdfPath,
+            outPath
+        };
+        proc.start(qpdfBin, args);
+        ok = proc.waitForFinished(60000)
+            && proc.exitStatus() == QProcess::NormalExit
+            && (proc.exitCode() == 0 || proc.exitCode() == 3) // qpdf exit 3 = succeeded with warnings
+            && QFileInfo::exists(outPath)
+            && QFileInfo(outPath).size() > 0;
+        if (!ok) {
+            QFile::remove(outPath);
+        }
+    }
+
+    QApplication::restoreOverrideCursor();
+
+    if (!ok) {
+        if (parent) {
+            const auto reply = QMessageBox::warning(
+                parent,
+                tr("PDF Compression Failed"),
+                tr("Could not compress this PDF (it may be encrypted or damaged).\n\n"
+                   "Do you want to send the original file (%1) instead?")
+                    .arg(formatSize(srcInfo.size())),
+                QMessageBox::Yes | QMessageBox::Cancel,
+                QMessageBox::Yes
+            );
+            if (reply == QMessageBox::Yes) {
+                return pdfPath;
+            }
+        }
+        return QString();
+    }
+
+    const qint64 origBytes = srcInfo.size();
+    const qint64 newBytes = QFileInfo(outPath).size();
+    if (newBytes >= origBytes) {
+        // Already tightly compressed; keep original and remove larger temp copy
+        QFile::remove(outPath);
+        if (summaryOut) {
+            *summaryOut = tr("Already optimal (%1)").arg(formatSize(origBytes));
+        }
+        return pdfPath;
+    }
+
+    const int savedPct = origBytes > 0 ? static_cast<int>(((origBytes - newBytes) * 100LL) / origBytes) : 0;
+    if (summaryOut) {
+        *summaryOut = tr("%1 → %2 (-%3%)").arg(formatSize(origBytes), formatSize(newBytes)).arg(savedPct);
+    }
+    return outPath;
+}
+
 void ShareManager::shareEmail(const QString &filePath,
                               QWidget *parent,
                               EmailProvider provider,
                               const QImage &imageToCopy,
-                              bool asImageOnly)
+                              bool asImageOnly,
+                              bool compressPdf)
 {
     if (!asImageOnly && (filePath.isEmpty() || !QFileInfo::exists(filePath))) {
         if (parent) QMessageBox::warning(parent, tr("Share"), tr("No open file to share."));
@@ -504,9 +739,15 @@ void ShareManager::shareEmail(const QString &filePath,
     }
 
     QString resolvedPath;
+    QString compressionSummary;
     if (!filePath.isEmpty() && QFileInfo::exists(filePath)) {
         resolvedPath = asImageOnly ? filePath : ensureShareableFile(filePath, parent);
         if (!asImageOnly && resolvedPath.isEmpty()) return;
+
+        if (compressPdf && !asImageOnly && resolvedPath.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) {
+            resolvedPath = compressPdfForEmail(resolvedPath, parent, &compressionSummary);
+            if (resolvedPath.isEmpty()) return;
+        }
     }
 
     setLastEmailProvider(provider);
@@ -546,6 +787,9 @@ void ShareManager::shareEmail(const QString &filePath,
             QUrl mailtoUrl(QStringLiteral("mailto:?subject=%1")
                                .arg(QString::fromUtf8(QUrl::toPercentEncoding(subject))));
             QDesktopServices::openUrl(mailtoUrl);
+        }
+        if (!compressionSummary.isEmpty()) {
+            showShareToast(parent, tr("🗜️ Compressed PDF (%1) attached to email.").arg(compressionSummary));
         }
         return;
     }
@@ -588,7 +832,9 @@ void ShareManager::shareEmail(const QString &filePath,
 
     QDesktopServices::openUrl(QUrl(composeUrl));
 
-    if (hasImg) {
+    if (!compressionSummary.isEmpty()) {
+        showShareToast(parent, tr("🗜️ Compressed PDF (%1) copied! Opening %2 — click Attach and press Ctrl+V.").arg(compressionSummary, providerName));
+    } else if (hasImg) {
         showShareToast(parent, tr("📋 Image copied! Opening %1 — press Ctrl+V in the email to paste it.").arg(providerName));
     } else {
         showShareToast(parent, tr("📋 File path copied! Opening %1 — click Attach and press Ctrl+V.").arg(providerName));

@@ -29,6 +29,7 @@ enum class PdfTransformItemType {
     Watermark,      ///< Angled text stamp / watermark
     Shape,          ///< Geometric shape or arrow
     Redaction,      ///< Black-out privacy redaction box
+    Highlight,      ///< Semi-transparent live-editable highlight markup box
     AreaSelection   ///< Resizable and movable area selection box for Cut and Copy
 };
 
@@ -105,9 +106,15 @@ public:
                       const QColor &color, const QPoint &initialPos, int style = 0);
 
     /**
-     * @brief Updates active watermark parameters in real-time.
+     * @brief Updates active watermark parameters in real-time, optionally scaling the box proportionally.
+     * @param text Stamp text.
+     * @param angle Rotation angle in degrees.
+     * @param opacity Translucency (0.1 to 1.0).
+     * @param color Stamp color.
+     * @param style Stamp graphic style.
+     * @param fontSize Optional size slider value (14..72 pt, default 28); 0 keeps current box size.
      */
-    void updateWatermark(const QString &text, qreal angle, qreal opacity, const QColor &color, int style);
+    void updateWatermark(const QString &text, qreal angle, qreal opacity, const QColor &color, int style, int fontSize = 0);
 
     /**
      * @brief Activates the transform box for an interactive persistent geometric shape.
@@ -171,6 +178,24 @@ public:
     void showRedaction(const QRect &initialRect);
 
     /**
+     * @brief Activates the transform box for a live-editable semi-transparent highlight block.
+     * @param initialRect Starting widget rectangle.
+     * @param color Highlight fill color.
+     * @param opacity Highlight opacity (0.05 to 1.0).
+     */
+    void showHighlight(const QRect &initialRect, const QColor &color, double opacity);
+
+    /**
+     * @brief Updates color and opacity of the currently active highlight box in real time.
+     * @param color New highlight fill color.
+     * @param opacity New opacity (0.05 to 1.0).
+     */
+    void updateHighlight(const QColor &color, double opacity);
+
+    QColor highlightColor() const { return m_color; }
+    double highlightOpacity() const { return m_opacity; }
+
+    /**
      * @brief Activates the transform box for an interactive, resizable area selection.
      * @param initialRect Starting widget rectangle.
      */
@@ -210,6 +235,22 @@ public:
     QImage image() const { return m_image; }
     void fitToPageWidth();
     void fitToFullPage();
+    /**
+     * @brief Fits the active image/signature proportionally inside @p targetRect, centered.
+     * @param targetRect Available destination rectangle in page-local canvas pixels.
+     */
+    void fitToTargetRect(const QRect &targetRect);
+
+    /**
+     * @brief Proportionally scales the active image/signature around its center.
+     * @param percent Scale percentage relative to initial placement size (20..200).
+     */
+    void setImageScalePercent(int percent);
+
+    /**
+     * @brief Returns current image scale percentage relative to initial placement size.
+     */
+    int imageScalePercent() const;
     qreal watermarkAngle() const { return m_angle; }
     qreal watermarkOpacity() const { return m_opacity; }
     int watermarkStyle() const { return m_watermarkStyle; }
@@ -246,6 +287,12 @@ signals:
      * @brief Emitted whenever the box position or size changes during user interaction.
      */
     void geometryChanged(const QRect &newRect);
+
+    /**
+     * @brief Emitted when the active image/signature size changes via handles or fit actions.
+     * @param percent New scale percentage relative to initial placement size.
+     */
+    void imageScaleChanged(int percent);
 
     /**
      * @brief Emitted when the user clicks 'Apply' or presses Enter.
@@ -330,12 +377,15 @@ private:
     QColor m_textBgColor = Qt::white;
     Qt::Alignment m_textAlignment = Qt::AlignLeft;
     QImage m_image;
+    QSize m_imageBaseSize;
     QPixmap m_cachedScaledPixmap;
     QSize m_lastCachedSize;
     bool m_wasResizing = false;
     qreal m_angle = 0.0;
     qreal m_opacity = 0.4;
     int m_watermarkStyle = 0;
+    int m_watermarkFontSize = 28;
+    QSize m_watermarkBaseSize = QSize(360, 140);
     QColor m_redactionColor = Qt::black;
     bool m_isTextModified = false;
     int m_minBoxHeight = 0;
@@ -356,8 +406,8 @@ private:
     // Inline canvas text editor
     QTextEdit *m_inlineTextEdit = nullptr;
 
-    // Handle geometries (8 control handles)
-    static constexpr int HandleSize = 10;
+    // Handle geometries (8 control handles, circular minimalist markers)
+    static constexpr int HandleSize = 7;
     QRect m_handles[8];
 
     // Floating action pill toolbar

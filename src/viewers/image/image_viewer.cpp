@@ -210,21 +210,6 @@ protected:
             }
         }
 
-        if (m_viewer && m_viewer->isZoomToolActive()) {
-            QPoint vpPos = (m_viewer->scrollArea() && m_viewer->scrollArea()->viewport())
-                               ? m_viewer->scrollArea()->viewport()->mapFromGlobal(event->globalPosition().toPoint())
-                               : event->pos();
-            if (event->button() == Qt::LeftButton) {
-                m_viewer->zoomAt(vpPos, 1.25);
-                event->accept();
-                return;
-            } else if (event->button() == Qt::RightButton) {
-                m_viewer->zoomAt(vpPos, 1.0 / 1.25);
-                event->accept();
-                return;
-            }
-        }
-
         if (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton) {
             m_isDragging = true;
             m_lastGlobalPos = event->globalPosition().toPoint();
@@ -287,10 +272,9 @@ protected:
             if (m_cropActive) {
                 setCursor(Qt::CrossCursor);
             } else if (m_viewer && m_viewer->isZoomToolActive()) {
-                QPixmap zoomPix = QIcon::fromTheme("zoom-in").pixmap(24, 24);
-                setCursor(zoomPix.isNull() ? Qt::CrossCursor : QCursor(zoomPix, 8, 8));
-            } else {
                 setCursor(Qt::OpenHandCursor);
+            } else {
+                setCursor(Qt::ArrowCursor);
             }
             event->accept();
         } else {
@@ -300,7 +284,7 @@ protected:
 
     void contextMenuEvent(QContextMenuEvent *event) override
     {
-        if (m_cropActive || (m_viewer && m_viewer->isZoomToolActive())) {
+        if (m_cropActive) {
             event->ignore();
             return;
         }
@@ -581,11 +565,10 @@ void ImageViewer::setZoomToolActive(bool active)
 {
     m_zoomToolActive = active;
     if (m_canvas) {
-        if (m_zoomToolActive) {
-            QPixmap zoomPix = QIcon::fromTheme("zoom-in").pixmap(24, 24);
-            m_canvas->setCursor(zoomPix.isNull() ? Qt::CrossCursor : QCursor(zoomPix, 8, 8));
+        if (m_canvas->isCropActive()) {
+            m_canvas->setCursor(Qt::CrossCursor);
         } else {
-            m_canvas->setCursor(Qt::OpenHandCursor);
+            m_canvas->setCursor(m_zoomToolActive ? Qt::OpenHandCursor : Qt::ArrowCursor);
         }
     }
 }
@@ -686,12 +669,36 @@ void ImageViewer::attachStudioWidget(IImageStudioWidget *studioWidget)
     m_studioWidget->setOnRequestRemoveTransparency([this]() {
         removeTransparency(Qt::white);
     });
+    m_studioWidget->setOnRequestResize([this]() {
+        emit resizeRequested();
+    });
+    m_studioWidget->setOnMetadataStatus([this](const QString &msg) {
+        emit metadataStatusChanged(msg);
+    });
     if (auto *hLay = qobject_cast<QHBoxLayout*>(layout())) {
         hLay->addWidget(m_studioWidget);
     }
     m_studioWidget->updateTheme();
     m_studioWidget->setSourceImage(m_originalImage);
+    m_studioWidget->setSourceFilePath(m_sourceFilePath);
+    m_studioWidget->setActiveTool(m_activeStudioTool);
     m_studioWidget->setVisible(m_isEditMode);
+}
+
+void ImageViewer::setStudioTool(int toolIndex)
+{
+    m_activeStudioTool = toolIndex;
+    if (m_studioWidget) {
+        m_studioWidget->setActiveTool(toolIndex);
+    }
+}
+
+void ImageViewer::setSourceFilePath(const QString &filePath)
+{
+    m_sourceFilePath = filePath;
+    if (m_studioWidget) {
+        m_studioWidget->setSourceFilePath(filePath);
+    }
 }
 
 void ImageViewer::detachStudioWidget()
@@ -712,6 +719,7 @@ void ImageViewer::setEditMode(bool editMode)
     if (m_studioWidget) {
         if (editMode) {
             m_studioWidget->setSourceImage(m_originalImage);
+            m_studioWidget->setSourceFilePath(m_sourceFilePath);
             m_studioWidget->updateTheme();
         }
         m_studioWidget->setVisible(editMode);

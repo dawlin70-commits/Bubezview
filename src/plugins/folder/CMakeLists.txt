@@ -9,6 +9,9 @@ set(FOLDER_PLUGIN_SOURCES
     folder_plugin.cpp
     folder_studio_engine.cpp
     folder_studio_widget.cpp
+    folder_organize_wizard.cpp
+    folder_save_planner_page.cpp
+    studio_duplicates_gallery.cpp
 )
 
 add_library(bubez_folder MODULE ${FOLDER_PLUGIN_SOURCES})
@@ -19,8 +22,10 @@ target_include_directories(bubez_folder PRIVATE
     ${CMAKE_SOURCE_DIR}/src/core/interfaces
     ${CMAKE_SOURCE_DIR}/src/core/system
     ${CMAKE_SOURCE_DIR}/src/core/services
+    ${CMAKE_SOURCE_DIR}/src/core/audio
     ${CMAKE_SOURCE_DIR}/src/ui
     ${CMAKE_SOURCE_DIR}/src/ui/dialogs
+    ${CMAKE_SOURCE_DIR}/src/viewers/media
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${POPPLER_QT6_INCLUDE_DIRS}
     ${LIBARCHIVE_INCLUDE_DIRS}
@@ -30,6 +35,7 @@ target_link_libraries(bubez_folder PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    Qt6::Network
     ${POPPLER_QT6_LIBRARIES}
     ${LIBARCHIVE_LIBRARIES}
 )

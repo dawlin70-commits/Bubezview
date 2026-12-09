@@ -1,6 +1,6 @@
 /**
  * @file pdf_signature_dialog.h
- * @brief Multi-tab signature creation, scanning, and management dialog for PDF documents.
+ * @brief Modern tabbed dialog for managing, importing, and drawing PDF signatures and emblems.
  */
 
 #pragma once
@@ -11,7 +11,8 @@
 #include <vector>
 #include "core/services/image_processor.h"
 
-class QTabWidget;
+class QButtonGroup;
+class QStackedWidget;
 class QListWidget;
 class QSlider;
 class QCheckBox;
@@ -61,7 +62,8 @@ private:
 };
 
 /**
- * @brief Comprehensive dialog supporting freehand drawing, image import with background removal, and saved signature management.
+ * @brief Unified dialog for Signatures & Emblems supporting saved library, image/emblem import
+ *        with Instant Alpha background removal, freehand drawing, and digital certificate hub access.
  */
 class PdfSignatureDialog : public FramelessDialog
 {
@@ -72,7 +74,7 @@ public:
     ~PdfSignatureDialog() override;
 
     /**
-     * @brief Returns the final transparent signature image selected or created.
+     * @brief Returns the final transparent signature or emblem image selected or created.
      * @return Transparent QImage.
      */
     QImage signatureImage() const { return m_finalSignature; }
@@ -93,17 +95,19 @@ private slots:
 
 private:
     void setupUi();
-    void setupDrawTab();
-    void setupImageTab();
     void setupSavedTab();
+    void setupImageTab();
+    void setupDrawTab();
     void setupDigitalTab();
+    void selectTab(int index);
     void loadSavedSignatures();
     void processImportedImage();
     QString signaturesDirPath() const;
 
-    QTabWidget *m_tabs = nullptr;
+    QButtonGroup *m_tabGroup = nullptr;
+    QStackedWidget *m_stack = nullptr;
 
-    // Tabs
+    // Pages
     QWidget *m_tabSaved = nullptr;
     QWidget *m_tabImage = nullptr;
     QWidget *m_tabDraw = nullptr;
@@ -123,7 +127,7 @@ private:
     QSlider *m_sliderWidth = nullptr;
     QPushButton *m_btnClearCanvas = nullptr;
 
-    // Image Tab
+    // Image / Emblem Import Tab
     QString m_importedSourcePath;
     QImage m_rawImportedImage;
     QImage m_processedImportedImage;

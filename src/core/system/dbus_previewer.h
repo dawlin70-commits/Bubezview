@@ -53,8 +53,10 @@ public:
     bool visible() const;
 
 public slots:
-    /** @brief Preview a file URI (GNOME 43+ 3-argument signature). */
+    /** @brief Preview a file URI (GNOME 43/44 3-argument signature). */
     void ShowFile(const QString &uri, const QString &windowHandle, bool closeIfAlreadyShown);
+    /** @brief Preview a file URI with Wayland activation token (GNOME 45+/51 4-argument signature on NautilusPreviewer2). */
+    void ShowFile(const QString &uri, const QString &windowHandle, bool closeIfAlreadyShown, const QString &activationToken);
     /** @brief Close the active preview window. */
     void Close();
 

@@ -4,8 +4,8 @@ cmake_minimum_required(VERSION 3.16)
 # BubezView — Modern Modular Document & Media Viewer
 # Root Build System Configuration
 # ==============================================================================
-project(bubezview VERSION 0.5 LANGUAGES CXX)
-set(BUBEZVIEW_VERSION_STRING "0.5")
+project(bubezview VERSION 0.6 LANGUAGES CXX)
+set(BUBEZVIEW_VERSION_STRING "0.6")
 add_compile_definitions(BUBEZVIEW_VERSION="${BUBEZVIEW_VERSION_STRING}")
 
 set(CMAKE_CXX_STANDARD 17)
@@ -129,7 +129,10 @@ else()
     set(LIBREVENGE_CFLAGS_OTHER "")
 endif()
 
-pkg_check_modules(LIBQRENCODE REQUIRED libqrencode)
+pkg_check_modules(LIBQRENCODE libqrencode)
+if(LIBQRENCODE_FOUND)
+    add_compile_definitions(HAVE_LIBQRENCODE)
+endif()
 
 # -----------------------------------------------------------------------------
 # 4. Translations (.ts -> .qm) and Global Resources

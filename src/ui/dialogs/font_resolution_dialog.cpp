@@ -40,9 +40,9 @@ FontResolutionDialog::FontResolutionDialog(const QString &rawFontName,
 
     setStyleSheet(QStringLiteral(
         "QLabel { color: %1; }"
-        "QGroupBox { font-weight: bold; border: 1px solid %3; border-radius: 8px; margin-top: 12px; padding-top: 14px; color: %2; }"
+        "QGroupBox { font-weight: bold; border: 1px solid %3; border-radius: 8px; margin-top: 12px; color: %2; }"
         "QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 4px; }"
-        "QPushButton { background-color: #3b82f6; color: white; border: none; border-radius: 6px; padding: 8px 14px; font-weight: 600; font-size: 13px; }"
+        "QPushButton { background-color: #3b82f6; color: white; border: none; border-radius: 6px; padding: 8px 14px; font-weight: 600; font-size: 13px; min-height: 20px; }"
         "QPushButton:hover { background-color: #2563eb; }"
         "QPushButton:pressed { background-color: #1d4ed8; }"
         "QPushButton#BtnSecondary { background-color: %4; color: %5; border: 1px solid %6; }"
@@ -51,6 +51,7 @@ FontResolutionDialog::FontResolutionDialog(const QString &rawFontName,
 
     setupUi();
     updateStatusDisplay();
+    adjustSize();
 }
 
 void FontResolutionDialog::setupUi()
@@ -77,6 +78,8 @@ void FontResolutionDialog::setupUi()
     QString distroName = PackageManagerHelper::distroDisplayName();
     QGroupBox *boxDistro = new QGroupBox(tr("📦 System Repository (%1)").arg(distroName), this);
     QVBoxLayout *distroLayout = new QVBoxLayout(boxDistro);
+    distroLayout->setContentsMargins(12, 18, 12, 12);
+    distroLayout->setSpacing(10);
     m_lblDistroDesc = new QLabel(tr("Recommended package for your distribution: <b>%1</b>").arg(distroPkg), boxDistro);
     m_lblDistroDesc->setWordWrap(true);
     m_lblDistroDesc->setStyleSheet(QStringLiteral("color: %1; font-size: 12px;").arg(subCol));
@@ -84,6 +87,7 @@ void FontResolutionDialog::setupUi()
 
     QHBoxLayout *distroBtnLayout = new QHBoxLayout();
     m_btnDistroInstall = new QPushButton(tr("Install package '%1'").arg(distroPkg), boxDistro);
+    m_btnDistroInstall->setMinimumHeight(34);
     m_btnDistroInstall->setCursor(Qt::PointingHandCursor);
     connect(m_btnDistroInstall, &QPushButton::clicked, this, &FontResolutionDialog::onInstallDistroPackage);
     distroBtnLayout->addWidget(m_btnDistroInstall);
@@ -95,6 +99,8 @@ void FontResolutionDialog::setupUi()
     QString freeAlt = FontResolutionHelper::closestFreeAlternative(m_cleanFamily);
     QGroupBox *boxGoogle = new QGroupBox(tr("🌐 Google Fonts (Free Open Catalog)"), this);
     QVBoxLayout *googleLayout = new QVBoxLayout(boxGoogle);
+    googleLayout->setContentsMargins(12, 18, 12, 12);
+    googleLayout->setSpacing(10);
     QLabel *lblGoogleDesc = new QLabel(
         tr("Automatically downloads the original font or a faithful metric alternative (<b>%1</b>) without root privileges.").arg(freeAlt),
         boxGoogle);
@@ -104,6 +110,7 @@ void FontResolutionDialog::setupUi()
 
     QHBoxLayout *googleBtnLayout = new QHBoxLayout();
     m_btnGoogleDownload = new QPushButton(tr("Download and apply free font"), boxGoogle);
+    m_btnGoogleDownload->setMinimumHeight(34);
     m_btnGoogleDownload->setCursor(Qt::PointingHandCursor);
     connect(m_btnGoogleDownload, &QPushButton::clicked, this, &FontResolutionDialog::onDownloadGoogleFont);
     googleBtnLayout->addWidget(m_btnGoogleDownload);
@@ -114,16 +121,20 @@ void FontResolutionDialog::setupUi()
     // Option 3 & 4: Local File and Manual Fallback
     QGroupBox *boxLocal = new QGroupBox(tr("📁 Local File or System Font"), this);
     QVBoxLayout *localLayout = new QVBoxLayout(boxLocal);
+    localLayout->setContentsMargins(12, 18, 12, 12);
+    localLayout->setSpacing(10);
 
     QHBoxLayout *localBtnLayout = new QHBoxLayout();
     QPushButton *btnLoadFile = new QPushButton(tr("Load font file (.ttf / .otf)..."), boxLocal);
     btnLoadFile->setObjectName(QStringLiteral("BtnSecondary"));
+    btnLoadFile->setMinimumHeight(34);
     btnLoadFile->setCursor(Qt::PointingHandCursor);
     connect(btnLoadFile, &QPushButton::clicked, this, &FontResolutionDialog::onLoadLocalFontFile);
     localBtnLayout->addWidget(btnLoadFile);
 
     QPushButton *btnChooseOther = new QPushButton(tr("Choose alternative font..."), boxLocal);
     btnChooseOther->setObjectName(QStringLiteral("BtnSecondary"));
+    btnChooseOther->setMinimumHeight(34);
     btnChooseOther->setCursor(Qt::PointingHandCursor);
     connect(btnChooseOther, &QPushButton::clicked, this, &FontResolutionDialog::onChooseAlternativeFont);
     localBtnLayout->addWidget(btnChooseOther);
@@ -135,6 +146,7 @@ void FontResolutionDialog::setupUi()
     bottomLayout->addStretch();
     QPushButton *btnClose = new QPushButton(tr("Close"), this);
     btnClose->setObjectName(QStringLiteral("BtnSecondary"));
+    btnClose->setMinimumHeight(34);
     connect(btnClose, &QPushButton::clicked, this, &QDialog::reject);
     bottomLayout->addWidget(btnClose);
     mainLayout->addLayout(bottomLayout);

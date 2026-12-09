@@ -9,6 +9,7 @@ set(APP_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/core/system/dbus_previewer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/system/desktop_integrator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/services/exif_parser.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/services/geo_locator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/services/image_processor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/system/gpu_acceleration_manager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/services/ocr_manager.cpp
@@ -46,6 +47,7 @@ set(APP_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/dialogs/open_with_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/pdf/pdf_history_widget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/pdf/pdf_image_extract_dialog.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/pdf/pdf_password_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/pdf/pdf_repair_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/search_bar_widget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/settings_dialog.cpp
@@ -60,7 +62,6 @@ set(APP_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/dialogs/update_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/viewers/folder/folder_viewer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/viewers/image/image_viewer.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/viewers/archive/archive_viewer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/viewers/office/office_viewer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/viewers/text/line_number_area.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/viewers/text/syntax_highlighter.cpp
@@ -70,16 +71,32 @@ set(APP_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/viewers/media/vinyl_sleeve_widget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/viewers/media/smooth_waveform_scrubber.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/viewers/media/system_media_viewer.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/viewers/pdf/pdf_canvas_tools.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/viewers/pdf/pdf_document_ops.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/viewers/pdf/pdf_base_canvas.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/viewers/pdf/pdf_base_viewer.cpp
-    CACHE INTERNAL "BubezView core application source files"
+    ${CMAKE_CURRENT_SOURCE_DIR}/viewers/media/cover_selection_dialog.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/viewers/media/audio_tag_dialog.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/viewers/media/audio_tag_dialog_online.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/viewers/media/audio_tag_dialog_organize.cpp
 )
 
-# Poppler-Qt6 Engine for native Core PDF reading
-pkg_check_modules(POPPLER_QT6 REQUIRED poppler-qt6)
-add_compile_definitions(HAVE_POPPLER_QT6)
+# Optional LibArchive core viewer (when absent, archives are handled on-demand via bubez_archive.so)
+if(LIBARCHIVE_FOUND)
+    list(APPEND APP_CORE_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/viewers/archive/archive_viewer.cpp
+    )
+endif()
+
+# Optional Poppler-Qt6 core PDF reader (when absent, PDFs are handled on-demand via bubez_pdf.so)
+pkg_check_modules(POPPLER_QT6 poppler-qt6)
+if(POPPLER_QT6_FOUND)
+    add_compile_definitions(HAVE_POPPLER_QT6)
+    list(APPEND APP_CORE_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/viewers/pdf/pdf_canvas_tools.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/viewers/pdf/pdf_document_ops.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/viewers/pdf/pdf_acroform_controller.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/viewers/pdf/pdf_base_canvas.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/viewers/pdf/pdf_base_viewer.cpp
+    )
+endif()
+set(APP_CORE_SOURCES "${APP_CORE_SOURCES}" CACHE INTERNAL "BubezView core application source files" FORCE)
 
 # Common include directories for core and viewers
 set(APP_COMMON_INCLUDES

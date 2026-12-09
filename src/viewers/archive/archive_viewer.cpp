@@ -14,6 +14,7 @@
 #include <QPainterPath>
 #include <QPen>
 #include <QMap>
+#include <QHash>
 #include <QFileInfo>
 #include <QDir>
 #include <QApplication>
@@ -51,6 +52,12 @@
 namespace {
 class CleanBranchStyle : public QProxyStyle {
 public:
+    explicit CleanBranchStyle(QObject *parent = nullptr)
+        : QProxyStyle()
+    {
+        setParent(parent);
+    }
+
     void drawPrimitive(PrimitiveElement element, const QStyleOption *option,
                        QPainter *painter, const QWidget *widget = nullptr) const override
     {
@@ -114,10 +121,13 @@ public:
             if (c1 != c2) return c1 < c2;
         }
 
-        // Natural numeric collation for filenames
-        QCollator collator;
-        collator.setNumericMode(true);
-        collator.setCaseSensitivity(Qt::CaseInsensitive);
+        // Natural numeric collation for filenames (reused per-thread to avoid O(N log N) ICU init overhead)
+        thread_local QCollator collator = []() {
+            QCollator c;
+            c.setNumericMode(true);
+            c.setCaseSensitivity(Qt::CaseInsensitive);
+            return c;
+        }();
         return collator.compare(text(0), other.text(0)) < 0;
     }
 };
@@ -389,7 +399,7 @@ void ArchiveViewer::setupUi()
 
     // Tree Widget (hierarchical clean display)
     m_treeWidget = new QTreeWidget(this);
-    m_treeWidget->setStyle(new CleanBranchStyle());
+    m_treeWidget->setStyle(new CleanBranchStyle(m_treeWidget));
     m_treeWidget->setColumnCount(4);
     m_treeWidget->setHeaderLabels({tr("Name"), tr("Type"), tr("Size"), tr("Modified")});
     m_treeWidget->setIndentation(18);
@@ -397,7 +407,7 @@ void ArchiveViewer::setupUi()
     m_treeWidget->setRootIsDecorated(true);
     m_treeWidget->setAlternatingRowColors(false);
     m_treeWidget->setFrameShape(QFrame::NoFrame);
-    m_treeWidget->setFocusPolicy(Qt::NoFocus);
+    m_treeWidget->setFocusPolicy(Qt::StrongFocus);
     m_treeWidget->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_treeWidget->setSelectionMode(QAbstractItemView::ExtendedSelection);
 
@@ -420,10 +430,62 @@ void ArchiveViewer::setupUi()
         m_treeWidget->sortByColumn(logicalIndex, m_treeWidget->header()->sortIndicatorOrder());
     });
 
-    connect(m_treeWidget, &QTreeWidget::itemDoubleClicked, this, &ArchiveViewer::onItemDoubleClicked);
+    // Use itemActivated alone (covers both mouse activation and Enter key without double-firing)
     connect(m_treeWidget, &QTreeWidget::itemActivated, this, &ArchiveViewer::onItemDoubleClicked);
 
-    mainLayout->addWidget(m_treeWidget);
+    // Page 1: Folder-style Grid/Icon view coherent with FolderViewer
+    m_gridContainer = new QWidget(this);
+    auto *gridContainerLay = new QVBoxLayout(m_gridContainer);
+    gridContainerLay->setContentsMargins(0, 0, 0, 0);
+    gridContainerLay->setSpacing(0);
+
+    m_gridNavBar = new QWidget(m_gridContainer);
+    m_gridNavBar->setObjectName("ArchiveGridNavBar");
+    m_gridNavBar->setFixedHeight(38);
+    auto *gridNavLay = new QHBoxLayout(m_gridNavBar);
+    gridNavLay->setContentsMargins(12, 4, 12, 4);
+    gridNavLay->setSpacing(8);
+
+    m_btnGridUp = new QPushButton(tr("← Up"), m_gridNavBar);
+    m_btnGridUp->setFixedHeight(26);
+    m_btnGridUp->setCursor(Qt::PointingHandCursor);
+    m_btnGridUp->setEnabled(false);
+    connect(m_btnGridUp, &QPushButton::clicked, this, [this]() { navigateGridUp(); });
+    gridNavLay->addWidget(m_btnGridUp);
+
+    m_lblGridPath = new QLabel(m_gridNavBar);
+    m_lblGridPath->setStyleSheet("background: transparent; font-size: 12px; font-weight: 600;");
+    gridNavLay->addWidget(m_lblGridPath, 1);
+
+    m_btnGridToList = new QPushButton(tr("☰ List View"), m_gridNavBar);
+    m_btnGridToList->setFixedHeight(26);
+    m_btnGridToList->setCursor(Qt::PointingHandCursor);
+    connect(m_btnGridToList, &QPushButton::clicked, this, [this]() { setGridViewMode(false); });
+    gridNavLay->addWidget(m_btnGridToList);
+
+    gridContainerLay->addWidget(m_gridNavBar);
+
+    m_gridWidget = new QListWidget(m_gridContainer);
+    m_gridWidget->setViewMode(QListView::IconMode);
+    m_gridWidget->setResizeMode(QListView::Adjust);
+    m_gridWidget->setMovement(QListView::Static);
+    m_gridWidget->setWrapping(true);
+    m_gridWidget->setWordWrap(true);
+    m_gridWidget->setUniformItemSizes(true);
+    m_gridWidget->setIconSize(QSize(64, 64));
+    m_gridWidget->setGridSize(QSize(124, 114));
+    m_gridWidget->setSpacing(10);
+    m_gridWidget->setFrameShape(QFrame::NoFrame);
+    m_gridWidget->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_gridWidget->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_gridWidget, &QListWidget::itemActivated, this, &ArchiveViewer::onGridItemActivated);
+    connect(m_gridWidget, &QListWidget::customContextMenuRequested, this, &ArchiveViewer::onContextMenuRequested);
+    gridContainerLay->addWidget(m_gridWidget, 1);
+
+    m_viewStack = new QStackedWidget(this);
+    m_viewStack->addWidget(m_treeWidget);     // 0: Tree / List view
+    m_viewStack->addWidget(m_gridContainer);  // 1: Folder-style Grid view
+    mainLayout->addWidget(m_viewStack, 1);
 
     connect(this, &ArchiveViewer::filePreviewRequested, this, [this](const QString &t, const QString &a, const QString &e) {
         if (m_filePreviewCallback) m_filePreviewCallback(t, a, e);
@@ -556,31 +618,109 @@ QIcon ArchiveViewer::createVectorIcon(IconType type) const
     return icon;
 }
 
+QIcon ArchiveViewer::createGridIcon(IconType type) const
+{
+    static QMap<IconType, QIcon> s_gridIconCache;
+    auto it = s_gridIconCache.find(type);
+    if (it != s_gridIconCache.end()) {
+        return it.value();
+    }
+
+    // Render crisp HiDPI 64x64 icons coherent with FolderViewer's visual language
+    QPixmap pix(128, 128);
+    pix.setDevicePixelRatio(2.0);
+    pix.fill(Qt::transparent);
+
+    QPainter p(&pix);
+    p.setRenderHint(QPainter::Antialiasing);
+
+    switch (type) {
+    case IconType::Folder: {
+        // Modern blue-slate folder silhouette matching FolderViewer
+        QPainterPath tab;
+        tab.addRoundedRect(QRectF(8, 14, 22, 12), 3, 3);
+        p.fillPath(tab, QColor("#0284c7"));
+        QPainterPath body;
+        body.addRoundedRect(QRectF(8, 20, 48, 34), 5, 5);
+        p.fillPath(body, QColor("#38bdf8"));
+        p.setPen(QPen(QColor(255, 255, 255, 70), 1.0));
+        p.drawLine(QPointF(10, 23), QPointF(54, 23));
+        break;
+    }
+    default: {
+        // Crisp rounded file card with colored type accent badge
+        QColor accent("#64748b");
+        QString label = QStringLiteral("FILE");
+        if (type == IconType::Image)       { accent = QColor("#10b981"); label = QStringLiteral("IMG"); }
+        else if (type == IconType::Code)   { accent = QColor("#8b5cf6"); label = QStringLiteral("</>"); }
+        else if (type == IconType::Media)  { accent = QColor("#f59e0b"); label = QStringLiteral("MEDIA"); }
+        else if (type == IconType::Zip)    { accent = QColor("#0ea5e9"); label = QStringLiteral("ZIP"); }
+        else if (type == IconType::Locked) { accent = QColor("#ef4444"); label = QStringLiteral("LOCK"); }
+
+        QPainterPath page;
+        page.addRoundedRect(QRectF(14, 8, 36, 48), 5, 5);
+        p.fillPath(page, QColor("#2a2f38"));
+        p.setPen(QPen(accent, 1.8));
+        p.drawPath(page);
+
+        // Colored header pill inside file card
+        QPainterPath pill;
+        pill.addRoundedRect(QRectF(19, 28, 26, 16), 4, 4);
+        p.fillPath(pill, accent);
+
+        p.setPen(Qt::white);
+        QFont f = p.font();
+        f.setBold(true);
+        f.setPointSize(7);
+        p.setFont(f);
+        p.drawText(QRectF(19, 28, 26, 16), Qt::AlignCenter, label);
+        break;
+    }
+    }
+
+    p.end();
+    QIcon icon(pix);
+    s_gridIconCache.insert(type, icon);
+    return icon;
+}
+
 ArchiveViewer::IconType ArchiveViewer::detectIconType(const QString &fileName, bool isDir) const
 {
     if (isDir) return IconType::Folder;
 
     QString ext = QFileInfo(fileName).suffix().toLower();
 
-    static const QStringList codeExts = {
-        "py", "cpp", "c", "h", "hpp", "cc", "cxx", "js", "ts", "html", "htm",
-        "css", "scss", "json", "xml", "sh", "bash", "php", "rb", "rs", "go",
-        "java", "cs", "lua", "yaml", "yml", "sql", "cmake", "ui", "qml"
+    static const QSet<QString> codeExts = {
+        QStringLiteral("py"), QStringLiteral("cpp"), QStringLiteral("c"), QStringLiteral("h"),
+        QStringLiteral("hpp"), QStringLiteral("cc"), QStringLiteral("cxx"), QStringLiteral("js"),
+        QStringLiteral("ts"), QStringLiteral("html"), QStringLiteral("htm"), QStringLiteral("css"),
+        QStringLiteral("scss"), QStringLiteral("json"), QStringLiteral("xml"), QStringLiteral("sh"),
+        QStringLiteral("bash"), QStringLiteral("php"), QStringLiteral("rb"), QStringLiteral("rs"),
+        QStringLiteral("go"), QStringLiteral("java"), QStringLiteral("cs"), QStringLiteral("lua"),
+        QStringLiteral("yaml"), QStringLiteral("yml"), QStringLiteral("sql"), QStringLiteral("cmake"),
+        QStringLiteral("ui"), QStringLiteral("qml")
     };
     if (codeExts.contains(ext)) return IconType::Code;
 
-    static const QStringList zipExts = {
-        "zip", "tar", "gz", "bz2", "xz", "7z", "rar", "zst", "tgz", "iso", "deb", "rpm", "cpio"
+    static const QSet<QString> zipExts = {
+        QStringLiteral("zip"), QStringLiteral("tar"), QStringLiteral("gz"), QStringLiteral("bz2"),
+        QStringLiteral("xz"), QStringLiteral("7z"), QStringLiteral("rar"), QStringLiteral("zst"),
+        QStringLiteral("tgz"), QStringLiteral("iso"), QStringLiteral("deb"), QStringLiteral("rpm"),
+        QStringLiteral("cpio")
     };
     if (zipExts.contains(ext)) return IconType::Zip;
 
-    static const QStringList imageExts = {
-        "png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "ico", "tiff", "kra", "psd", "xcf"
+    static const QSet<QString> imageExts = {
+        QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"), QStringLiteral("gif"),
+        QStringLiteral("bmp"), QStringLiteral("webp"), QStringLiteral("svg"), QStringLiteral("ico"),
+        QStringLiteral("tiff"), QStringLiteral("kra"), QStringLiteral("psd"), QStringLiteral("xcf")
     };
     if (imageExts.contains(ext)) return IconType::Image;
 
-    static const QStringList mediaExts = {
-        "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "mp4", "mkv", "avi", "mov", "webm"
+    static const QSet<QString> mediaExts = {
+        QStringLiteral("mp3"), QStringLiteral("wav"), QStringLiteral("flac"), QStringLiteral("ogg"),
+        QStringLiteral("m4a"), QStringLiteral("aac"), QStringLiteral("opus"), QStringLiteral("mp4"),
+        QStringLiteral("mkv"), QStringLiteral("avi"), QStringLiteral("mov"), QStringLiteral("webm")
     };
     if (mediaExts.contains(ext)) return IconType::Media;
 
@@ -901,6 +1041,39 @@ void ArchiveViewer::updateTheme()
             "}\n" + ThemeManager::scrollBarStyleSheet(preset)
         );
     }
+
+    // Keep Folder-style Grid view and its breadcrumb bar theme-synced across all presets
+    if (m_gridWidget && m_gridNavBar) {
+        const bool isDark = ThemeManager::isDark(ThemeManager::effectivePreset(preset));
+        QString gridBg = isDark ? QStringLiteral("#22262b") : QStringLiteral("palette(base)");
+        QString navBg  = isDark ? QStringLiteral("#1d2126") : QStringLiteral("palette(window)");
+        QString fgCol  = isDark ? QStringLiteral("#eff0f1") : QStringLiteral("palette(text)");
+        QString border = isDark ? QStringLiteral("#2e333a") : QStringLiteral("palette(mid)");
+        QString hover  = isDark ? QStringLiteral("rgba(255,255,255,0.08)") : QStringLiteral("palette(alternate-base)");
+        QString selBg  = isDark ? QStringLiteral("rgba(56,189,248,0.22)") : QStringLiteral("palette(highlight)");
+        QString selFg  = isDark ? QStringLiteral("#ffffff") : QStringLiteral("palette(highlighted-text)");
+        if (preset == ThemePreset::BreezeDark) {
+            gridBg = QStringLiteral("#181b1d");
+            navBg  = QStringLiteral("#141719");
+        } else if (preset == ThemePreset::ZincGray) {
+            gridBg = QStringLiteral("#494a4f");
+            navBg  = QStringLiteral("#36373b");
+        }
+
+        m_gridNavBar->setStyleSheet(QStringLiteral(
+            "#ArchiveGridNavBar { background-color: %1; border-bottom: 1px solid %2; }"
+            "QLabel { color: %3; background: transparent; }"
+            "QPushButton { background-color: %4; color: %3; border: 1px solid %2; border-radius: 12px; padding: 2px 10px; font-size: 11px; font-weight: 500; }"
+            "QPushButton:hover { background-color: #0284c7; color: #ffffff; border-color: #38bdf8; }"
+            "QPushButton:disabled { opacity: 0.45; }").arg(navBg, border, fgCol, hover));
+
+        m_gridWidget->setStyleSheet(QStringLiteral(
+            "QListWidget { background-color: %1; color: %2; border: none; padding: 12px; font-size: 12px; }"
+            "QListWidget::item { border-radius: 10px; padding: 6px; }"
+            "QListWidget::item:hover { background-color: %3; }"
+            "QListWidget::item:selected { background-color: %4; color: %5; }\n").arg(gridBg, fgCol, hover, selBg, selFg)
+            + ThemeManager::scrollBarStyleSheet(preset));
+    }
 }
 
 void ArchiveViewer::setTopBarVisible(bool visible)
@@ -921,6 +1094,131 @@ void ArchiveViewer::filterEntries(const QString &pattern)
         m_searchEdit->setText(pattern);
     }
     onFilterTextChanged(pattern);
+}
+
+void ArchiveViewer::setGridViewMode(bool grid)
+{
+    if (!m_viewStack) return;
+    if (grid) {
+        if (m_gridDirty) {
+            populateGridForDir(m_gridCurrentDir);
+        }
+        m_viewStack->setCurrentIndex(1);
+    } else {
+        m_viewStack->setCurrentIndex(0);
+    }
+}
+
+bool ArchiveViewer::isGridViewMode() const
+{
+    return m_viewStack && m_viewStack->currentIndex() == 1;
+}
+
+bool ArchiveViewer::navigateGridUp()
+{
+    if (!isGridViewMode() || m_gridCurrentDir.isEmpty()) {
+        return false;
+    }
+    const int slash = m_gridCurrentDir.lastIndexOf(QLatin1Char('/'));
+    const QString parentDir = (slash > 0) ? m_gridCurrentDir.left(slash) : QString();
+    populateGridForDir(parentDir);
+    return true;
+}
+
+void ArchiveViewer::populateGridForDir(const QString &dirPath)
+{
+    if (!m_gridWidget) return;
+
+    QString normalizedDir = dirPath;
+    while (normalizedDir.startsWith(QLatin1Char('/'))) normalizedDir.remove(0, 1);
+    while (normalizedDir.endsWith(QLatin1Char('/'))) normalizedDir.chop(1);
+
+    if (!m_gridDirty && normalizedDir == m_gridCurrentDir) {
+        return;
+    }
+    m_gridCurrentDir = normalizedDir;
+
+    const QString archName = QFileInfo(m_currentArchiveFilePath).fileName();
+    if (m_lblGridPath) {
+        if (m_gridCurrentDir.isEmpty()) {
+            m_lblGridPath->setText(QStringLiteral("📦 ") + archName);
+        } else {
+            QString display = m_gridCurrentDir;
+            display.replace(QLatin1Char('/'), QStringLiteral(" › "));
+            m_lblGridPath->setText(QStringLiteral("📦 %1 › %2").arg(archName, display));
+        }
+    }
+    if (m_btnGridUp) {
+        m_btnGridUp->setEnabled(!m_gridCurrentDir.isEmpty());
+    }
+
+    m_gridWidget->setUpdatesEnabled(false);
+    m_gridWidget->clear();
+
+    const QString prefix = m_gridCurrentDir.isEmpty() ? QString() : (m_gridCurrentDir + QLatin1Char('/'));
+    const QString filter = m_activeFilter.trimmed();
+
+    QSet<QString> seenDirs;
+    QList<QListWidgetItem*> dirItems;
+    QList<QListWidgetItem*> fileItems;
+
+    for (const auto &rec : m_entries) {
+        QString clean = rec.fullPath;
+        if (clean.endsWith(QLatin1Char('/'))) clean.chop(1);
+        if (clean.isEmpty()) continue;
+
+        if (!filter.isEmpty()) {
+            // Flat search results inside grid when filter is active
+            if (rec.isDir) continue;
+            const QString leafName = QFileInfo(clean).fileName();
+            if (!leafName.contains(filter, Qt::CaseInsensitive)) continue;
+            auto *it = new QListWidgetItem(
+                createGridIcon(rec.isEncrypted ? IconType::Locked : detectIconType(leafName, false)),
+                leafName
+            );
+            it->setData(Qt::UserRole, rec.fullPath);
+            it->setData(Qt::UserRole + 1, false);
+            it->setData(Qt::UserRole + 2, rec.isEncrypted);
+            it->setToolTip(QStringLiteral("%1 (%2)").arg(rec.fullPath, formatSize(rec.size)));
+            fileItems.append(it);
+            continue;
+        }
+
+        if (!prefix.isEmpty() && !clean.startsWith(prefix)) continue;
+        const QString rem = clean.mid(prefix.length());
+        if (rem.isEmpty()) continue;
+
+        const int slash = rem.indexOf(QLatin1Char('/'));
+        if (slash != -1 || rec.isDir) {
+            const QString childDirName = (slash != -1) ? rem.left(slash) : rem;
+            const QString childDirFull = prefix + childDirName;
+            if (!seenDirs.contains(childDirFull)) {
+                seenDirs.insert(childDirFull);
+                auto *it = new QListWidgetItem(createGridIcon(IconType::Folder), childDirName);
+                it->setData(Qt::UserRole, childDirFull);
+                it->setData(Qt::UserRole + 1, true);
+                it->setData(Qt::UserRole + 2, false);
+                it->setToolTip(childDirFull);
+                dirItems.append(it);
+            }
+        } else {
+            auto *it = new QListWidgetItem(
+                createGridIcon(rec.isEncrypted ? IconType::Locked : detectIconType(rem, false)),
+                rem
+            );
+            it->setData(Qt::UserRole, rec.fullPath);
+            it->setData(Qt::UserRole + 1, false);
+            it->setData(Qt::UserRole + 2, rec.isEncrypted);
+            it->setToolTip(QStringLiteral("%1 (%2)").arg(rec.fullPath, formatSize(rec.size)));
+            fileItems.append(it);
+        }
+    }
+
+    for (auto *d : dirItems) m_gridWidget->addItem(d);
+    for (auto *f : fileItems) m_gridWidget->addItem(f);
+
+    m_gridDirty = false;
+    m_gridWidget->setUpdatesEnabled(true);
 }
 
 bool ArchiveViewer::loadFile(const QString &filePath, const QString &passphrase)
@@ -990,7 +1288,7 @@ void ArchiveViewer::onArchiveParsed(const QString &filePath, qint64 totalSize,
     m_formatName = formatName;
     m_filterName = filterName;
 
-    QMap<QString, QTreeWidgetItem*> dirNodes;
+    QHash<QString, QTreeWidgetItem*> dirNodes;
     QList<QTreeWidgetItem*> topLevelItems;
 
     for (const auto &rec : entries) {
@@ -1119,6 +1417,13 @@ void ArchiveViewer::onArchiveParsed(const QString &filePath, qint64 totalSize,
                                      : tr("This archive format is read-only and cannot be modified in-place"));
     }
 
+    // Keep Folder-style Grid view ready if currently active
+    m_gridCurrentDir.clear();
+    m_gridDirty = true;
+    if (isGridViewMode()) {
+        populateGridForDir(QString());
+    }
+
     emit archiveLoaded(m_currentArchiveFilePath, m_entryCount, m_totalSize);
 }
 
@@ -1128,19 +1433,10 @@ void ArchiveViewer::onArchiveError(const QString &filePath, const QString &error
     m_pillText->setText(QString("⚠️ %1").arg(errorMsg));
 }
 
-void ArchiveViewer::onItemDoubleClicked(QTreeWidgetItem *item, int column)
+void ArchiveViewer::openInternalEntryForPreview(const QString &internalName, bool isEncrypted)
 {
-    Q_UNUSED(column);
-    if (!item) return;
+    if (internalName.isEmpty() || m_currentArchiveFilePath.isEmpty()) return;
 
-    bool isDir = item->data(0, Qt::UserRole + 1).toBool();
-    if (isDir) {
-        // Toggle folder expansion
-        item->setExpanded(!item->isExpanded());
-        return;
-    }
-
-    bool isEncrypted = item->data(0, Qt::UserRole + 2).toBool();
     if (isEncrypted && m_currentPassphrase.isEmpty()) {
         bool ok = false;
         QString pass = QInputDialog::getText(
@@ -1157,9 +1453,6 @@ void ArchiveViewer::onItemDoubleClicked(QTreeWidgetItem *item, int column)
         m_currentPassphrase = pass;
     }
 
-    QString internalName = item->data(0, Qt::UserRole).toString();
-    if (internalName.isEmpty() || m_currentArchiveFilePath.isEmpty()) return;
-
     // Extract single targeted file
     QString extracted = extractSingleFile(m_currentArchiveFilePath, internalName);
     if (!extracted.isEmpty() && QFile::exists(extracted)) {
@@ -1167,8 +1460,40 @@ void ArchiveViewer::onItemDoubleClicked(QTreeWidgetItem *item, int column)
     }
 }
 
+void ArchiveViewer::onItemDoubleClicked(QTreeWidgetItem *item, int column)
+{
+    Q_UNUSED(column);
+    if (!item) return;
+
+    bool isDir = item->data(0, Qt::UserRole + 1).toBool();
+    if (isDir) {
+        // Toggle folder expansion
+        item->setExpanded(!item->isExpanded());
+        return;
+    }
+
+    bool isEncrypted = item->data(0, Qt::UserRole + 2).toBool();
+    QString internalName = item->data(0, Qt::UserRole).toString();
+    openInternalEntryForPreview(internalName, isEncrypted);
+}
+
+void ArchiveViewer::onGridItemActivated(QListWidgetItem *item)
+{
+    if (!item) return;
+
+    const bool isDir = item->data(Qt::UserRole + 1).toBool();
+    const QString internalName = item->data(Qt::UserRole).toString();
+    if (isDir) {
+        populateGridForDir(internalName);
+        return;
+    }
+    const bool isEncrypted = item->data(Qt::UserRole + 2).toBool();
+    openInternalEntryForPreview(internalName, isEncrypted);
+}
+
 void ArchiveViewer::onFilterTextChanged(const QString &pattern)
 {
+    m_activeFilter = pattern;
     QString trimmed = pattern.trimmed();
     std::function<bool(QTreeWidgetItem*)> filterItem = [&](QTreeWidgetItem *item) -> bool {
         bool match = trimmed.isEmpty() || item->text(0).contains(trimmed, Qt::CaseInsensitive);
@@ -1189,21 +1514,33 @@ void ArchiveViewer::onFilterTextChanged(const QString &pattern)
     for (int i = 0; i < m_treeWidget->topLevelItemCount(); ++i) {
         filterItem(m_treeWidget->topLevelItem(i));
     }
+    m_gridDirty = true;
+    if (isGridViewMode()) {
+        populateGridForDir(m_gridCurrentDir);
+    }
 }
 
 void ArchiveViewer::onContextMenuRequested(const QPoint &pos)
 {
-    QTreeWidgetItem *item = m_treeWidget->itemAt(pos);
+    const bool fromGrid = (sender() == m_gridWidget);
+    QTreeWidgetItem *treeItem = fromGrid ? nullptr : m_treeWidget->itemAt(pos);
+    QListWidgetItem *gridItem = fromGrid ? m_gridWidget->itemAt(pos) : nullptr;
+    const bool hasItem = (treeItem != nullptr || gridItem != nullptr);
+
     QMenu menu(this);
 
-    if (item) {
-        bool isDir = item->data(0, Qt::UserRole + 1).toBool();
-        QString internalPath = item->data(0, Qt::UserRole).toString();
+    if (hasItem) {
+        const bool isDir = fromGrid ? gridItem->data(Qt::UserRole + 1).toBool()
+                                    : treeItem->data(0, Qt::UserRole + 1).toBool();
+        const QString internalPath = fromGrid ? gridItem->data(Qt::UserRole).toString()
+                                              : treeItem->data(0, Qt::UserRole).toString();
+        const bool isEnc = fromGrid ? gridItem->data(Qt::UserRole + 2).toBool()
+                                    : treeItem->data(0, Qt::UserRole + 2).toBool();
 
         if (!isDir) {
             QAction *previewAct = menu.addAction(QIcon::fromTheme("document-open"), tr("Preview"));
-            connect(previewAct, &QAction::triggered, this, [this, item]() {
-                onItemDoubleClicked(item, 0);
+            connect(previewAct, &QAction::triggered, this, [this, internalPath, isEnc]() {
+                openInternalEntryForPreview(internalPath, isEnc);
             });
         }
 
@@ -1232,14 +1569,17 @@ void ArchiveViewer::onContextMenuRequested(const QPoint &pos)
         addFolderAct->setEnabled(canEdit);
         connect(addFolderAct, &QAction::triggered, this, &ArchiveViewer::addFolderToArchive);
 
-        if (item || !m_treeWidget->selectedItems().isEmpty()) {
+        const bool hasSel = hasItem || (fromGrid ? !m_gridWidget->selectedItems().isEmpty()
+                                                 : !m_treeWidget->selectedItems().isEmpty());
+        if (hasSel) {
             QAction *removeAct = menu.addAction(QIcon::fromTheme("edit-delete"), tr("Remove Selected from Archive"));
             removeAct->setEnabled(canEdit);
             connect(removeAct, &QAction::triggered, this, &ArchiveViewer::removeSelectedFromArchive);
         }
     }
 
-    menu.exec(m_treeWidget->viewport()->mapToGlobal(pos));
+    QWidget *vp = fromGrid ? m_gridWidget->viewport() : m_treeWidget->viewport();
+    menu.exec(vp->mapToGlobal(pos));
 }
 
 namespace {
@@ -1605,16 +1945,26 @@ void ArchiveViewer::extractAll(const QString &destDir)
 
 void ArchiveViewer::extractSelected(const QString &destDir)
 {
-    QList<QTreeWidgetItem*> selected = m_treeWidget->selectedItems();
-    if (selected.isEmpty()) {
-        extractAll(destDir);
-        return;
-    }
     QStringList paths;
-    for (auto *item : selected) {
-        QString p = item->data(0, Qt::UserRole).toString();
-        if (!p.isEmpty()) {
-            paths.append(p);
+    if (isGridViewMode() && m_gridWidget) {
+        const QList<QListWidgetItem*> sel = m_gridWidget->selectedItems();
+        if (sel.isEmpty()) {
+            extractAll(destDir);
+            return;
+        }
+        for (auto *item : sel) {
+            QString p = item->data(Qt::UserRole).toString();
+            if (!p.isEmpty()) paths.append(p);
+        }
+    } else {
+        QList<QTreeWidgetItem*> selected = m_treeWidget->selectedItems();
+        if (selected.isEmpty()) {
+            extractAll(destDir);
+            return;
+        }
+        for (auto *item : selected) {
+            QString p = item->data(0, Qt::UserRole).toString();
+            if (!p.isEmpty()) paths.append(p);
         }
     }
     extractFiles(paths, destDir);
@@ -1822,11 +2172,14 @@ void ArchiveViewer::extractFiles(const QStringList &filterPaths, const QString &
         });
 
         connect(worker, &QThread::finished, &loop, &QEventLoop::quit);
-        connect(worker, &QThread::finished, worker, &QThread::deleteLater);
 
         worker->start();
         progDlg.show();
         loop.exec();
+        // Always wait and destroy worker deterministically before local stack refs go out of scope
+        worker->wait();
+        delete worker;
+        progDlg.hide();
 
         if (cancelled.load(std::memory_order_relaxed)) {
             return;
@@ -1917,7 +2270,7 @@ void ArchiveViewer::extractFiles(const QStringList &filterPaths, const QString &
         QString fullDest = QDir(target).filePath(cleanRel);
         archive_entry_set_pathname(entry, fullDest.toUtf8().constData());
 
-        // Redirect hardlink targets safely inside the destination directory
+        // Redirect hardlink targets safely inside the destination directory (block Zip-Slip via hardlinks)
         const char *hl = archive_entry_hardlink(entry);
         if (hl) {
             QString hardlinkTarget = QString::fromUtf8(hl);
@@ -1925,6 +2278,11 @@ void ArchiveViewer::extractFiles(const QStringList &filterPaths, const QString &
             while (hardlinkTarget.startsWith('/')) hardlinkTarget.remove(0, 1);
             while (hardlinkTarget.startsWith("./")) hardlinkTarget.remove(0, 2);
             QString cleanHl = QDir::cleanPath(hardlinkTarget);
+            if (cleanHl.isEmpty() || cleanHl == "." || cleanHl.startsWith("../") || cleanHl.contains("/../") || cleanHl == "..") {
+                qWarning() << "[ArchiveViewer] Security skipping entry with unsafe hardlink traversal:" << hardlinkTarget;
+                archive_read_data_skip(a);
+                continue;
+            }
             QString fullHl = QDir(target).filePath(cleanHl);
             archive_entry_set_hardlink(entry, fullHl.toUtf8().constData());
         }
@@ -1938,14 +2296,22 @@ void ArchiveViewer::extractFiles(const QStringList &filterPaths, const QString &
             size_t size;
             int64_t offset;
             int rBlock = ARCHIVE_OK;
+            bool writeOk = true;
             while ((rBlock = archive_read_data_block(a, &buff, &size, &offset)) == ARCHIVE_OK) {
-                archive_write_data_block(ext, buff, size, offset);
+                if (archive_write_data_block(ext, buff, size, offset) < ARCHIVE_OK) {
+                    lastError = QString::fromUtf8(archive_error_string(ext));
+                    writeOk = false;
+                    break;
+                }
             }
-            if (rBlock != ARCHIVE_EOF && rBlock != ARCHIVE_OK) {
+            if (writeOk && rBlock != ARCHIVE_EOF && rBlock != ARCHIVE_OK) {
                 lastError = QString::fromUtf8(archive_error_string(a));
+                writeOk = false;
             }
             archive_write_finish_entry(ext);
-            extractedCount++;
+            if (writeOk) {
+                extractedCount++;
+            }
         } else {
             lastError = QString::fromUtf8(archive_error_string(ext));
         }
@@ -2085,7 +2451,9 @@ QString ArchiveViewer::extractSingleFile(const QString &archivePath, const QStri
         return QString();
     }
 
-    QString tempCacheDir = QDir::cleanPath(QDir::tempPath() + QStringLiteral("/bubezview_archive_preview"));
+    // Isolate preview cache per process PID so concurrent BubezView instances do not overwrite each other
+    const QString tempCacheDir = QDir::cleanPath(
+        QDir::tempPath() + QStringLiteral("/bubezview_archive_preview_%1").arg(QCoreApplication::applicationPid()));
     QDir().mkpath(tempCacheDir);
 
     QString outPath = QDir::cleanPath(tempCacheDir + "/" + cleanRel);
@@ -2202,6 +2570,11 @@ void ArchiveViewer::clear()
         m_worker = nullptr;
     }
     m_treeWidget->clear();
+    if (m_gridWidget) m_gridWidget->clear();
+    m_gridCurrentDir.clear();
+    m_activeFilter.clear();
+    m_gridDirty = true;
+    if (m_viewStack) m_viewStack->setCurrentIndex(0);
     if (m_pillText) m_pillText->clear();
     if (m_searchEdit) m_searchEdit->clear();
     m_entries.clear();
@@ -2219,10 +2592,7 @@ void ArchiveViewer::clear()
 
 QString ArchiveViewer::formatSize(qint64 bytes) const
 {
-    if (bytes < 1024) return QString("%1 B").arg(bytes);
-    if (bytes < 1024 * 1024) return QString("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
-    if (bytes < 1024 * 1024 * 1024) return QString("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 1);
-    return QString("%1 GB").arg(bytes / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
+    return formatByteSpeed(bytes);
 }
 
 void ArchiveViewer::setEditMode(bool editMode)
@@ -2270,7 +2640,9 @@ bool ArchiveViewer::isArchiveEditable() const
 
 void ArchiveViewer::cleanupPreviewCache()
 {
-    QString tempCacheDir = QDir::cleanPath(QDir::tempPath() + QStringLiteral("/bubezview_archive_preview"));
+    // Isolate preview cache per process PID so concurrent BubezView instances do not overwrite each other
+    const QString tempCacheDir = QDir::cleanPath(
+        QDir::tempPath() + QStringLiteral("/bubezview_archive_preview_%1").arg(QCoreApplication::applicationPid()));
     QDir dir(tempCacheDir);
     if (dir.exists()) {
         dir.removeRecursively();
@@ -2707,20 +3079,36 @@ void ArchiveViewer::removeSelectedFromArchive()
         return;
     }
 
-    QList<QTreeWidgetItem*> selected = m_treeWidget->selectedItems();
-    if (selected.isEmpty()) {
-        QMessageBox::information(this, tr("Remove from Archive"),
-                                 tr("Please select one or more items in the archive tree to remove."));
-        return;
-    }
-
     QStringList pathsToRemove;
-    for (QTreeWidgetItem *item : selected) {
-        QString p = item->data(0, Qt::UserRole).toString();
-        while (p.startsWith('/')) p.remove(0, 1);
-        if (p.endsWith('/')) p.chop(1);
-        if (!p.isEmpty()) {
-            pathsToRemove.append(p);
+    if (isGridViewMode() && m_gridWidget) {
+        const QList<QListWidgetItem*> selected = m_gridWidget->selectedItems();
+        if (selected.isEmpty()) {
+            QMessageBox::information(this, tr("Remove from Archive"),
+                                     tr("Please select one or more items in the archive to remove."));
+            return;
+        }
+        for (QListWidgetItem *item : selected) {
+            QString p = item->data(Qt::UserRole).toString();
+            while (p.startsWith('/')) p.remove(0, 1);
+            if (p.endsWith('/')) p.chop(1);
+            if (!p.isEmpty()) {
+                pathsToRemove.append(p);
+            }
+        }
+    } else {
+        QList<QTreeWidgetItem*> selected = m_treeWidget->selectedItems();
+        if (selected.isEmpty()) {
+            QMessageBox::information(this, tr("Remove from Archive"),
+                                     tr("Please select one or more items in the archive to remove."));
+            return;
+        }
+        for (QTreeWidgetItem *item : selected) {
+            QString p = item->data(0, Qt::UserRole).toString();
+            while (p.startsWith('/')) p.remove(0, 1);
+            if (p.endsWith('/')) p.chop(1);
+            if (!p.isEmpty()) {
+                pathsToRemove.append(p);
+            }
         }
     }
     if (pathsToRemove.isEmpty()) return;
@@ -2750,12 +3138,21 @@ bool ArchiveViewer::modifyCurrentArchive(const QStringList &pathsToAdd, const QS
         return false;
     }
 
-    // Determine target subfolder inside archive if user has a single directory selected when adding
+    // Determine target subfolder inside archive if user has a single directory selected (or is inside a grid folder)
     QString targetSubfolder;
     if (!pathsToAdd.isEmpty() && entriesToRemove.isEmpty()) {
-        QList<QTreeWidgetItem*> sel = m_treeWidget->selectedItems();
-        if (sel.size() == 1 && sel.first()->data(0, Qt::UserRole + 1).toBool()) {
-            targetSubfolder = sel.first()->data(0, Qt::UserRole).toString();
+        if (isGridViewMode() && m_gridWidget) {
+            const QList<QListWidgetItem*> sel = m_gridWidget->selectedItems();
+            if (sel.size() == 1 && sel.first()->data(Qt::UserRole + 1).toBool()) {
+                targetSubfolder = sel.first()->data(Qt::UserRole).toString();
+            } else {
+                targetSubfolder = m_gridCurrentDir;
+            }
+        } else {
+            QList<QTreeWidgetItem*> sel = m_treeWidget->selectedItems();
+            if (sel.size() == 1 && sel.first()->data(0, Qt::UserRole + 1).toBool()) {
+                targetSubfolder = sel.first()->data(0, Qt::UserRole).toString();
+            }
         }
     }
 
@@ -3143,14 +3540,29 @@ bool ArchiveViewer::createArchive(const QStringList &sourcePaths,
         return false;
     }
 
-    if (QFile::exists(destArchivePath)) {
-        QFile::remove(destArchivePath);
+    // Safely replace any existing target archive using a temporary backup with rollback on failure
+    const bool hadExisting = QFile::exists(destArchivePath);
+    const QString backupPath = destArchivePath + QStringLiteral(".bubez_bak");
+    if (hadExisting) {
+        QFile::remove(backupPath);
+        if (!QFile::rename(destArchivePath, backupPath)) {
+            QFile::remove(tmpPath);
+            QMessageBox::warning(uiParent, tr("Create Archive Failed"),
+                                 tr("Could not overwrite existing archive at:\n%1").arg(destArchivePath));
+            return false;
+        }
     }
     if (!QFile::rename(tmpPath, destArchivePath)) {
+        if (hadExisting) {
+            QFile::rename(backupPath, destArchivePath);
+        }
         QFile::remove(tmpPath);
         QMessageBox::warning(uiParent, tr("Create Archive Failed"),
                              tr("Could not write final archive to:\n%1").arg(destArchivePath));
         return false;
+    }
+    if (hadExisting) {
+        QFile::remove(backupPath);
     }
 
     return true;
@@ -3639,10 +4051,26 @@ QString ArchiveViewer::openCreateArchiveDialog(const QString &currentFilePath,
             return;
         }
 
-        if (QFile::exists(destPath)) {
-            QFile::remove(destPath);
+        // Safely replace any existing target archive using a temporary backup with rollback on failure
+        const bool hadExisting = QFile::exists(destPath);
+        const QString backupPath = destPath + QStringLiteral(".bubez_bak");
+        if (hadExisting) {
+            QFile::remove(backupPath);
+            if (!QFile::rename(destPath, backupPath)) {
+                QFile::remove(tmpPath);
+                btnCreate->setEnabled(true);
+                btnLocalSend->setEnabled(true);
+                grpItems->setEnabled(true);
+                grpOut->setEnabled(true);
+                QMessageBox::warning(&dlg, tr("Create Archive Failed"),
+                                     tr("Could not overwrite existing archive at:\n%1").arg(destPath));
+                return;
+            }
         }
         if (!QFile::rename(tmpPath, destPath)) {
+            if (hadExisting) {
+                QFile::rename(backupPath, destPath);
+            }
             QFile::remove(tmpPath);
             btnCreate->setEnabled(true);
             btnLocalSend->setEnabled(true);
@@ -3651,6 +4079,9 @@ QString ArchiveViewer::openCreateArchiveDialog(const QString &currentFilePath,
             QMessageBox::warning(&dlg, tr("Create Archive Failed"),
                                  tr("Could not write final archive to:\n%1").arg(destPath));
             return;
+        }
+        if (hadExisting) {
+            QFile::remove(backupPath);
         }
 
         progressBar->setValue(1000);

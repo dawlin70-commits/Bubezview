@@ -100,7 +100,22 @@ public:
     QToolButton *nextButton() const { return m_btnNext; }
     QToolButton *galleryButton() const { return m_btnGallery; }
     QToolButton *searchButton() const { return m_btnSearch; }
+    /**
+     * @brief Visual and interactive state of the 3-step zoom cycle button (Magnifier -> Hand -> Reset).
+     */
+    enum class ZoomCycleState {
+        Normal = 0,      ///< Default fit mode: wheel scrolls, normal cursor (Magnifier icon).
+        ZoomPan = 1,     ///< Active zoom & pan mode: wheel zooms at cursor + hand pan (Hand icon, blue highlight).
+        LockedReset = 2  ///< Zoom locked for editing/selection: normal cursor, next click resets to Fit (Reset icon).
+    };
+
     QToolButton *zoomButton() const { return m_btnZoom; }
+    ZoomCycleState zoomCycleState() const { return m_zoomCycleState; }
+    /**
+     * @brief Updates the 3-state zoom cycle button icon, highlight style, and tooltip.
+     * @param state New zoom cycle state (Normal, ZoomPan, or LockedReset).
+     */
+    void setZoomCycleState(ZoomCycleState state);
     QAction *zoomInAction() const { return m_actZoomIn; }
     QAction *zoomOutAction() const { return m_actZoomOut; }
     QAction *zoomFitAction() const { return m_actZoomFit; }
@@ -124,6 +139,11 @@ public:
     void showContextualShapesBar(int shapeType = 0);
     void showContextualRedactBar();
     void showContextualStampBar();
+    /**
+     * @brief Displays the contextual bar for inserted images/signatures with the initial scale percentage.
+     * @param scalePercent Initial image scale percentage (default 100).
+     */
+    void showContextualImageBar(int scalePercent = 100);
     void showContextualDrawingBar(int toolId = 0);
     void hideContextualBar();
     void updateHeaderGeometry();
@@ -193,15 +213,45 @@ public:
     void setAudioWorkspaceToolsAvailable(bool available);
 
     /**
+     * @brief Controls whether the core Tag Organizer icon button is shown in the main header bar.
+     * Shown for audio-only files in View Mode so tags can be edited without loading the MPV plugin.
+     * @param available True when current file is audio-only.
+     */
+    void setAudioTagsAvailable(bool available);
+
+    /**
      * @brief Updates the active check state in the Folder Studio capsule bar.
      * @param index Active tool index (0=Duplicates, 1=Recovery, 2=Organize, 3=Batch).
      */
     void setActiveFolderStudioTool(int index);
 
+    /**
+     * @brief Updates the active check state in the Image Studio tool selector bar.
+     * @param index Active tool index (0=Transform, 1=Light & Color, 2=Presets, 3=Effects).
+     */
+    void setActiveImageStudioTool(int index);
+
+    /**
+     * @brief Shows or hides the "Exit Archive" button when isolated inside an archive virtual disk.
+     * @param isolated True when BubezView is isolated inside an archive.
+     * @param archiveName Optional archive filename for the button tooltip.
+     */
+    void setArchiveIsolatedMode(bool isolated, const QString &archiveName = QString());
+
+    /**
+     * @brief Toggles clean Studio preview mode (only Prev, Next, Trash, and Close Preview buttons).
+     * @param active True when previewing a file launched from Folder Studio / Organize.
+     */
+    void setStudioPreviewMode(bool active);
+
+    /** @brief Returns true if Studio preview mode is currently active. */
+    bool isStudioPreviewMode() const { return m_studioPreviewMode; }
+
 signals:
     void prevRequested();
     void nextRequested();
     void galleryRequested();
+    void exitArchiveRequested();
     void searchRequested();
     void inspectorRequested();
     void editToggled(bool editMode);
@@ -217,15 +267,10 @@ signals:
     void maximizeRestoreRequested();
 
     // Contextual Action Signals
-    // Image
-    void rotateLeftRequested();
+    // Quick View-Mode Image Rotate (90° CW)
     void rotateRightRequested();
-    void flipHRequested();
-    void flipVRequested();
-    void cropRequested();
-    void imageResizeRequested();
-    void imageInvertRequested();
-    void imageInspectorRequested();
+    // Image Studio Tool Selector (0=Transform, 1=Light & Color, 2=Presets, 3=Effects)
+    void imageStudioToolRequested(int toolIndex);
 
     // Office
     void officeEditLoRequested();
@@ -248,8 +293,9 @@ signals:
     void pdfOrganizerInsertBlankRequested();
     void pdfOrganizerAddPdfRequested();
     void pdfOrganizerReverseRequested();
-    void pdfOrganizerResetRequested();
     void pdfOrganizerBackRequested();
+    void closeStudioPreviewRequested();
+    void pdfPasswordRequested();
     void pdfRepairRequested();
     void pdfInsertImageRequested();
     void pdfCryptoSignatureRequested();
@@ -276,6 +322,7 @@ signals:
     void zoomFitPageRequested();
     void zoomResetRequested();
     void zoomSetPercentRequested(int percent);
+    void zoomCycleRequested();
     void handToolToggleRequested();
 
     void undoRequested();
@@ -324,6 +371,7 @@ private:
     void setupEditTools();
     void setupPageOrganizerTools();
     void updateButtonStyles();
+    void updateZoomButtonAppearance();
     void updateContextualToolsVisibility();
     void updateDisplayTitle();
     void startCenterTransition(int targetIndex);
@@ -367,16 +415,17 @@ private:
     QToolButton *m_btnPrev = nullptr;
     QToolButton *m_btnNext = nullptr;
     QToolButton *m_btnGallery = nullptr;
+    QPushButton *m_btnExitArchive = nullptr;
+    bool m_archiveIsolated = false;
+    bool m_studioPreviewMode = false;
 
-    // Image Tool Buttons
-    QToolButton *m_btnImgRotateLeft = nullptr;
-    QToolButton *m_btnImgRotateRight = nullptr;
-    QToolButton *m_btnImgFlipH = nullptr;
-    QToolButton *m_btnImgFlipV = nullptr;
-    QToolButton *m_btnImgCrop = nullptr;
-    QToolButton *m_btnImgResize = nullptr;
-    QToolButton *m_btnImgInvert = nullptr;
-    QToolButton *m_btnImgInspector = nullptr;
+    // Image Studio Tool Selector Pills (select which section appears in the side panel)
+    QPushButton *m_btnImgToolTransform = nullptr;
+    QPushButton *m_btnImgToolLightColor = nullptr;
+    QPushButton *m_btnImgToolPresets = nullptr;
+    QPushButton *m_btnImgToolEffects = nullptr;
+    QPushButton *m_btnImgToolMetadata = nullptr;
+    class QButtonGroup *m_imgToolsGroup = nullptr;
 
     // Office Tool Buttons
     QToolButton *m_btnOfficeEditLo = nullptr;
@@ -402,7 +451,7 @@ private:
     QPushButton *m_btnOrgInsertBlank = nullptr;
     QPushButton *m_btnOrgAddPdf = nullptr;
     QPushButton *m_btnOrgReverse = nullptr;
-    QPushButton *m_btnOrgReset = nullptr;
+    QPushButton *m_btnOrgPassword = nullptr;
     QPushButton *m_btnOrgRepair = nullptr;
 
     // Archive Tool Buttons
@@ -416,12 +465,11 @@ private:
     QToolButton *m_btnTxtSyntax = nullptr;
     QToolButton *m_btnTxtWrap = nullptr;
 
-    // Audio Tool Buttons (1=Trim, 2=Filters, 3=Pitch & Ch., 4=Equalizer, 5=Tags, 6=Summary)
+    // Audio Tool Buttons (1=Trim, 2=Filters, 3=Pitch & Ch., 4=Equalizer, 6=Summary)
     QPushButton *m_btnAudStudio = nullptr;
     QPushButton *m_btnAudRestore = nullptr;
     QPushButton *m_btnAudPitch = nullptr;
     QPushButton *m_btnAudEq = nullptr;
-    QPushButton *m_btnAudTags = nullptr;
     QPushButton *m_btnAudSummary = nullptr;
     class QButtonGroup *m_audToolsGroup = nullptr;
 
@@ -435,6 +483,8 @@ private:
     QToolButton *m_btnSearch = nullptr;
     QToolButton *m_btnZoom = nullptr;
     QToolButton *m_btnRotate = nullptr;
+    QToolButton *m_btnAudioTags = nullptr;
+    bool m_audioTagsAvailable = false;
     QToolButton *m_btnTrash = nullptr;
     QMenu *m_menuZoom = nullptr;
     QAction *m_actZoomIn = nullptr;
@@ -446,6 +496,8 @@ private:
     QAction *m_actHand = nullptr;
     QList<QAction*> m_presetZoomActions;
     double m_currentZoomFactor = 1.0;
+    ZoomCycleState m_zoomCycleState = ZoomCycleState::Normal;
+    QString m_cachedIslandBtnStyle;
     QToolButton *m_btnInspector = nullptr;
     QToolButton *m_btnShare = nullptr;
     QToolButton *m_btnExport = nullptr;
@@ -453,8 +505,6 @@ private:
     QPushButton *m_btnEdit = nullptr;
 
     // Separators between functional tool clusters
-    QFrame *m_sepImg1 = nullptr;
-    QFrame *m_sepImg2 = nullptr;
     QFrame *m_sepOffice1 = nullptr;
     QFrame *m_sepArc1 = nullptr;
 };

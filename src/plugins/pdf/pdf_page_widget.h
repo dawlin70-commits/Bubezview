@@ -22,6 +22,7 @@
 
 class QLineEdit;
 class QTimer;
+class PdfAcroFormController;
 
 namespace Poppler {
     class Document;
@@ -81,6 +82,16 @@ public:
     void fastRescaleForWidth(int availWidth);
 
     /**
+     * @brief Synchronously rescales page layouts for interactive zoom gestures using cached
+     *        page pixmaps (zero Poppler calls) and schedules a debounced crisp re-render.
+     * @param zoomFactor New target zoom multiplier.
+     * @param fitToWidth Whether fit-to-width layout mode is active.
+     * @param availWidth Available viewport width in logical pixels.
+     * @return True if rescaled using existing layouts, false if a full setDocument() is required.
+     */
+    bool fastRescaleForZoom(double zoomFactor, bool fitToWidth, int availWidth);
+
+    /**
      * @brief Sets the active page index (0-based) and loads its text/form interaction data.
      */
     void setActivePage(int pageIndex);
@@ -126,22 +137,19 @@ public:
     void invalidatePages();
 
     /**
-     * @brief Sets the rendered page image, word bounding boxes, and AcroForms fields (single page mode).
-     * @param pixmap Rendered raster pixmap.
-     * @param textBoxes Vector of word bounding boxes in point coordinates (72 dpi).
-     * @param formFields Vector of interactive AcroForms on this page.
-     * @param scaleX Horizontal scaling factor from point coordinates to pixels.
-     * @param scaleY Vertical scaling factor from point coordinates to pixels.
-     * @param transitionDirection Direction for progressive page scroll (+1 next, -1 prev, 0 instant).
+     * @brief Highlights a search match on the given page using 72 DPI PDF point coordinates.
+     * @param pageIndex 0-based page index containing the match.
+     * @param pointRect Bounding box of the match in PDF point coordinates.
      */
-    void setPageContent(const QPixmap &pixmap,
-                        std::vector<std::unique_ptr<Poppler::TextBox>> &&textBoxes,
-                        std::vector<std::unique_ptr<Poppler::FormField>> &&formFields,
-                        double scaleX, double scaleY,
-                        int transitionDirection = 0);
+    void setSearchHighlight(int pageIndex, const QRectF &pointRect);
 
     /**
-     * @brief Clears current pixmap, text boxes, and selection.
+     * @brief Clears any active search match highlight from the canvas.
+     */
+    void clearSearchHighlight();
+
+    /**
+     * @brief Clears cached pages, text boxes, and selection.
      */
     void clear();
 
@@ -156,7 +164,11 @@ public:
      */
     void setEditMode(bool editMode);
     bool isEditMode() const { return m_isEditMode; }
-    QPixmap pixmap() const { return m_pixmap; }
+
+    /**
+     * @brief Returns the cached raster pixmap for the currently active page.
+     */
+    QPixmap pixmap() const { return m_pageCache.value(m_activePageIndex); }
 
     /**
      * @brief Returns the active interaction mode.
@@ -182,11 +194,41 @@ public:
     void startSignature(const QImage &image, const QPoint &initialPos = QPoint());
 
     /**
+     * @brief Starts placing a graphical signature fitted and centered inside an AcroForm signature field.
+     * @param image Transparent signature image.
+     * @param pageIndex 0-based target page index.
+     * @param normalizedRect Normalized [0..1] signature field rectangle in unrotated page space.
+     */
+    void startSignatureInRect(const QImage &image, int pageIndex, const QRectF &normalizedRect);
+
+    /**
      * @brief Activates the Image insertion tool with a picture.
      * @param image High-resolution image (PNG, JPG, WebP, SVG, TIFF).
      * @param initialPos Center point in widget coordinates.
      */
     void startInsertImage(const QImage &image, const QPoint &initialPos = QPoint());
+
+    /**
+     * @brief Proportionally scales the currently active inserted image/signature.
+     * @param percent Scale percentage relative to initial placement size (20..200).
+     */
+    void setInsertedImageScale(int percent);
+
+    /**
+     * @brief Fits the currently active inserted image/signature proportionally inside the page.
+     */
+    void fitInsertedImageToPage();
+
+    /**
+     * @brief Finds the largest unobstructed free space on the active page (avoiding text and annotations)
+     *        and proportionally fits the inserted image/signature inside it.
+     */
+    void smartFitInsertedImage();
+
+    /**
+     * @brief Runs OCR text recognition on the currently active inserted image.
+     */
+    void ocrInsertedImage();
 
     /**
      * @brief Activates the rectangular Area Selection mode.
@@ -271,8 +313,13 @@ public:
     void commitActiveTransformBox();
 
     /**
-     * @brief Activates the Shape tool with drawing options.
-     * @param shapeType 0: Rectangle, 1: Ellipse, 2: Arrow, 3: Line.
+     * @brief Commits any currently open inline AcroForm editor back to Poppler.
+     */
+    void commitActiveFormField();
+
+    /**
+     * @brief Activates the Shape / Freehand Pen tool with drawing options.
+     * @param shapeType 0: Rectangle, 1: Ellipse, 2: Arrow, 3: Line, 4: Rounded Rect, 5-8: Extended shapes, 9: Smart Shape, 10: Freehand Pen.
      * @param strokeWidth Pen width in pixels.
      * @param strokeColor Outline color.
      * @param fillColor Interior color (transparent if invalid).
@@ -545,6 +592,23 @@ signals:
     void formFieldModified();
 
     /**
+     * @brief Emitted when the user clicks an AcroForm signature field on the canvas.
+     * @param pageIndex 0-based page index containing the signature field.
+     * @param normalizedRect Normalized [0..1] signature field rectangle.
+     */
+    void signatureFieldClicked(int pageIndex, const QRectF &normalizedRect);
+
+    /**
+     * @brief Emitted when the user selects "Sign Document..." from the canvas context menu.
+     */
+    void signDocumentRequested();
+
+    /**
+     * @brief Emitted when the user selects "Verify / Digital Signature..." from the canvas context menu.
+     */
+    void cryptoSignatureRequested();
+
+    /**
      * @brief Emitted when the canvas tool mode changes.
      */
     void toolModeChanged(PdfToolMode mode);
@@ -581,6 +645,23 @@ signals:
      */
     void stampSelectedForContextualEdit(const QString &text, const QColor &color, qreal angle, int style, int fontSize);
 
+    /**
+     * @brief Emitted when an inserted image or signature placement box becomes active.
+     * @param scalePercent Initial scale percentage (typically 100).
+     */
+    void imageEditStarted(int scalePercent);
+
+    /**
+     * @brief Emitted when the active inserted image or signature is resized via canvas handles or fit actions.
+     * @param scalePercent Updated scale percentage (20..200).
+     */
+    void imageEditScaleChanged(int scalePercent);
+
+    /**
+     * @brief Emitted when an inserted image or signature placement box is applied or dismissed.
+     */
+    void imageEditFinished();
+
 protected:
     void paintEvent(QPaintEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
@@ -602,24 +683,17 @@ private slots:
     void onTransformBoxEditRequested();
 
 private:
+    bool commitTransformBoxItem(const QRect &box, int pageW, int pageH);
     void launchTextTransform(bool startInEditMode);
     void updateSelection(const QPoint &startPt, const QPoint &endPt);
     int findClosestBox(const QPoint &pt) const;
     void commitShapeDrawing(const QRect &rect, const QPoint &startPt = QPoint(-1, -1), const QPoint &endPt = QPoint(-1, -1), int overrideShapeType = -1);
     QRect normalizeRect(const QPoint &p1, const QPoint &p2) const;
-    void cancelTransitionAnimation();
 
-    QPixmap m_pixmap;
     std::vector<std::unique_ptr<Poppler::TextBox>> m_textBoxes;
-    std::vector<std::unique_ptr<Poppler::FormField>> m_formFields;
+    PdfAcroFormController *m_acroForm = nullptr;
     double m_scaleX;
     double m_scaleY;
-
-    // Smooth progressive page scrolling transition
-    QPixmap m_previousPixmap;
-    double m_transitionProgress = 1.0;
-    int m_transitionDirection = 0;
-    class QVariantAnimation *m_transitionAnim = nullptr;
 
     PdfToolMode m_toolMode;
     PdfTransformBox *m_transformBox;
@@ -693,9 +767,6 @@ private:
     // Continuous tool placement mode
     bool m_continuousMode;
 
-    // Inline AcroForms text editor
-    QLineEdit *m_inlineEditor;
-
     // Captured clipboard tracking
     enum class LastClipType { None, Text, AreaImage };
     LastClipType m_lastClipType = LastClipType::None;
@@ -709,14 +780,36 @@ private:
         bool isTextModified = false;
     };
     CopiedTextFormat m_lastCopiedTextFormat;
-    void captureSelectedTextFormat();
+    /**
+     * @brief Captures font/color metadata for the current text selection.
+     * @param allowExternalInspect When false (default), uses fast in-memory Poppler heuristics
+     *        without spawning an external Python/PyMuPDF process on the UI thread.
+     */
+    void captureSelectedTextFormat(bool allowExternalInspect = false);
     bool detectTextFormatFromDocument(const QString &text);
 
     QString m_filePath;
 
     // Multi-page continuous layout state
     void refreshActivePageData();
+    /**
+     * @brief Synchronizes page cache count and RAM budget limits with user performance settings.
+     */
+    void refreshCacheLimits();
+    /**
+     * @brief Renders a single page at display-optimal DPI into m_pageCache and enforces LRU/RAM bounds.
+     * @param pageIndex 0-based page index to render.
+     * @return Rendered QPixmap (or null QPixmap on failure).
+     */
+    QPixmap renderPageIntoCache(int pageIndex) const;
+
+    /**
+     * @brief Schedules idle pre-rendering of adjacent pages (+1, -1, +2) around m_activePageIndex.
+     */
+    void scheduleAdjacentPrerender() const;
+
     Poppler::Document *m_doc = nullptr;
+    QVector<QSize> m_pageBaseSizes;
     QVector<PageLayout> m_pageLayouts;
     int m_activePageIndex = 0;
     double m_zoomFactor = 1.0;
@@ -724,6 +817,11 @@ private:
     int m_rotationDegrees = 0;
     int m_availWidth = 800;
     bool m_needsCrispRerender = false;
-    int m_maxCachePages = 8;
+    int m_maxCachePages = 10;
+    qsizetype m_maxCacheBytes = 128LL * 1024 * 1024;
     mutable QMap<int, QPixmap> m_pageCache;
+    QTimer *m_zoomDebounceTimer = nullptr;
+    QTimer *m_prerenderTimer = nullptr;
+    int m_searchHighlightPage = -1;
+    QRectF m_searchHighlightPointRect;
 };

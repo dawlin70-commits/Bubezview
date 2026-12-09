@@ -70,6 +70,11 @@ ThumbnailWorker::~ThumbnailWorker()
     cancelAndWait();
 }
 
+void ThumbnailWorker::cancel()
+{
+    m_isCancelled.store(true, std::memory_order_relaxed);
+}
+
 void ThumbnailWorker::cancelAndWait()
 {
     // Atomic cancel flag allows the worker loop to exit immediately between files
@@ -182,22 +187,39 @@ namespace {
 
 bool isPreviewableImageExt(const QString &ext)
 {
-    static const QStringList imgExts = {
-        "png", "jpg", "jpeg", "webp", "svg", "bmp", "gif", "ico", "tiff", "tif", "avif"
+    static const QSet<QString> imgExts = {
+        QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("jpeg"),
+        QStringLiteral("webp"), QStringLiteral("svg"), QStringLiteral("bmp"),
+        QStringLiteral("gif"), QStringLiteral("ico"), QStringLiteral("tiff"),
+        QStringLiteral("tif"), QStringLiteral("avif")
     };
     return imgExts.contains(ext);
 }
 
 bool isPreviewableTextFile(const QString &ext, const QString &fileName)
 {
-    static const QStringList textExts = {
-        "txt", "md", "markdown", "py", "c", "cpp", "h", "hpp", "cc", "cxx",
-        "sh", "bash", "zsh", "fish", "js", "ts", "html", "htm", "css", "scss", "sass",
-        "json", "xml", "yaml", "yml", "ini", "conf", "cfg", "csv", "tsv", "log",
-        "sql", "cmake", "desktop", "service", "diff", "patch", "rs", "go", "java", "lua", "php", "rb"
+    static const QSet<QString> textExts = {
+        QStringLiteral("txt"), QStringLiteral("md"), QStringLiteral("markdown"),
+        QStringLiteral("py"), QStringLiteral("c"), QStringLiteral("cpp"),
+        QStringLiteral("h"), QStringLiteral("hpp"), QStringLiteral("cc"),
+        QStringLiteral("cxx"), QStringLiteral("sh"), QStringLiteral("bash"),
+        QStringLiteral("zsh"), QStringLiteral("fish"), QStringLiteral("js"),
+        QStringLiteral("ts"), QStringLiteral("html"), QStringLiteral("htm"),
+        QStringLiteral("css"), QStringLiteral("scss"), QStringLiteral("sass"),
+        QStringLiteral("json"), QStringLiteral("xml"), QStringLiteral("yaml"),
+        QStringLiteral("yml"), QStringLiteral("ini"), QStringLiteral("conf"),
+        QStringLiteral("cfg"), QStringLiteral("csv"), QStringLiteral("tsv"),
+        QStringLiteral("log"), QStringLiteral("sql"), QStringLiteral("cmake"),
+        QStringLiteral("desktop"), QStringLiteral("service"), QStringLiteral("diff"),
+        QStringLiteral("patch"), QStringLiteral("rs"), QStringLiteral("go"),
+        QStringLiteral("java"), QStringLiteral("lua"), QStringLiteral("php"),
+        QStringLiteral("rb")
     };
-    static const QStringList nameMatches = {
-        "makefile", "cmakelists.txt", "readme", "license", "authors", "changelog", "dockerfile"
+    static const QSet<QString> nameMatches = {
+        QStringLiteral("makefile"), QStringLiteral("cmakelists.txt"),
+        QStringLiteral("readme"), QStringLiteral("license"),
+        QStringLiteral("authors"), QStringLiteral("changelog"),
+        QStringLiteral("dockerfile")
     };
     return textExts.contains(ext) || nameMatches.contains(fileName.toLower());
 }
@@ -478,7 +500,7 @@ public:
         m_scrollAnimation->setEasingCurve(QEasingCurve::OutCubic);
 
         if (verticalScrollBar()) {
-            verticalScrollBar()->setSingleStep(40);
+            verticalScrollBar()->setSingleStep(80);
             connect(verticalScrollBar(), &QScrollBar::sliderPressed,
                     m_scrollAnimation, &QPropertyAnimation::stop);
         }
@@ -501,8 +523,8 @@ protected:
         int angleY = event->angleDelta().y();
         if (angleY != 0 && verticalScrollBar()) {
             double notches = static_cast<double>(angleY) / 120.0;
-            // 60 pixels per notch for a smooth, progressive descent/ascent
-            int deltaPixels = qRound(notches * 60.0);
+            // 140 pixels per notch (~1 card row) for brisk, responsive scrolling
+            int deltaPixels = qRound(notches * 140.0);
 
             int currentVal = (m_scrollAnimation->state() == QAbstractAnimation::Running)
                                  ? m_targetScrollValue
@@ -530,8 +552,8 @@ protected:
     {
         QListWidget::updateGeometries();
         if (verticalScrollBar()) {
-            // Keep singleStep at a comfortable progressive 40px
-            verticalScrollBar()->setSingleStep(40);
+            // Keep singleStep at 80px for responsive scrolling
+            verticalScrollBar()->setSingleStep(80);
         }
     }
 
@@ -587,6 +609,18 @@ FolderViewer::FolderViewer(QWidget *parent)
 
 FolderViewer::~FolderViewer()
 {
+    if (m_worker) {
+        disconnect(m_worker.data(), nullptr, nullptr, nullptr);
+        m_worker->cancelAndWait();
+        delete m_worker.data();
+        m_worker = nullptr;
+    }
+    for (const QPointer<ThumbnailWorker> &retiring : std::as_const(m_retiringWorkers)) {
+        if (retiring) {
+            retiring->cancelAndWait();
+        }
+    }
+    m_retiringWorkers.clear();
     clear();
 }
 
@@ -610,8 +644,8 @@ void FolderViewer::setupUi()
     m_topBar->setFixedHeight(44);
 
     QHBoxLayout *topLayout = new QHBoxLayout(m_topBar);
-    topLayout->setContentsMargins(18, 8, 18, 4);
-    topLayout->setSpacing(8);
+    topLayout->setContentsMargins(12, 8, 12, 4);
+    topLayout->setSpacing(6);
 
     m_btnUp = new QPushButton(tr("↑ Up"), m_topBar);
     m_btnUp->setCursor(Qt::PointingHandCursor);
@@ -663,6 +697,8 @@ void FolderViewer::setupUi()
     // Universal Multi-Format Category Filter
     m_comboCategoryFilter = new QComboBox(m_topBar);
     m_comboCategoryFilter->setView(new QListView(m_comboCategoryFilter));
+    m_comboCategoryFilter->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_comboCategoryFilter->setMinimumContentsLength(10);
     m_comboCategoryFilter->addItem(tr("All Types"), 0);
     m_comboCategoryFilter->addItem(tr("Documents (PDF / Office)"), 1);
     m_comboCategoryFilter->addItem(tr("Text && Code"), 2);
@@ -670,7 +706,8 @@ void FolderViewer::setupUi()
     m_comboCategoryFilter->addItem(tr("Audio && Video"), 4);
     m_comboCategoryFilter->addItem(tr("Archives"), 5);
     m_comboCategoryFilter->setFixedHeight(28);
-    m_comboCategoryFilter->setMinimumWidth(148);
+    m_comboCategoryFilter->setMinimumWidth(118);
+    m_comboCategoryFilter->setMaximumWidth(185);
     m_comboCategoryFilter->setToolTip(tr("Filter gallery by file category"));
     connect(m_comboCategoryFilter, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int) { applyCombinedFilter(); });
@@ -681,13 +718,14 @@ void FolderViewer::setupUi()
     m_filterEdit->setPlaceholderText(tr("Filter name, >10MB, or content..."));
     m_filterEdit->setClearButtonEnabled(true);
     m_filterEdit->setFixedHeight(28);
-    m_filterEdit->setFixedWidth(220);
+    m_filterEdit->setMinimumWidth(130);
+    m_filterEdit->setMaximumWidth(220);
     m_filterEdit->addAction(
         VectorIcons::createUiIcon(VectorIcons::UiIcon::Search, QColor("#64748b"), 15),
         QLineEdit::LeadingPosition
     );
     connect(m_filterEdit, &QLineEdit::textChanged, this, &FolderViewer::onFilterTextChanged);
-    topLayout->addWidget(m_filterEdit, 0, Qt::AlignVCenter);
+    topLayout->addWidget(m_filterEdit, 1, Qt::AlignVCenter);
 
     // Deep Content Filter Toggle (searches inside text, PDFs, archives, and EXIF asynchronously)
     m_btnDeepFilter = new QPushButton(tr("Deep"), m_topBar);
@@ -732,7 +770,8 @@ void FolderViewer::setupUi()
         if (item) {
             m_listWidget->setCurrentItem(item);
         }
-        emit itemContextMenuRequested(m_listWidget->mapToGlobal(pos), selectedFilePath());
+        QWidget *vp = m_listWidget->viewport();
+        emit itemContextMenuRequested(vp ? vp->mapToGlobal(pos) : m_listWidget->mapToGlobal(pos), selectedFilePath());
     });
 
     mainLayout->addWidget(m_listWidget, 1);
@@ -908,6 +947,7 @@ bool FolderViewer::loadFolder(const QString &folderPath, bool forceReload)
         if (m_folderScrollPositions.contains(canonical) && m_listWidget->verticalScrollBar()) {
             m_listWidget->verticalScrollBar()->setValue(m_folderScrollPositions.value(canonical));
         }
+        emit folderLoaded(m_currentFolder, m_itemCount, m_totalSize);
         return true;
     }
 
@@ -918,6 +958,7 @@ bool FolderViewer::loadFolder(const QString &folderPath, bool forceReload)
 
     clear();
 
+    m_galleryDirtyInEditMode = false;
     m_currentFolder = canonical;
 
     // Check if parent directory exists
@@ -987,6 +1028,25 @@ bool FolderViewer::loadFolder(const QString &folderPath, bool forceReload)
     }
 
     // 2. Add Files
+    // Use fast extension-only categorization to avoid opening/reading extensionless binaries on the GUI thread
+    auto categorizeFileFast = [](const QFileInfo &fi) -> FileCategory {
+        const QString ext = fi.suffix().toLower();
+        if (!ext.isEmpty()) {
+            return PluginManager::categorizeFile(fi.absoluteFilePath());
+        }
+        if (isPreviewableTextFile(ext, fi.fileName())) {
+            return FileCategory::Text;
+        }
+        static QMimeDatabase mimeDb;
+        const QMimeType mime = mimeDb.mimeTypeForFile(fi.fileName(), QMimeDatabase::MatchExtension);
+        const QString mimeName = mime.name();
+        if (mimeName.startsWith(QLatin1String("text/"))) return FileCategory::Text;
+        if (mimeName.startsWith(QLatin1String("image/"))) return FileCategory::Image;
+        if (mimeName.startsWith(QLatin1String("video/")) || mimeName.startsWith(QLatin1String("audio/"))) return FileCategory::Media;
+        if (mimeName == QLatin1String("application/pdf")) return FileCategory::Pdf;
+        return FileCategory::Unknown;
+    };
+
     for (const QFileInfo &fInfo : files) {
         QListWidgetItem *item = new QListWidgetItem();
         item->setText(fInfo.fileName());
@@ -994,7 +1054,7 @@ bool FolderViewer::loadFolder(const QString &folderPath, bool forceReload)
         item->setData(Qt::UserRole, fInfo.absoluteFilePath());
         item->setData(Qt::UserRole + 1, false); // isDir
         item->setData(Qt::UserRole + 3, formatSize(fInfo.size())); // Sub-label
-        item->setData(Qt::UserRole + 4, static_cast<int>(PluginManager::categorizeFile(fInfo.absoluteFilePath())));
+        item->setData(Qt::UserRole + 4, static_cast<int>(categorizeFileFast(fInfo)));
         item->setData(Qt::UserRole + 5, fInfo.size());
         item->setToolTip(QString("📄 %1 (%2)\n%3").arg(fInfo.fileName(), formatSize(fInfo.size()), fInfo.absoluteFilePath()));
         m_listWidget->addItem(item);
@@ -1015,7 +1075,7 @@ bool FolderViewer::loadFolder(const QString &folderPath, bool forceReload)
     m_deepMatchedPaths.clear();
     m_hasDeepResults = false;
 
-    if (m_studioWidget) {
+    if (m_studioWidget && m_isEditMode) {
         m_studioWidget->setTargetFolder(m_currentFolder);
     }
 
@@ -1029,9 +1089,10 @@ bool FolderViewer::loadFolder(const QString &folderPath, bool forceReload)
         .arg(m_itemCount)
         .arg(formatSize(m_totalSize)));
 
-    // Launch async thumbnail worker guarded by current folder load generation
+    // Launch async thumbnail worker guarded by current folder load generation.
+    // Owned directly by FolderViewer and deterministically destroyed in clear() (no deleteLater race).
     if (!asyncThumbnailCandidates.isEmpty()) {
-        ThumbnailWorker *worker = new ThumbnailWorker(asyncThumbnailCandidates);
+        ThumbnailWorker *worker = new ThumbnailWorker(asyncThumbnailCandidates, this);
         m_worker = worker;
         const quint64 gen = m_loadGeneration;
         connect(worker, &ThumbnailWorker::thumbnailReady, this,
@@ -1040,7 +1101,6 @@ bool FolderViewer::loadFolder(const QString &folderPath, bool forceReload)
                         onThumbnailReady(path, img);
                     }
                 });
-        connect(worker, &ThumbnailWorker::finished, worker, &QObject::deleteLater);
         worker->start();
     }
 
@@ -1069,9 +1129,9 @@ void FolderViewer::onThumbnailReady(const QString &filePath, const QImage &image
     QListWidgetItem *item = m_pathToItem.value(filePath, nullptr);
     if (!item) return;
 
-    // Pre-scale thumbnail to exact delegate thumbArea size (134x94) once to eliminate per-frame scaling in paint()
+    // Pre-scale thumbnail to exact delegate thumbArea size (124x94) once to eliminate per-frame scaling in paint()
     QPixmap fullPixmap = QPixmap::fromImage(image);
-    QPixmap cardPixmap = fullPixmap.scaled(134, 94, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QPixmap cardPixmap = fullPixmap.scaled(124, 94, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     item->setData(Qt::UserRole + 2, cardPixmap);
     m_listWidget->update(m_listWidget->visualItemRect(item));
 }
@@ -1117,7 +1177,29 @@ QStringList FolderViewer::visibleFilePaths() const
 
 void FolderViewer::notifyStudioFileRemoved(const QString &filePath)
 {
-    if (m_studioWidget && !filePath.isEmpty()) {
+    if (filePath.isEmpty()) return;
+
+    // Also prune the deleted file from the cached gallery grid so returning from preview never shows ghost cards
+    if (m_listWidget) {
+        if (QListWidgetItem *item = lookupItemByPath(m_pathToItem, filePath)) {
+            const QString storedPath = item->data(Qt::UserRole).toString();
+            const qint64 removedSize = item->data(Qt::UserRole + 5).toLongLong();
+            m_pathToItem.remove(storedPath);
+            m_pathToItem.remove(filePath);
+            m_deepMatchedPaths.remove(storedPath);
+            const int row = m_listWidget->row(item);
+            if (row >= 0) {
+                delete m_listWidget->takeItem(row);
+            }
+            m_itemCount = qMax(0, m_itemCount - 1);
+            m_totalSize = qMax<qint64>(0, m_totalSize - removedSize);
+            if (m_listWidget->count() == 0 && m_btnTrash) {
+                m_btnTrash->setEnabled(false);
+            }
+        }
+    }
+
+    if (m_studioWidget) {
         m_studioWidget->notifyFileRemoved(filePath);
     }
 }
@@ -1156,20 +1238,33 @@ void FolderViewer::keyPressEvent(QKeyEvent *event)
 void FolderViewer::clear()
 {
     ++m_loadGeneration;
-    m_deepFilterGeneration.fetch_add(1, std::memory_order_relaxed);
+    m_deepFilterGeneration->fetch_add(1, std::memory_order_relaxed);
     if (m_deepFilterTimer) m_deepFilterTimer->stop();
     m_deepMatchedPaths.clear();
     m_hasDeepResults = false;
     m_cardHiddenForTransition.clear();
-    if (m_studioWidget) {
+    if (m_studioWidget && !m_isEditMode) {
         m_studioWidget->cancelActiveOperations();
     }
     if (m_worker) {
-        disconnect(m_worker.data(), nullptr, nullptr, nullptr);
-        m_worker->cancelAndWait();
-        delete m_worker.data();
+        ThumbnailWorker *oldWorker = m_worker.data();
         m_worker = nullptr;
+        disconnect(oldWorker, nullptr, nullptr, nullptr);
+        oldWorker->cancel();
+        // Detach and self-delete once the current file finishes so navigating folders
+        // never blocks the UI thread on slow PDF/image decodes.
+        oldWorker->setParent(nullptr);
+        connect(oldWorker, &QThread::finished, oldWorker, &QObject::deleteLater);
+        if (!oldWorker->isRunning()) {
+            oldWorker->deleteLater();
+        } else {
+            m_retiringWorkers.removeIf([](const QPointer<ThumbnailWorker> &w) { return w.isNull(); });
+            m_retiringWorkers.append(oldWorker);
+        }
     }
+    // Clear m_currentFolder BEFORE m_listWidget->clear() so the scrollbar reset signal
+    // valueChanged(0) does not overwrite the saved scroll position in m_folderScrollPositions.
+    m_currentFolder.clear();
     m_pathToItem.clear();
     m_listWidget->clear();
     m_itemCount = 0;
@@ -1180,7 +1275,7 @@ QString FolderViewer::formatSize(qint64 bytes) const
 {
     if (bytes < 1024) return QString("%1 B").arg(bytes);
     if (bytes < 1024 * 1024) return QString("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
-    if (bytes < 1024 * 1024 * 1024) return QString("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 1);
+    if (bytes < 1024LL * 1024 * 1024) return QString("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 1);
     return QString("%1 GB").arg(bytes / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
 }
 
@@ -1521,6 +1616,7 @@ bool deepContentMatchesFile(const QString &path, FileCategory cat, const QString
                 archive_read_data_skip(a);
             }
         }
+        archive_read_close(a);
         archive_read_free(a);
         return matched;
     }
@@ -1549,7 +1645,7 @@ bool deepContentMatchesFile(const QString &path, FileCategory cat, const QString
 
 void FolderViewer::onFilterTextChanged(const QString & /*text*/)
 {
-    m_deepFilterGeneration.fetch_add(1, std::memory_order_relaxed);
+    m_deepFilterGeneration->fetch_add(1, std::memory_order_relaxed);
     m_deepMatchedPaths.clear();
     m_hasDeepResults = false;
     applyCombinedFilter();
@@ -1628,7 +1724,7 @@ void FolderViewer::triggerAsyncDeepFilter()
     const QString query = m_filterEdit->text().trimmed();
     if (query.isEmpty()) return;
 
-    const quint64 gen = m_deepFilterGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
+    const quint64 gen = m_deepFilterGeneration->fetch_add(1, std::memory_order_relaxed) + 1;
     const QString needleLower = query.toLower();
 
     struct Candidate {
@@ -1650,19 +1746,24 @@ void FolderViewer::triggerAsyncDeepFilter()
 
     if (candidates.isEmpty()) return;
 
+    // Capture the atomic generation via shared_ptr so the pool thread never dereferences QPointer off the GUI thread
+    std::shared_ptr<std::atomic<quint64>> genPtr = m_deepFilterGeneration;
     QPointer<FolderViewer> self(this);
-    QThreadPool::globalInstance()->start([self, gen, needleLower, candidates]() {
+    QThreadPool::globalInstance()->start([self, genPtr, gen, needleLower, candidates]() {
         QSet<QString> matched;
         for (const Candidate &c : candidates) {
-            if (!self || self->m_deepFilterGeneration.load(std::memory_order_relaxed) != gen) {
+            if (genPtr->load(std::memory_order_relaxed) != gen) {
                 return;
             }
             if (deepContentMatchesFile(c.path, c.cat, needleLower)) {
                 matched.insert(c.path);
             }
         }
-        QMetaObject::invokeMethod(self, [self, gen, matched]() {
-            if (!self || self->m_deepFilterGeneration.load(std::memory_order_relaxed) != gen) return;
+        if (genPtr->load(std::memory_order_relaxed) != gen) {
+            return;
+        }
+        QMetaObject::invokeMethod(self, [self, genPtr, gen, matched]() {
+            if (!self || genPtr->load(std::memory_order_relaxed) != gen) return;
             self->m_deepMatchedPaths = matched;
             self->m_hasDeepResults = true;
             self->applyCombinedFilter();
@@ -1682,13 +1783,21 @@ void FolderViewer::ensureStudioWidget()
         m_studioWidget = plugin->createStudioWidget(m_currentFolder, m_studioContainer);
         if (m_studioWidget) {
             m_studioWidget->setOnFolderModified([this]() {
-                if (!m_currentFolder.isEmpty()) {
+                if (m_currentFolder.isEmpty()) return;
+                if (m_isEditMode) {
+                    m_galleryDirtyInEditMode = true;
+                } else {
                     loadFolder(m_currentFolder, true);
                 }
             });
             m_studioWidget->setOnPreviewFileRequested([this](const QString &path, const QStringList &contextFiles) {
                 if (!path.isEmpty()) {
                     emit filePreviewRequested(path, contextFiles);
+                }
+            });
+            m_studioWidget->setOnOpenFolderRequested([this](const QString &targetFolder) {
+                if (!targetFolder.isEmpty() && QDir(targetFolder).exists()) {
+                    emit studioOpenFolderRequested(targetFolder);
                 }
             });
             m_studioWidget->setActiveTool(static_cast<FolderStudioTool>(qBound(0, m_activeStudioTool, 3)));
@@ -1717,7 +1826,7 @@ void FolderViewer::ensureStudioWidget()
     m_lblStudioFallback->show();
 }
 
-void FolderViewer::setEditMode(bool editMode)
+void FolderViewer::setEditMode(bool editMode, bool suppressGalleryReload)
 {
     m_isEditMode = editMode;
     if (!m_viewStack) return;
@@ -1735,6 +1844,10 @@ void FolderViewer::setEditMode(bool editMode)
             m_studioWidget->cancelActiveOperations();
         }
         m_viewStack->setCurrentIndex(0);
+        if (m_galleryDirtyInEditMode && !suppressGalleryReload && !m_currentFolder.isEmpty()) {
+            m_galleryDirtyInEditMode = false;
+            loadFolder(m_currentFolder, true);
+        }
     }
 }
 

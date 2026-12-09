@@ -953,11 +953,11 @@ void FirstRunWizard::selectCompilationTier(int tier)
 
     if (m_lblTierDesc) {
         if (tier == 0) {
-            m_lblTierDesc->setText(tr("🔒 Richiede permessi di amministratore (sudo) per installare i pacchetti di sistema."));
+            m_lblTierDesc->setText(tr("🔒 Requires administrator privileges (sudo) to install system packages."));
         } else if (tier == 1) {
-            m_lblTierDesc->setText(tr("✨ Non tocca il sistema e non chiede password (tutto nella tua Home)."));
+            m_lblTierDesc->setText(tr("✨ Leaves the system untouched and requires no password (everything stays in your Home folder)."));
         } else {
-            m_lblTierDesc->setText(tr("⚡ Compilazione nativa con istruzioni CPU avanzate — solo per PC potenti."));
+            m_lblTierDesc->setText(tr("⚡ Native compilation with advanced CPU instructions — recommended for fast PCs."));
         }
     }
 }
@@ -997,7 +997,9 @@ QStringList FirstRunWizard::pendingBuildComponents() const
                     pendingBuild.append(comp);
                 }
             } else if (comp == QLatin1String("libarchive")) {
+                // Check standard, lib64, and Debian/Ubuntu multiarch user-space library paths
                 if (!QFile::exists(home + QStringLiteral("/.local/lib/libarchive.so")) &&
+                    !QFile::exists(home + QStringLiteral("/.local/lib/x86_64-linux-gnu/libarchive.so")) &&
                     !QFile::exists(home + QStringLiteral("/.local/lib64/libarchive.so"))) {
                     pendingBuild.append(comp);
                 }

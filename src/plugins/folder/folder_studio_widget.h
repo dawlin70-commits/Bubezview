@@ -15,6 +15,7 @@
 #include "folder_studio_engine.h"
 
 #include <QStackedWidget>
+#include <QHBoxLayout>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QScrollArea>
@@ -31,6 +32,7 @@
 #include <QMultiHash>
 #include <QPixmap>
 #include <QPointer>
+#include <QTimer>
 #include <QVector>
 #include <atomic>
 #include <cstdint>
@@ -38,6 +40,8 @@
 
 class StudioFileCard;
 class StudioFlowLayout;
+class StudioDuplicatesGallery;
+class FolderOrganizeWizard;
 
 /**
  * @class FolderStudioWidget
@@ -76,6 +80,9 @@ public:
     /** @copydoc IFolderStudioWidget::notifyFileRemoved */
     void notifyFileRemoved(const QString &filePath) override;
 
+    /** @copydoc IFolderStudioWidget::setOnOpenFolderRequested */
+    void setOnOpenFolderRequested(std::function<void(const QString &)> cb) override;
+
 private:
     void setupUi();
     QWidget *buildDuplicatesPage();
@@ -91,6 +98,7 @@ private:
 
     void startRecoveryScan();
     void populateRecoveryGallery(const QList<RecoveryItem> &items);
+    void appendNextRecoveryBatch();
     void clearRecoveryGallery();
     void applyRecoveryRenames();
     void trashRecoveryJunkAndCorrupt();
@@ -99,13 +107,13 @@ private:
     void requestThumbnailsForPaths(const QStringList &paths);
     void applyThumbnailToCards(const QString &filePath, const QPixmap &pixmap);
 
-    void startOrganizePreview();
-    void populateOrganizeTable(const QList<MovePlanItem> &plan);
-    void applyOrganizePlan();
-
+    void scheduleBatchRenamePreview();
     void startBatchRenamePreview();
     void populateBatchRenameTable(const QList<MovePlanItem> &plan);
     void applyBatchRenamePlan();
+    void updateRenameModeUi();
+    void updateRenameTokenChips();
+    void setAllRenameRowsChecked(bool checked);
 
     void startCleanupScan();
     void populateCleanupTable(const QList<CleanupItem> &items);
@@ -117,14 +125,20 @@ private:
     QString relativeDisplayPath(const QString &fullPath) const;
 
     QString m_currentFolder;
-    FolderStudioTool m_activeTool = FolderStudioTool::Duplicates;
+    FolderStudioTool m_activeTool = FolderStudioTool::TreeOrganizer;
     std::shared_ptr<std::atomic<bool>> m_aliveFlag;
     std::shared_ptr<std::atomic<bool>> m_cancelFlag;
+    std::shared_ptr<std::atomic<bool>> m_renameCancelFlag;
     std::shared_ptr<std::atomic<uint64_t>> m_thumbGeneration;
     bool m_isBusy = false;
+    bool m_previewLaunchInProgress = false;
+    bool m_previewSessionActive = false;
+    bool m_needsWizardResetOnReenter = false;
+    bool m_organizeThumbsDirty = false;
 
     std::function<void()> m_onFolderModified;
     std::function<void(const QString &, const QStringList &)> m_onPreviewFileRequested;
+    std::function<void(const QString &)> m_onOpenFolderRequested;
 
     // Shared thumbnail cache & active visual card registry
     QHash<QString, QPixmap> m_thumbCache;
@@ -138,8 +152,10 @@ private:
     QPushButton *m_btnCancelScan = nullptr;
 
     QStackedWidget *m_stack = nullptr;
+    QFrame *m_restrictedCard = nullptr;
+    QLabel *m_lblRestrictedReason = nullptr;
 
-    // Page 0: Duplicates (Grouped visual thumbnail cards)
+    // Page 0: Duplicates (Shared grouped visual thumbnail gallery)
     QCheckBox *m_chkDupExact = nullptr;
     QCheckBox *m_chkDupDocs = nullptr;
     QCheckBox *m_chkDupMedia = nullptr;
@@ -150,48 +166,66 @@ private:
     QLabel *m_lblImgSimVal = nullptr;
     QPushButton *m_btnDupScan = nullptr;
     QPushButton *m_btnDupTrash = nullptr;
-    QScrollArea *m_dupScrollArea = nullptr;
-    QWidget *m_dupContainer = nullptr;
-    QLabel *m_lblDupEmpty = nullptr;
-    QList<DuplicateGroup> m_duplicateGroups;
-    QVector<QPointer<StudioFileCard>> m_dupCards;
+    StudioDuplicatesGallery *m_dupGallery = nullptr;
 
-    // Page 1: Recovery (PhotoRec / TestDisk visual thumbnail cards)
+    // Page 1: Folder Integrity Verification (actionable user files only)
     QCheckBox *m_chkRecRecursive = nullptr;
-    QSpinBox *m_spinJunkKb = nullptr;
     QPushButton *m_btnRecScan = nullptr;
     QPushButton *m_btnRecFix = nullptr;
     QPushButton *m_btnRecTrash = nullptr;
     QPushButton *m_btnRecUndo = nullptr;
-    QLabel *m_lblRecSummary = nullptr;
     QScrollArea *m_recScrollArea = nullptr;
     QWidget *m_recContainer = nullptr;
     StudioFlowLayout *m_recFlowLayout = nullptr;
     QLabel *m_lblRecEmpty = nullptr;
     QList<RecoveryItem> m_recoveryItems;
+    QList<RecoveryItem> m_recActionableItems;
     QVector<QPointer<StudioFileCard>> m_recCards;
+    int m_recRenderedCount = 0;
+    QPushButton *m_btnRecLoadMore = nullptr;
+    int m_lastAppliedThemePreset = -1;
 
-    // Page 2: Tree Organizer
-    QComboBox *m_comboOrgMode = nullptr;
-    QCheckBox *m_chkOrgRecursive = nullptr;
-    QPushButton *m_btnOrgPreview = nullptr;
-    QPushButton *m_btnOrgApply = nullptr;
-    QPushButton *m_btnOrgUndo = nullptr;
-    QLabel *m_lblOrgSummary = nullptr;
-    QTableWidget *m_tableOrganize = nullptr;
-    QList<MovePlanItem> m_organizePlan;
+    // Page 2: Guided Tree Organizer Wizard
+    FolderOrganizeWizard *m_organizeWizard = nullptr;
 
-    // Page 3: Batch Tools (Rename + Cleanup)
+    // Page 3: Batch Tools (Smart Batch Rename)
     QTabWidget *m_batchTabs = nullptr;
-    QLineEdit *m_editRenamePattern = nullptr;
+    QComboBox *m_comboRenameCategory = nullptr;
+    QComboBox *m_comboRenameMode = nullptr;
+    QCheckBox *m_chkRenameRecursive = nullptr;
+    QStackedWidget *m_renameModeStack = nullptr;
+
+    // Mode 0: Name + Number / Date
+    QLineEdit *m_editRenameBaseName = nullptr;
+    QComboBox *m_comboRenameSep = nullptr;
+    QComboBox *m_comboRenameNumber = nullptr;
+    QComboBox *m_comboRenameDatePos = nullptr;
+    QComboBox *m_comboRenameDateSrc = nullptr;
+
+    // Mode 1: Add Date
+    QComboBox *m_comboAddDatePos = nullptr;
+    QComboBox *m_comboAddDateSep = nullptr;
+    QComboBox *m_comboAddDateSrc = nullptr;
+
+    // Mode 2: Find & Replace
     QLineEdit *m_editRenameFind = nullptr;
     QLineEdit *m_editRenameReplace = nullptr;
     QCheckBox *m_chkRenameRegex = nullptr;
-    QCheckBox *m_chkRenameRecursive = nullptr;
-    QPushButton *m_btnRenamePreview = nullptr;
+
+    // Mode 3: Format Case
+    QComboBox *m_comboRenameCase = nullptr;
+
+    // Mode 4: Custom Pattern
+    QLineEdit *m_editRenamePattern = nullptr;
+    QHBoxLayout *m_renameChipRow = nullptr;
+    QWidget *m_renameChipContainer = nullptr;
+
+    QPushButton *m_btnRenameSelectAll = nullptr;
+    QPushButton *m_btnRenameDeselectAll = nullptr;
     QPushButton *m_btnRenameApply = nullptr;
     QPushButton *m_btnRenameUndo = nullptr;
     QTableWidget *m_tableRename = nullptr;
+    QTimer *m_renameDebounceTimer = nullptr;
     QList<MovePlanItem> m_renamePlan;
 
     QCheckBox *m_chkCleanRecursive = nullptr;
