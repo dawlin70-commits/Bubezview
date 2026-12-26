@@ -162,7 +162,9 @@ public:
      * @param groups Duplicate/equivalent groups to render.
      * @param emptyText Optional message shown when @p groups is empty.
      */
-    void setGroups(const QList<DuplicateGroup> &groups, const QString &emptyText = QString());
+    void setGroups(const QList<DuplicateGroup> &groups,
+                   const QString &emptyText = QString(),
+                   bool autoCheckFuzzy = false);
 
     /** @brief Clears all rendered group cards and displays @p emptyText. */
     void clear(const QString &emptyText = QString());

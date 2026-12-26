@@ -57,6 +57,7 @@ void MinimalHeaderBar::setupUi()
     m_primaryBar = new QWidget(this);
     m_primaryBar->setFixedHeight(54);
     auto *mainLayout = new QHBoxLayout(m_primaryBar);
+    m_primaryLayout = mainLayout;
     mainLayout->setContentsMargins(16, 0, 16, 0);
     mainLayout->setSpacing(10);
 
@@ -65,6 +66,7 @@ void MinimalHeaderBar::setupUi()
     // =========================================================================
     m_windowControlsWidget = new QWidget(m_primaryBar);
     auto *ctrlsLayout = new QHBoxLayout(m_windowControlsWidget);
+    m_windowControlsLayout = ctrlsLayout;
     ctrlsLayout->setContentsMargins(0, 0, 4, 0);
     ctrlsLayout->setSpacing(10);
 
@@ -860,6 +862,7 @@ void MinimalHeaderBar::setEditMode(bool editMode)
         updateHeaderGeometry();
 
         if (m_windowControlsWidget) m_windowControlsWidget->setVisible(m_windowControlsVisible);
+        if (m_btnClose) m_btnClose->setVisible(m_windowControlsVisible);
         if (m_navIslandFrame) m_navIslandFrame->show();
         if (m_btnPrev) m_btnPrev->setVisible(!m_rawTitle.isEmpty());
         if (m_btnNext) m_btnNext->setVisible(!m_rawTitle.isEmpty());
@@ -906,6 +909,7 @@ void MinimalHeaderBar::setEditMode(bool editMode)
         updateHeaderGeometry();
 
         if (m_windowControlsWidget) m_windowControlsWidget->hide();
+        if (m_btnClose) m_btnClose->hide();
         if (m_editLeftWidget) m_editLeftWidget->show();
 
         if (m_btnSearch) m_btnSearch->hide();
@@ -945,6 +949,7 @@ void MinimalHeaderBar::setPageOrganizerMode(bool active)
         updateHeaderGeometry();
 
         if (m_windowControlsWidget) m_windowControlsWidget->setVisible(m_windowControlsVisible);
+        if (m_btnClose) m_btnClose->setVisible(m_windowControlsVisible);
         if (m_navIslandFrame) m_navIslandFrame->hide();
         if (m_editLeftWidget) {
             m_editLeftWidget->show();
@@ -1490,6 +1495,22 @@ void MinimalHeaderBar::applyThemePreset(ThemePreset preset)
     update();
 }
 
+void MinimalHeaderBar::updateCloseButtonPosition()
+{
+    if (!m_btnClose || !m_primaryLayout || !m_windowControlsLayout) return;
+    m_windowControlsLayout->removeWidget(m_btnClose);
+    m_primaryLayout->removeWidget(m_btnClose);
+
+    if (ThemeManager::closeButtonPosition() == CloseButtonPosition::Left) {
+        m_btnClose->setParent(m_windowControlsWidget);
+        m_windowControlsLayout->insertWidget(0, m_btnClose, 0, Qt::AlignVCenter);
+    } else {
+        m_btnClose->setParent(m_primaryBar);
+        m_primaryLayout->addWidget(m_btnClose, 0, Qt::AlignVCenter);
+    }
+    m_btnClose->setVisible(!m_editMode && (m_windowControlsVisible || m_studioPreviewMode));
+}
+
 void MinimalHeaderBar::updateButtonStyles()
 {
     const bool isLight = (m_currentPreset == ThemePreset::ModernLight || m_currentPreset == ThemePreset::BreezeLight);
@@ -1672,6 +1693,7 @@ void MinimalHeaderBar::updateButtonStyles()
         m_btnClose->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Close, getIconColor(VectorIcons::UiIcon::Close), closeIconSz));
         m_btnClose->setStyleSheet(closeBtnStyle);
     }
+    updateCloseButtonPosition();
 
     // 5. Left Navigation Island Buttons (< | > | Gallery)
     if (m_btnPrev) {

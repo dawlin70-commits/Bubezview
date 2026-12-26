@@ -42,6 +42,15 @@ enum class IconStyle {
 };
 
 /**
+ * @enum CloseButtonPosition
+ * @brief Controls which side of window and dialog headers hosts the Close button.
+ */
+enum class CloseButtonPosition {
+    Right = 0, ///< Standard KDE/Windows/GNOME right-aligned Close button
+    Left  = 1  ///< macOS-style left-aligned Close button
+};
+
+/**
  * @brief Manages application-wide theme presets, transition styles, and user preferences.
  * Persists configuration using QSettings under standard system config locations.
  */
@@ -189,6 +198,18 @@ public:
      * @param style Target IconStyle.
      */
     static void setIconStyle(IconStyle style);
+
+    /**
+     * @brief Gets the configured Close button position (Right or Left) for headers and dialogs.
+     * @return Active CloseButtonPosition (default Right).
+     */
+    static CloseButtonPosition closeButtonPosition();
+
+    /**
+     * @brief Saves the preferred Close button position (Right or Left).
+     * @param pos Target CloseButtonPosition.
+     */
+    static void setCloseButtonPosition(CloseButtonPosition pos);
 
     /**
      * @brief Checks if background LibreOffice conversion is enabled for rich office previews.

@@ -19,6 +19,8 @@
 #include <QVector>
 #include <QList>
 
+class QHBoxLayout;
+
 /**
  * @class FolderSavePlannerPage
  * @brief Two-column save planner widget (left: save options, right: live destination tree schema).
@@ -50,6 +52,12 @@ public:
                    const QString &suggestedNewFolderName,
                    int totalCategoryFiles = 0);
 
+    /**
+     * @brief Replaces the active record list and rebuilds the preview tree without resetting user-selected options.
+     * @param selectedRecords Updated records still remaining to be moved.
+     */
+    void updateRecordsPreservingSettings(const QVector<WizardFileRecord> &selectedRecords);
+
     /** @brief Returns the currently chosen base destination folder (remembered across batches). */
     QString baseDestinationFolder() const { return m_baseDestFolder; }
 
@@ -58,6 +66,19 @@ public:
 
     /** @brief Returns the effective top-level destination directory (base folder or base/customFolder). */
     QString effectiveRootDestination() const;
+
+    /**
+     * @brief Populates the shared Organize top bar with Save Planner controls.
+     * @param leftParent Parent widget for left-side buttons.
+     * @param leftLay Layout for left-side buttons (Back, Include All).
+     * @param rightParent Parent widget for right-side buttons.
+     * @param rightLay Layout for right-side buttons (Keep Here, Move Files).
+     */
+    void populateTopBar(QWidget *leftParent, QHBoxLayout *leftLay,
+                        QWidget *rightParent, QHBoxLayout *rightLay);
+
+    /** @brief Refreshes Duotone vector icons on top-bar controls to match the active theme. */
+    void updateThemeIcons();
 
 signals:
     /** @brief Emitted when the user clicks Back to return to file preparation. */

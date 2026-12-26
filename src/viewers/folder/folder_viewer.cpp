@@ -1243,7 +1243,7 @@ void FolderViewer::clear()
     m_deepMatchedPaths.clear();
     m_hasDeepResults = false;
     m_cardHiddenForTransition.clear();
-    if (m_studioWidget && !m_isEditMode) {
+    if (m_studioWidget) {
         m_studioWidget->cancelActiveOperations();
     }
     if (m_worker) {

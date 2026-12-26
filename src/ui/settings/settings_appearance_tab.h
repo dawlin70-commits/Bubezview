@@ -79,6 +79,7 @@ private slots:
     void onLanguageChanged(int index);
     void onScaleChanged(int index);
     void onIconStyleChanged(int index);
+    void onClosePositionChanged(int index);
 
 private:
     void setupUi();
@@ -98,4 +99,6 @@ private:
     QComboBox *m_comboScale = nullptr;
     QGroupBox *m_grpIconStyle = nullptr;
     QComboBox *m_comboIconStyle = nullptr;
+    QGroupBox *m_grpClosePos = nullptr;
+    QComboBox *m_comboClosePos = nullptr;
 };

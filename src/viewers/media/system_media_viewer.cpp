@@ -1270,17 +1270,19 @@ void SystemMediaViewer::openAudioTagDialog()
     }
 
     const bool wasPlaying = isPlaying();
+    const QString oldPath = m_currentFilePath;
     QString renamedPath;
+    bool siblingsUpdated = false;
     bool tagsUpdated = false;
 
     AudioTagDialog dlg(m_currentFilePath, m_audioSiblingFiles, this, false);
-    connect(&dlg, &AudioTagDialog::pathsRenamed, this, [this, &renamedPath](const QString &newCurrentPath, const QStringList &updatedSiblings) {
-        if (!newCurrentPath.isEmpty()) {
+    connect(&dlg, &AudioTagDialog::pathsRenamed, this, [this, oldPath, &renamedPath, &siblingsUpdated](const QString &newCurrentPath, const QStringList &updatedSiblings) {
+        if (!newCurrentPath.isEmpty() && newCurrentPath != oldPath) {
             renamedPath = newCurrentPath;
-            m_currentFilePath = newCurrentPath;
         }
         if (!updatedSiblings.isEmpty()) {
             m_audioSiblingFiles = updatedSiblings;
+            siblingsUpdated = true;
         }
     });
     connect(&dlg, &AudioTagDialog::tagsSaved, this, [&tagsUpdated]() {
@@ -1307,6 +1309,8 @@ void SystemMediaViewer::openAudioTagDialog()
         if (savedPos > 0) {
             requestSeek(savedPos, true);
         }
+    } else if (siblingsUpdated && m_tracklistDrawer && m_tracklistDrawer->isVisible()) {
+        updateTracklistDrawer();
     }
 }
 

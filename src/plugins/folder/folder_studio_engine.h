@@ -291,10 +291,30 @@ struct AudioGroupCluster {
     QString coverPath;                                ///< Folder cover image path if available
     bool hasEmbeddedCover = false;                    ///< True if at least one track has embedded artwork
     bool isCompilation = false;                       ///< True if compilation / multi-artist album
-    AudioHealthLevel tagHealth = AudioHealthLevel::Missing;   ///< Tag completeness health level
+    AudioHealthLevel tagHealth = AudioHealthLevel::Missing;   ///< Tag completeness & consistency health level
     QString tagHealthDetail;                          ///< Short human-readable tag status
-    AudioHealthLevel coverHealth = AudioHealthLevel::Missing; ///< Cover art availability health level
+    QStringList tagHealthNotes;                       ///< Detailed list of tag anomalies for tooltips
+    AudioHealthLevel coverHealth = AudioHealthLevel::Missing; ///< Cover art availability & quality health level
     QString coverHealthDetail;                        ///< Short human-readable cover status
+    AudioHealthLevel fileHealth = AudioHealthLevel::Good;     ///< Filenames, folder structure, format & CUE health level
+    QString fileHealthDetail;                         ///< Short human-readable files/folder status
+    QStringList fileHealthNotes;                      ///< Detailed list of file/folder anomalies for tooltips
+
+    // Structured Director diagnostic flags (single source of truth for AudioTagDialog & Auto-Fix)
+    bool cuePresent = false;                          ///< True when a single-image audio file is paired with a .cue sheet
+    bool cueValid = false;                            ///< True when the paired .cue passed AudioProcessor::validateCueSheet()
+    int cueTrackCount = 0;                            ///< Parsed track count inside cuePath
+    QString cuePath;                                  ///< Absolute path to the best matching .cue sheet (if cuePresent)
+    bool cueIsCompilation = false;                    ///< True when CUE performers indicate a Compilation (>=4 artists)
+    bool cueNeedsSupervision = false;                 ///< True when CUE performers indicate 2-3 artists needing supervision
+    QStringList cueWarnings;                          ///< Blocking CUE validation errors when cuePresent && !cueValid
+    bool needsArtistSupervision = false;              ///< True when 2-3 distinct artists exist without a dominant artist
+    bool needsCompilationTag = false;                 ///< True when >=4 distinct artists exist without Compilation flag
+    bool hasOutlierArtist = false;                    ///< True when 1+ tracks have an anomalous artist differing from the dominant one
+    bool hasYearIssue = false;                        ///< True when year is invalid, inconsistent, or mixed (Best Of)
+    bool hasTrackNumIssue = false;                    ///< True when track numbers are missing, duplicated, or have gaps
+    bool hasGenericFilenames = false;                 ///< True when generic/numeric filenames (01, Track 01...) were detected
+    bool hasFolderStructureIssue = false;             ///< True when folder name is generic or tracks are loose in scan root
     QStringList paths;                                ///< Ordered absolute track paths in this cluster
     QStringList extraFolderPaths;                     ///< Non-audio files living in sourceFolder (covers, booklet, cue/log, scans)
     int ungroupedAudioInFolder = 0;                   ///< Count of other audio files in sourceFolder NOT in this cluster
@@ -594,6 +614,23 @@ public:
      */
     static QVector<AudioGroupCluster> buildAudioFolderClusters(const QVector<WizardFileRecord> &records,
                                                                const QString &scanRoot);
+
+    /**
+     * @brief Evaluates unified 3-dot audio health (Tags, Cover, Files/Folder) for a cluster.
+     *
+     * Checks tag completeness & consistency (outlier/mixed artists, unmarked compilations,
+     * 2-3 artist supervision, inconsistent vs Best Of years, duplicate/missing track numbers,
+     * multi-disc missing Disc #, junk/mojibake values), cover art quality (embedded coverage,
+     * resolution >= 300px, square aspect ratio), and file/folder integrity (0-byte files,
+     * mixed audio formats, generic filenames, folder structure, and CUE validation).
+     *
+     * @param cluster Target AudioGroupCluster whose health fields are populated in place.
+     * @param records Track records belonging to @p cluster.
+     * @param scanRoot Canonical root folder being organized (for loose-root detection).
+     */
+    static void evaluateAudioGroupHealth(AudioGroupCluster &cluster,
+                                         const QVector<const WizardFileRecord *> &records,
+                                         const QString &scanRoot = QString());
 
     /**
      * @brief Lists all non-audio companion/extra files inside an audio album directory.

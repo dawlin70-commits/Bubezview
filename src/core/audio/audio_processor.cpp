@@ -11,6 +11,12 @@
 #include <QJsonArray>
 #include <QImage>
 #include <QRegularExpression>
+#include <QHash>
+#include <QSet>
+#include <QSettings>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QCoreApplication>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1007,6 +1013,193 @@ bool AudioProcessor::extractAudioFromVideo(const QString &videoPath,
     return (proc.exitCode() == 0 && QFileInfo::exists(outputPath));
 }
 
+namespace {
+
+quint32 readLe32Local(const char *p)
+{
+    const auto *u = reinterpret_cast<const uchar *>(p);
+    return static_cast<quint32>(u[0]) |
+           (static_cast<quint32>(u[1]) << 8) |
+           (static_cast<quint32>(u[2]) << 16) |
+           (static_cast<quint32>(u[3]) << 24);
+}
+
+void appendLe32Local(QByteArray &out, quint32 v)
+{
+    out.append(static_cast<char>(v & 0xFF));
+    out.append(static_cast<char>((v >> 8) & 0xFF));
+    out.append(static_cast<char>((v >> 16) & 0xFF));
+    out.append(static_cast<char>((v >> 24) & 0xFF));
+}
+
+bool writeApev2Metadata(const QString &filePath,
+                        const QString &tempOut,
+                        const AudioMetadata &metadata,
+                        const QString &coverImagePath,
+                        bool removeCover)
+{
+    QFile in(filePath);
+    if (!in.open(QIODevice::ReadOnly)) return false;
+
+    const qint64 fileSize = in.size();
+    qint64 audioEnd = fileSize;
+
+    // Check for trailing ID3v1 (128 bytes starting with "TAG")
+    qint64 apeFooterSearchEnd = fileSize;
+    if (fileSize >= 128 && in.seek(fileSize - 128)) {
+        if (in.read(3) == "TAG") {
+            apeFooterSearchEnd = fileSize - 128;
+            audioEnd = apeFooterSearchEnd;
+        }
+    }
+
+    // Parse and strip any existing trailing APEv2 tag block, preserving Cover Art (Front) if needed
+    QByteArray preservedCoverItem;
+    if (apeFooterSearchEnd >= 32 && in.seek(apeFooterSearchEnd - 32)) {
+        const QByteArray footer = in.read(32);
+        if (footer.size() == 32 && footer.startsWith("APETAGEX")) {
+            const quint32 version = readLe32Local(footer.constData() + 8);
+            const quint32 tagSize = readLe32Local(footer.constData() + 12);
+            const quint32 itemCount = readLe32Local(footer.constData() + 16);
+            const quint32 flags = readLe32Local(footer.constData() + 20);
+            const bool hasHeader = (flags & 0x80000000u) != 0;
+            const qint64 totalBlockBytes = static_cast<qint64>(tagSize) + (hasHeader ? 32 : 0);
+
+            if (version >= 1000 && tagSize >= 32 && totalBlockBytes <= apeFooterSearchEnd) {
+                const qint64 itemsStart = apeFooterSearchEnd - static_cast<qint64>(tagSize);
+                const qint64 itemsLen = static_cast<qint64>(tagSize) - 32;
+                audioEnd = apeFooterSearchEnd - totalBlockBytes;
+
+                if (!removeCover && coverImagePath.isEmpty() && itemsLen > 0 && itemsLen <= 25 * 1024 * 1024) {
+                    if (in.seek(itemsStart)) {
+                        const QByteArray oldItems = in.read(itemsLen);
+                        qint64 off = 0;
+                        for (quint32 i = 0; i < itemCount && off + 8 <= oldItems.size(); ++i) {
+                            const quint32 valSize = readLe32Local(oldItems.constData() + off);
+                            const quint32 itemFlags = readLe32Local(oldItems.constData() + off + 4);
+                            off += 8;
+                            const int nul = oldItems.indexOf('\0', static_cast<int>(off));
+                            if (nul < 0) break;
+                            const QByteArray key = oldItems.mid(static_cast<int>(off), nul - static_cast<int>(off));
+                            const qint64 valStart = nul + 1;
+                            if (valStart + static_cast<qint64>(valSize) > oldItems.size()) break;
+                            if (key.compare("Cover Art (Front)", Qt::CaseInsensitive) == 0 && (itemFlags & 0x06u) == 0x02u) {
+                                preservedCoverItem = oldItems.mid(static_cast<int>(valStart), static_cast<int>(valSize));
+                                break;
+                            }
+                            off = valStart + static_cast<qint64>(valSize);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    QByteArray itemsData;
+    quint32 outItemCount = 0;
+    auto addTextItem = [&](const QByteArray &key, const QString &val) {
+        const QString trimmed = val.trimmed();
+        if (trimmed.isEmpty()) return;
+        const QByteArray utf8 = trimmed.toUtf8();
+        appendLe32Local(itemsData, static_cast<quint32>(utf8.size()));
+        appendLe32Local(itemsData, 0u);
+        itemsData.append(key);
+        itemsData.append('\0');
+        itemsData.append(utf8);
+        ++outItemCount;
+    };
+
+    addTextItem("Title", metadata.title);
+    addTextItem("Artist", metadata.artist);
+    addTextItem("Album", metadata.album);
+    addTextItem("Album Artist", metadata.albumArtist);
+    addTextItem("Genre", metadata.genre);
+    const QString effDate = !metadata.date.isEmpty() ? metadata.date : metadata.year;
+    addTextItem("Year", effDate);
+    addTextItem("Track", metadata.trackNumber);
+    addTextItem("Disc", metadata.discNumber);
+    if (metadata.isCompilation) addTextItem("Compilation", QStringLiteral("1"));
+    addTextItem("Comment", metadata.comment);
+
+    if (!removeCover) {
+        QByteArray coverPayload;
+        if (!coverImagePath.isEmpty() && QFileInfo::exists(coverImagePath)) {
+            QFile cf(coverImagePath);
+            if (cf.open(QIODevice::ReadOnly)) {
+                const QByteArray imgBytes = cf.readAll();
+                if (!imgBytes.isEmpty()) {
+                    const QString ext = QFileInfo(coverImagePath).suffix().toLower();
+                    const QByteArray desc = (ext == QLatin1String("png")) ? QByteArray("cover.png") : QByteArray("cover.jpg");
+                    coverPayload = desc + '\0' + imgBytes;
+                }
+            }
+        } else if (!preservedCoverItem.isEmpty()) {
+            coverPayload = preservedCoverItem;
+        }
+        if (!coverPayload.isEmpty()) {
+            appendLe32Local(itemsData, static_cast<quint32>(coverPayload.size()));
+            appendLe32Local(itemsData, 2u); // Binary item
+            itemsData.append("Cover Art (Front)");
+            itemsData.append('\0');
+            itemsData.append(coverPayload);
+            ++outItemCount;
+        }
+    }
+
+    QFile out(tempOut);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+
+    // Copy raw audio bitstream up to audioEnd
+    if (!in.seek(0)) {
+        out.close();
+        QFile::remove(tempOut);
+        return false;
+    }
+    qint64 remaining = audioEnd;
+    QByteArray buf;
+    buf.resize(65536);
+    while (remaining > 0) {
+        const qint64 chunk = in.read(buf.data(), qMin<qint64>(buf.size(), remaining));
+        if (chunk <= 0 || out.write(buf.constData(), chunk) != chunk) {
+            out.close();
+            QFile::remove(tempOut);
+            return false;
+        }
+        remaining -= chunk;
+    }
+    in.close();
+
+    if (outItemCount > 0) {
+        const quint32 tagSize = static_cast<quint32>(itemsData.size() + 32);
+        auto buildHeaderOrFooter = [&](bool isHeader) -> QByteArray {
+            QByteArray b;
+            b.reserve(32);
+            b.append("APETAGEX", 8);
+            appendLe32Local(b, 2000u);
+            appendLe32Local(b, tagSize);
+            appendLe32Local(b, outItemCount);
+            appendLe32Local(b, isHeader ? (0x80000000u | 0x20000000u) : 0x80000000u);
+            b.append(8, '\0');
+            return b;
+        };
+        const QByteArray hdr = buildHeaderOrFooter(true);
+        const QByteArray ftr = buildHeaderOrFooter(false);
+        if (out.write(hdr) != hdr.size() ||
+            out.write(itemsData) != itemsData.size() ||
+            out.write(ftr) != ftr.size()) {
+            out.close();
+            QFile::remove(tempOut);
+            return false;
+        }
+    }
+
+    out.flush();
+    out.close();
+    return true;
+}
+
+} // namespace
+
 bool AudioProcessor::writeMetadata(const QString &filePath,
                                   const AudioMetadata &metadata,
                                   const QString &coverImagePath,
@@ -1019,6 +1212,7 @@ bool AudioProcessor::writeMetadata(const QString &filePath,
 
     QFileInfo fi(filePath);
     QString ext = fi.suffix();
+    const QString extLower = ext.toLower();
     // Place the temporary file in the same directory on disk as the target file
     // (avoids filling /tmp RAM tmpfs on large files and allows atomic same-filesystem rename).
     QDir targetDir = fi.dir();
@@ -1033,11 +1227,50 @@ bool AudioProcessor::writeMetadata(const QString &filePath,
         }
     }
 
-    bool embeddingCover = (!coverImagePath.isEmpty() && QFileInfo::exists(coverImagePath));
+    // FFmpeg has no muxer for Musepack (.mpc); write a clean APEv2 tag block natively in C++.
+    if (extLower == QLatin1String("mpc")) {
+        if (!writeApev2Metadata(filePath, tempOut, metadata, coverImagePath, removeCover)) {
+            QFile::remove(tempOut);
+            return false;
+        }
+        return atomicReplaceFile(tempOut, filePath);
+    }
+
+    // Containers whose FFmpeg muxers reject raw -c copy attached_pic video streams
+    static const QSet<QString> noEmbeddedCoverExts = {
+        QStringLiteral("wav"), QStringLiteral("ogg"), QStringLiteral("oga"),
+        QStringLiteral("opus"), QStringLiteral("ape"), QStringLiteral("wv")
+    };
+    const bool containerSupportsCover = !noEmbeddedCoverExts.contains(extLower);
+    bool embeddingCover = containerSupportsCover && !coverImagePath.isEmpty() && QFileInfo::exists(coverImagePath);
+
+    // Convert non-JPEG/PNG cover images (e.g. WebP/BMP) to temporary JPEG so MP3/M4A/FLAC muxers accept -c copy
+    QString effectiveCoverPath = coverImagePath;
+    QString convertedTempCover;
+    if (embeddingCover) {
+        const QString covExt = QFileInfo(coverImagePath).suffix().toLower();
+        if (covExt != QLatin1String("jpg") && covExt != QLatin1String("jpeg") && covExt != QLatin1String("png")) {
+            QImage img(coverImagePath);
+            if (!img.isNull()) {
+                QTemporaryFile tmpCov(QDir::tempPath() + QStringLiteral("/bubez_cov_XXXXXX.jpg"));
+                tmpCov.setAutoRemove(false);
+                if (tmpCov.open()) {
+                    const QString tmpCovPath = tmpCov.fileName();
+                    tmpCov.close();
+                    if (img.save(tmpCovPath, "JPG", 92)) {
+                        convertedTempCover = tmpCovPath;
+                        effectiveCoverPath = tmpCovPath;
+                    } else {
+                        QFile::remove(tmpCovPath);
+                    }
+                }
+            }
+        }
+    }
 
     // Probe existing embedded image stream count so replacing/removing one image preserves all others
     int existingVStreams = 0;
-    if (embeddingCover || (removeCover && targetCoverStreamIndex >= 0)) {
+    if (embeddingCover || (removeCover && containerSupportsCover && targetCoverStreamIndex >= 0)) {
         QProcess probe;
         probe.start("ffprobe", {
             "-v", "quiet",
@@ -1059,7 +1292,7 @@ bool AudioProcessor::writeMetadata(const QString &filePath,
     args << "-y" << "-i" << filePath;
 
     if (embeddingCover) {
-        args << "-i" << coverImagePath;
+        args << "-i" << effectiveCoverPath;
         args << "-map" << "0:a";
         int outVCount = 0;
         if (targetCoverStreamIndex == -2) {
@@ -1095,7 +1328,7 @@ bool AudioProcessor::writeMetadata(const QString &filePath,
         for (int j = 0; j < outVCount; ++j) {
             args << QStringLiteral("-disposition:v:%1").arg(j) << "attached_pic";
         }
-    } else if (removeCover) {
+    } else if (removeCover && containerSupportsCover) {
         if (targetCoverStreamIndex >= 0 && existingVStreams > 1 && targetCoverStreamIndex < existingVStreams) {
             // Remove ONLY the targeted embedded image stream, preserving all other embedded images
             args << "-map" << "0:a";
@@ -1117,25 +1350,45 @@ bool AudioProcessor::writeMetadata(const QString &filePath,
         args << "-map" << "0:a" << "-map" << "0:v?" << "-c" << "copy";
     }
 
-    // Metadata tags (always emit standard keys so clearing a field in the editor removes the tag)
-    args << "-metadata" << QString("title=%1").arg(metadata.title);
-    args << "-metadata" << QString("artist=%1").arg(metadata.artist);
-    args << "-metadata" << QString("album=%1").arg(metadata.album);
-    args << "-metadata" << QString("album_artist=%1").arg(metadata.albumArtist);
-    args << "-metadata" << QString("genre=%1").arg(metadata.genre);
+    // Metadata tags (always emit standard keys so clearing a field in the editor removes the tag).
+    // For OGG/Opus containers, Vorbis comments reside on stream 0:a:0, so emit -metadata:s:a:0 as well.
+    const bool isVorbisStreamContainer = (extLower == QLatin1String("ogg") ||
+                                          extLower == QLatin1String("oga") ||
+                                          extLower == QLatin1String("opus"));
+    auto addTag = [&](const QString &key, const QString &val) {
+        const QString kv = QStringLiteral("%1=%2").arg(key, val);
+        args << QStringLiteral("-metadata") << kv;
+        if (isVorbisStreamContainer) {
+            args << QStringLiteral("-metadata:s:a:0") << kv;
+        }
+    };
+
+    addTag(QStringLiteral("title"), metadata.title);
+    addTag(QStringLiteral("artist"), metadata.artist);
+    addTag(QStringLiteral("album"), metadata.album);
+    addTag(QStringLiteral("album_artist"), metadata.albumArtist);
+    // Clear legacy duplicate alias keys (e.g. "ALBUM ARTIST" with space or "ALBUMARTIST")
+    // so stale per-track values never coexist alongside the authoritative album_artist tag.
+    addTag(QStringLiteral("ALBUM ARTIST"), QString());
+    addTag(QStringLiteral("ALBUMARTIST"), QString());
+    addTag(QStringLiteral("genre"), metadata.genre);
     const QString effDate = !metadata.date.isEmpty() ? metadata.date : metadata.year;
     const QString effYear = !metadata.year.isEmpty() ? metadata.year : metadata.date.left(4);
-    args << "-metadata" << QString("date=%1").arg(effDate);
-    args << "-metadata" << QString("year=%1").arg(effYear);
-    args << "-metadata" << QString("track=%1").arg(metadata.trackNumber);
-    args << "-metadata" << QString("disc=%1").arg(metadata.discNumber);
-    args << "-metadata" << QString("compilation=%1").arg(metadata.isCompilation ? QStringLiteral("1") : QString());
-    args << "-metadata" << QString("comment=%1").arg(metadata.comment);
+    addTag(QStringLiteral("date"), effDate);
+    addTag(QStringLiteral("year"), effYear);
+    addTag(QStringLiteral("track"), metadata.trackNumber);
+    addTag(QStringLiteral("disc"), metadata.discNumber);
+    addTag(QStringLiteral("compilation"), metadata.isCompilation ? QStringLiteral("1") : QString());
+    addTag(QStringLiteral("comment"), metadata.comment);
 
     args << tempOut;
 
     proc.start("ffmpeg", args);
-    if (!proc.waitForFinished(30000) || proc.exitCode() != 0) {
+    const bool ok = proc.waitForFinished(30000) && proc.exitCode() == 0;
+    if (!convertedTempCover.isEmpty()) {
+        QFile::remove(convertedTempCover);
+    }
+    if (!ok) {
         QFile::remove(tempOut);
         return false;
     }
@@ -1167,19 +1420,39 @@ bool AudioProcessor::renameAudioFile(const QString &oldPath,
     QDir parentDir = fi.dir();
     QString targetPath = parentDir.filePath(cleanName);
 
-    if (QFileInfo(oldPath).canonicalFilePath() == QFileInfo(targetPath).canonicalFilePath()) {
-        // Same file on disk, nothing to change
+    if (fi.fileName() == cleanName) {
+        // Exact same filename already on disk
+        outNewPath = oldPath;
+        return true;
+    }
+
+    const QString oldCanon = QFileInfo(oldPath).canonicalFilePath();
+    const QString targetCanon = QFileInfo(targetPath).canonicalFilePath();
+    if (!oldCanon.isEmpty() && oldCanon == targetCanon) {
+        // Case-only rename on a case-insensitive filesystem requires a two-step rename via temp name
+        const QString tmpPath = parentDir.filePath(
+            QStringLiteral(".bubez_case_%1_%2").arg(QCoreApplication::applicationPid()).arg(cleanName));
+        QFile::remove(tmpPath);
+        if (!QFile::rename(oldPath, tmpPath)) {
+            outError = QCoreApplication::translate("AudioProcessor", "Failed to stage case-only rename for: %1").arg(cleanName);
+            return false;
+        }
+        if (!QFile::rename(tmpPath, targetPath)) {
+            QFile::rename(tmpPath, oldPath);
+            outError = QCoreApplication::translate("AudioProcessor", "Failed to complete case-only rename to: %1").arg(cleanName);
+            return false;
+        }
         outNewPath = targetPath;
         return true;
     }
 
     if (QFileInfo::exists(targetPath)) {
-        outError = QString("Target file already exists: %1").arg(cleanName);
+        outError = QCoreApplication::translate("AudioProcessor", "Target file already exists: %1").arg(cleanName);
         return false;
     }
 
     if (!QFile::rename(oldPath, targetPath)) {
-        outError = QString("Failed to rename file to: %1").arg(cleanName);
+        outError = QCoreApplication::translate("AudioProcessor", "Failed to rename file to: %1").arg(cleanName);
         return false;
     }
 
@@ -1287,11 +1560,21 @@ QList<CueTrack> AudioProcessor::parseCueSheet(const QString &cuePath, qint64 tot
 {
     QList<CueTrack> tracks;
     QFile file(cuePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    if (!file.open(QIODevice::ReadOnly)) {
         return tracks;
     }
 
-    QTextStream in(&file);
+    // Decode CUE text safely: prefer UTF-8 (stripping optional BOM), fall back to Latin-1 for legacy EAC/Windows CUE files
+    const QByteArray rawBytes = file.readAll();
+    QString decoded = QString::fromUtf8(rawBytes);
+    if (decoded.contains(QChar(0xFFFD))) {
+        decoded = QString::fromLatin1(rawBytes);
+    }
+    if (decoded.startsWith(QChar(0xFEFF))) {
+        decoded.remove(0, 1);
+    }
+
+    QTextStream in(&decoded, QIODevice::ReadOnly);
     QString globalPerformer;
     CueTrack currentTrack;
     bool inTrack = false;
@@ -1365,11 +1648,141 @@ QList<CueTrack> AudioProcessor::parseCueSheet(const QString &cuePath, qint64 tot
     return tracks;
 }
 
+CueValidationResult AudioProcessor::validateCueSheet(const QString &cuePath, const QString &audioPath)
+{
+    CueValidationResult res;
+    if (!QFileInfo::exists(cuePath) || !QFileInfo::exists(audioPath)) {
+        res.warnings << QObject::tr("CUE or audio file not found");
+        return res;
+    }
+
+    // Check raw file for encoding corruption (replacement character U+FFFD or NUL bytes)
+    QFile f(cuePath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        res.warnings << QObject::tr("Cannot read CUE file");
+        return res;
+    }
+    const QByteArray raw = f.readAll();
+    if (raw.contains('\0')) {
+        res.warnings << QObject::tr("CUE file appears binary or corrupted");
+        return res;
+    }
+
+    const AudioMetadata meta = readMetadata(audioPath);
+    const QList<CueTrack> tracks = parseCueSheet(cuePath, meta.durationMs);
+    res.trackCount = tracks.size();
+    if (tracks.size() < 2) {
+        res.warnings << QObject::tr("CUE sheet has fewer than 2 tracks (%1)").arg(tracks.size());
+        return res;
+    }
+
+    // Verify strictly increasing INDEX timestamps and audio duration bounds
+    for (int i = 1; i < tracks.size(); ++i) {
+        if (tracks[i].startMs <= tracks[i - 1].startMs) {
+            res.warnings << QObject::tr("Non-increasing or duplicate INDEX timestamps at track %1").arg(i + 1);
+            return res;
+        }
+    }
+    if (meta.durationMs > 0) {
+        if (tracks.last().startMs >= meta.durationMs) {
+            res.warnings << QObject::tr("Last track start time exceeds audio duration");
+            return res;
+        }
+    }
+
+    // Inspect track durations, encoding, generic titles, and performer distribution
+    QVector<qint64> durations;
+    durations.reserve(tracks.size());
+    int badEncodingCount = 0;
+    int emptyOrGenericTitles = 0;
+    int ultraShortTracks = 0;
+
+    static const QRegularExpression reGenericTitle(
+        QStringLiteral(R"(^(?:track|traccia|pista|audiotrack)?\s*\d{1,3}$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression reGuestSplit(
+        QStringLiteral(R"(\s+(?:feat\.?|ft\.?|featuring|with|pres\.?|presents)\s+.*$)"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    QHash<QString, int> baseArtistCounts;
+    int tracksWithPerformer = 0;
+
+    for (int i = 0; i < tracks.size(); ++i) {
+        const CueTrack &t = tracks[i];
+        if (t.durationMs > 0) {
+            durations.append(t.durationMs);
+            if (i > 0 && t.durationMs < 5000) {
+                ++ultraShortTracks;
+            }
+        }
+        if (t.title.contains(QChar(0xFFFD)) || t.performer.contains(QChar(0xFFFD))) {
+            ++badEncodingCount;
+        }
+        const QString titleTrim = t.title.trimmed();
+        if (titleTrim.isEmpty() || reGenericTitle.match(titleTrim).hasMatch()) {
+            ++emptyOrGenericTitles;
+        }
+        QString perf = t.performer.trimmed();
+        if (!perf.isEmpty()) {
+            ++tracksWithPerformer;
+            QString base = perf;
+            base.remove(reGuestSplit);
+            base = base.simplified().toLower();
+            if (!base.isEmpty() && base != QLatin1String("various artists") && base != QLatin1String("various")) {
+                baseArtistCounts[base]++;
+            }
+        }
+    }
+
+    if (badEncodingCount > 0) {
+        res.warnings << QObject::tr("Corrupted text encoding in %1 CUE track(s)").arg(badEncodingCount);
+    }
+    if (ultraShortTracks > 0) {
+        res.warnings << QObject::tr("%1 track(s) shorter than 5 seconds (possible bad INDEX)").arg(ultraShortTracks);
+    }
+    if (durations.size() >= 3) {
+        QVector<qint64> sortedDur = durations;
+        std::sort(sortedDur.begin(), sortedDur.end());
+        const qint64 medianDur = sortedDur[sortedDur.size() / 2];
+        const qint64 lastDur = tracks.last().durationMs;
+        if (medianDur > 30000 && lastDur > 25LL * 60LL * 1000LL && lastDur > medianDur * 4) {
+            res.warnings << QObject::tr("Last track is unusually long (%1 min) — CUE may be truncated")
+                .arg(lastDur / 60000);
+        }
+    }
+    if (emptyOrGenericTitles * 2 >= tracks.size()) {
+        res.warnings << QObject::tr("%1/%2 tracks have missing or generic titles")
+            .arg(emptyOrGenericTitles).arg(tracks.size());
+    }
+
+    // Classify performers: single/guest session vs Compilation vs 2-3 artist supervision
+    if (tracksWithPerformer >= 2 && baseArtistCounts.size() >= 2) {
+        int maxCount = 0;
+        for (auto it = baseArtistCounts.constBegin(); it != baseArtistCounts.constEnd(); ++it) {
+            if (it.value() > maxCount) maxCount = it.value();
+        }
+        const bool hasDominant = (maxCount * 10 >= tracksWithPerformer * 6); // >= 60%
+        if (!hasDominant) {
+            if (baseArtistCounts.size() >= 4) {
+                res.isCompilation = true;
+            } else {
+                res.needsArtistSupervision = true;
+            }
+        }
+    }
+
+    res.valid = res.warnings.isEmpty();
+    return res;
+}
+
 bool AudioProcessor::splitCueSheet(const QString &audioPath,
                                   const QString &cuePath,
                                   const QString &outputDir,
-                                  std::function<void(int, int, const QString&)> progressCallback)
+                                  std::function<void(int, int, const QString&)> progressCallback,
+                                  bool createSubfolder,
+                                  QStringList *outCreatedFiles)
 {
+    if (outCreatedFiles) outCreatedFiles->clear();
     if (!QFileInfo::exists(audioPath) || !QFileInfo::exists(cuePath)) {
         return false;
     }
@@ -1380,6 +1793,14 @@ bool AudioProcessor::splitCueSheet(const QString &audioPath,
         return false;
     }
 
+    // Reject multi-FILE per-track CUE sheets where INDEX 01 resets to 00:00:00 for each track,
+    // which would otherwise re-encode the entire audio file once per track.
+    for (int i = 1; i < tracks.size(); ++i) {
+        if (tracks[i].startMs <= tracks[i - 1].startMs) {
+            return false;
+        }
+    }
+
     // Parse album-level metadata from CUE header (PERFORMER, TITLE, REM DATE, REM GENRE)
     QString cuePerformer;
     QString cueAlbum;
@@ -1387,8 +1808,16 @@ bool AudioProcessor::splitCueSheet(const QString &audioPath,
     QString cueGenre;
     {
         QFile cueFile(cuePath);
-        if (cueFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            QTextStream in(&cueFile);
+        if (cueFile.open(QIODevice::ReadOnly)) {
+            const QByteArray rawBytes = cueFile.readAll();
+            QString decoded = QString::fromUtf8(rawBytes);
+            if (decoded.contains(QChar(0xFFFD))) {
+                decoded = QString::fromLatin1(rawBytes);
+            }
+            if (decoded.startsWith(QChar(0xFEFF))) {
+                decoded.remove(0, 1);
+            }
+            QTextStream in(&decoded, QIODevice::ReadOnly);
             static const QRegularExpression rePerf("^\\s*PERFORMER\\s+\"?(.*?)\"?\\s*$", QRegularExpression::CaseInsensitiveOption);
             static const QRegularExpression reTit("^\\s*TITLE\\s+\"?(.*?)\"?\\s*$", QRegularExpression::CaseInsensitiveOption);
             static const QRegularExpression reDate("^\\s*REM\\s+DATE\\s+\"?(\\d{4}).*?\"?\\s*$", QRegularExpression::CaseInsensitiveOption);
@@ -1405,37 +1834,76 @@ bool AudioProcessor::splitCueSheet(const QString &audioPath,
         }
     }
 
-    // Automatically create an album-named subfolder using CUE header info (avoiding double-nesting)
-    auto sanitizeName = [](QString s) {
-        s.remove(QRegularExpression(R"([<>:"/\\|?*])"));
-        return s.simplified();
-    };
-    const QString safePerf = sanitizeName(cuePerformer);
-    const QString safeAlbum = sanitizeName(cueAlbum);
-    const QString safeYear = sanitizeName(cueYear);
-
-    QString subFolderName;
-    if (!safePerf.isEmpty() && !safeYear.isEmpty() && !safeAlbum.isEmpty()) {
-        subFolderName = QStringLiteral("%1 - (%2) %3").arg(safePerf, safeYear, safeAlbum);
-    } else if (!safePerf.isEmpty() && !safeAlbum.isEmpty()) {
-        subFolderName = QStringLiteral("%1 - %2").arg(safePerf, safeAlbum);
-    } else if (!safeAlbum.isEmpty()) {
-        subFolderName = safeAlbum;
-    } else {
-        subFolderName = sanitizeName(QFileInfo(cuePath).completeBaseName());
+    // Detect disc number from CUE header title, CUE filename, or parent folder (e.g. "Disc 2", "[CD1]")
+    int cueDiscNumber = 0;
+    {
+        static const QRegularExpression reDiscNum(
+            QStringLiteral(R"(\b(?:disc|cd|disk)\s*0?([1-9]\d?)\b)"),
+            QRegularExpression::CaseInsensitiveOption);
+        const QStringList discSources = {
+            cueAlbum,
+            QFileInfo(cuePath).completeBaseName(),
+            QFileInfo(audioPath).dir().dirName()
+        };
+        for (const QString &src : discSources) {
+            const auto m = reDiscNum.match(src);
+            if (m.hasMatch()) {
+                cueDiscNumber = m.captured(1).toInt();
+                break;
+            }
+        }
+        // Strip bracketed/trailing "[Disc1]" / "(CD 2)" markers from album title so multi-disc albums stay united
+        if (!cueAlbum.isEmpty()) {
+            static const QRegularExpression reStripDisc(
+                QStringLiteral(R"(\s*(?:\[(?:disc|cd|disk)\s*\d+\]|\((?:disc|cd|disk)\s*\d+\)|[-–—]\s*(?:disc|cd|disk)\s*\d+)\s*$)"),
+                QRegularExpression::CaseInsensitiveOption);
+            const QString cleanedAlbum = cueAlbum.trimmed().remove(reStripDisc).trimmed();
+            if (!cleanedAlbum.isEmpty()) {
+                cueAlbum = cleanedAlbum;
+            }
+        }
     }
 
     QDir outDir(outputDir);
-    if (!subFolderName.isEmpty() && outDir.dirName().compare(subFolderName, Qt::CaseInsensitive) != 0) {
-        outDir = QDir(outDir.filePath(subFolderName));
+    if (createSubfolder) {
+        // Automatically create an album-named subfolder using CUE header info (avoiding double-nesting)
+        auto sanitizeName = [](QString s) {
+            s.remove(QRegularExpression(R"([<>:"/\\|?*])"));
+            return s.simplified();
+        };
+        const QString safePerf = sanitizeName(cuePerformer);
+        const QString safeAlbum = sanitizeName(cueAlbum);
+        const QString safeYear = sanitizeName(cueYear);
+
+        QString subFolderName;
+        if (!safePerf.isEmpty() && !safeYear.isEmpty() && !safeAlbum.isEmpty()) {
+            subFolderName = QStringLiteral("%1 - (%2) %3").arg(safePerf, safeYear, safeAlbum);
+        } else if (!safePerf.isEmpty() && !safeAlbum.isEmpty()) {
+            subFolderName = QStringLiteral("%1 - %2").arg(safePerf, safeAlbum);
+        } else if (!safeAlbum.isEmpty()) {
+            subFolderName = safeAlbum;
+        } else {
+            subFolderName = sanitizeName(QFileInfo(cuePath).completeBaseName());
+        }
+
+        if (!subFolderName.isEmpty() && outDir.dirName().compare(subFolderName, Qt::CaseInsensitive) != 0) {
+            outDir = QDir(outDir.filePath(subFolderName));
+        }
     }
-    if (!outDir.exists()) {
-        outDir.mkpath(".");
+    if (!outDir.exists() && !outDir.mkpath(".")) {
+        return false;
     }
 
     QFileInfo audioFi(audioPath);
-    QString ext = audioFi.suffix().toLower();
-    if (ext.isEmpty()) ext = "mp3";
+    const QString srcExt = audioFi.suffix().toLower();
+    // Convert lossless image containers (FLAC/WAV/APE/WV) to FLAC so ffmpeg always has a native
+    // lossless encoder, writes exact per-track STREAMINFO durations, and supports full TagLib tags + cover art.
+    const bool encodeAsFlac = (srcExt == QLatin1String("flac") || srcExt == QLatin1String("wav") ||
+                               srcExt == QLatin1String("ape") || srcExt == QLatin1String("wv"));
+    QString outExt = encodeAsFlac ? QStringLiteral("flac") : (srcExt.isEmpty() ? QStringLiteral("mp3") : srcExt);
+
+    QStringList created;
+    created.reserve(tracks.size());
 
     for (int i = 0; i < tracks.size(); ++i) {
         const CueTrack &trk = tracks[i];
@@ -1445,6 +1913,7 @@ bool AudioProcessor::splitCueSheet(const QString &audioPath,
 
         QString safeTitle = trk.title;
         safeTitle.replace(QRegularExpression("[/\\\\:*?\"<>|]"), "_");
+        safeTitle = safeTitle.trimmed();
         if (safeTitle.isEmpty()) {
             safeTitle = QString("Track_%1").arg(trk.trackNumber, 2, 10, QChar('0'));
         }
@@ -1452,7 +1921,7 @@ bool AudioProcessor::splitCueSheet(const QString &audioPath,
         QString outFileName = QString("%1 - %2.%3")
             .arg(trk.trackNumber, 2, 10, QChar('0'))
             .arg(safeTitle)
-            .arg(ext);
+            .arg(outExt);
         QString outFilePath = outDir.absoluteFilePath(outFileName);
 
         QProcess proc;
@@ -1468,9 +1937,7 @@ bool AudioProcessor::splitCueSheet(const QString &audioPath,
             args << "-t" << QString::number(durSec, 'f', 3);
         }
 
-        // For FLAC, re-encode losslessly with -c:a flac so STREAMINFO writes the exact per-track
-        // duration instead of copying the full-album duration from the source image header.
-        if (ext == QLatin1String("flac")) {
+        if (encodeAsFlac) {
             args << "-vn" << "-c:a" << "flac";
         } else {
             args << "-vn" << "-c" << "copy";
@@ -1478,19 +1945,214 @@ bool AudioProcessor::splitCueSheet(const QString &audioPath,
 
         args << "-metadata" << QString("title=%1").arg(trk.title)
              << "-metadata" << QString("artist=%1").arg(trk.performer.isEmpty() ? cuePerformer : trk.performer)
-             << "-metadata" << QString("track=%1").arg(trk.trackNumber, 2, 10, QChar('0'));
+             << "-metadata" << QString("track=%1/%2").arg(trk.trackNumber, 2, 10, QChar('0')).arg(tracks.size(), 2, 10, QChar('0'));
         if (!cuePerformer.isEmpty()) args << "-metadata" << QString("album_artist=%1").arg(cuePerformer);
         if (!cueAlbum.isEmpty()) args << "-metadata" << QString("album=%1").arg(cueAlbum);
         if (!cueYear.isEmpty()) args << "-metadata" << QString("date=%1").arg(cueYear);
         if (!cueGenre.isEmpty()) args << "-metadata" << QString("genre=%1").arg(cueGenre);
+        if (cueDiscNumber > 0) args << "-metadata" << QString("disc=%1").arg(cueDiscNumber);
         args << outFilePath;
 
         proc.start("ffmpeg", args);
-        if (!proc.waitForFinished(60000)) {
+        if (!proc.waitForFinished(120000)) {
             proc.kill();
+            proc.waitForFinished(3000);
             return false;
+        }
+        if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0 || QFileInfo(outFilePath).size() <= 0) {
+            return false;
+        }
+        created.append(outFilePath);
+    }
+
+    if (outCreatedFiles) {
+        *outCreatedFiles = std::move(created);
+    }
+    return true;
+}
+
+namespace {
+
+QMutex &noCoverExemptMutex()
+{
+    static QMutex mtx;
+    return mtx;
+}
+
+QSet<QString> &noCoverExemptCache(bool &loaded)
+{
+    static QSet<QString> cache;
+    static bool isLoaded = false;
+    if (!isLoaded) {
+        QSettings settings(QStringLiteral("BubezView"), QStringLiteral("BubezView"));
+        const QStringList list = settings.value(QStringLiteral("AudioLibrary/NoCoverExemptAlbums")).toStringList();
+        for (const QString &k : list) {
+            if (!k.trimmed().isEmpty()) cache.insert(k.trimmed());
+        }
+        isLoaded = true;
+    }
+    loaded = isLoaded;
+    return cache;
+}
+
+QSet<QString> &ignoredAlbumsCache(bool &loaded)
+{
+    static QSet<QString> cache;
+    static bool isLoaded = false;
+    if (!isLoaded) {
+        QSettings settings(QStringLiteral("BubezView"), QStringLiteral("BubezView"));
+        const QStringList list = settings.value(QStringLiteral("AudioLibrary/IgnoredWarningAlbums")).toStringList();
+        for (const QString &k : list) {
+            if (!k.trimmed().isEmpty()) cache.insert(k.trimmed());
+        }
+        isLoaded = true;
+    }
+    loaded = isLoaded;
+    return cache;
+}
+
+QString normalizeExemptField(const QString &raw)
+{
+    return raw.simplified().toLower();
+}
+
+QString normalizeExemptArtist(const QString &raw)
+{
+    const QString a = normalizeExemptField(raw);
+    if (a == QLatin1String("various artists") || a == QLatin1String("artisti vari") ||
+        a == QLatin1String("various") || a == QLatin1String("va")) {
+        return QString();
+    }
+    return a;
+}
+
+} // namespace
+
+bool AudioProcessor::isAlbumCoverExempt(const QString &artist,
+                                        const QString &album,
+                                        const QString &folderName)
+{
+    const QString normArtist = normalizeExemptArtist(artist);
+    const QString normAlbum = normalizeExemptField(album);
+    const QString normFolder = normalizeExemptField(folderName);
+    if (normAlbum.isEmpty() && normFolder.isEmpty()) return false;
+
+    QMutexLocker lock(&noCoverExemptMutex());
+    bool loaded = false;
+    const QSet<QString> &cache = noCoverExemptCache(loaded);
+    if (cache.isEmpty()) return false;
+
+    if (!normAlbum.isEmpty()) {
+        if (cache.contains(QStringLiteral("alb:%1|%2").arg(normArtist, normAlbum))) {
+            return true;
+        }
+        if (cache.contains(QStringLiteral("alb:|%1").arg(normAlbum))) {
+            return true;
+        }
+    }
+    if (!normFolder.isEmpty() && cache.contains(QStringLiteral("dir:%1").arg(normFolder))) {
+        return true;
+    }
+    return false;
+}
+
+void AudioProcessor::setAlbumCoverExempt(const QString &artist,
+                                         const QString &album,
+                                         const QString &folderName,
+                                         bool exempt)
+{
+    const QString normArtist = normalizeExemptArtist(artist);
+    const QString normAlbum = normalizeExemptField(album);
+    const QString normFolder = normalizeExemptField(folderName);
+    if (normAlbum.isEmpty() && normFolder.isEmpty()) return;
+
+    QMutexLocker lock(&noCoverExemptMutex());
+    bool loaded = false;
+    QSet<QString> &cache = noCoverExemptCache(loaded);
+
+    if (exempt) {
+        const QString key = !normAlbum.isEmpty()
+            ? QStringLiteral("alb:%1|%2").arg(normArtist, normAlbum)
+            : QStringLiteral("dir:%1").arg(normFolder);
+        cache.insert(key);
+    } else {
+        if (!normAlbum.isEmpty()) {
+            cache.remove(QStringLiteral("alb:%1|%2").arg(normArtist, normAlbum));
+            cache.remove(QStringLiteral("alb:|%1").arg(normAlbum));
+        }
+        if (!normFolder.isEmpty()) {
+            cache.remove(QStringLiteral("dir:%1").arg(normFolder));
         }
     }
 
-    return true;
+    QStringList sorted = cache.values();
+    sorted.sort();
+    QSettings settings(QStringLiteral("BubezView"), QStringLiteral("BubezView"));
+    settings.setValue(QStringLiteral("AudioLibrary/NoCoverExemptAlbums"), sorted);
+}
+
+bool AudioProcessor::isAlbumWarningsIgnored(const QString &artist,
+                                            const QString &album,
+                                            const QString &folderName)
+{
+    const QString normArtist = normalizeExemptArtist(artist);
+    const QString normAlbum = normalizeExemptField(album);
+    const QString normFolder = normalizeExemptField(folderName);
+    if (normAlbum.isEmpty() && normFolder.isEmpty()) return false;
+
+    QMutexLocker lock(&noCoverExemptMutex());
+    bool loaded = false;
+    const QSet<QString> &cache = ignoredAlbumsCache(loaded);
+    if (cache.isEmpty()) return false;
+
+    if (!normAlbum.isEmpty()) {
+        if (cache.contains(QStringLiteral("alb:%1|%2").arg(normArtist, normAlbum))) {
+            return true;
+        }
+        if (cache.contains(QStringLiteral("alb:|%1").arg(normAlbum))) {
+            return true;
+        }
+    }
+    if (!normFolder.isEmpty() && cache.contains(QStringLiteral("dir:%1").arg(normFolder))) {
+        return true;
+    }
+    return false;
+}
+
+void AudioProcessor::setAlbumWarningsIgnored(const QString &artist,
+                                             const QString &album,
+                                             const QString &folderName,
+                                             bool ignored)
+{
+    const QString normArtist = normalizeExemptArtist(artist);
+    const QString normAlbum = normalizeExemptField(album);
+    const QString normFolder = normalizeExemptField(folderName);
+    if (normAlbum.isEmpty() && normFolder.isEmpty()) return;
+
+    QMutexLocker lock(&noCoverExemptMutex());
+    bool loaded = false;
+    QSet<QString> &cache = ignoredAlbumsCache(loaded);
+
+    if (ignored) {
+        const QString key = !normAlbum.isEmpty()
+            ? QStringLiteral("alb:%1|%2").arg(normArtist, normAlbum)
+            : QStringLiteral("dir:%1").arg(normFolder);
+        cache.insert(key);
+        if (!normFolder.isEmpty()) {
+            cache.insert(QStringLiteral("dir:%1").arg(normFolder));
+        }
+    } else {
+        if (!normAlbum.isEmpty()) {
+            cache.remove(QStringLiteral("alb:%1|%2").arg(normArtist, normAlbum));
+            cache.remove(QStringLiteral("alb:|%1").arg(normAlbum));
+        }
+        if (!normFolder.isEmpty()) {
+            cache.remove(QStringLiteral("dir:%1").arg(normFolder));
+        }
+    }
+
+    QStringList sorted = cache.values();
+    sorted.sort();
+    QSettings settings(QStringLiteral("BubezView"), QStringLiteral("BubezView"));
+    settings.setValue(QStringLiteral("AudioLibrary/IgnoredWarningAlbums"), sorted);
 }

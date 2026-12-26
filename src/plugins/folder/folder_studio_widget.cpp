@@ -65,19 +65,13 @@ FolderStudioWidget::FolderStudioWidget(const QString &folderPath, QWidget *paren
 
 FolderStudioWidget::~FolderStudioWidget()
 {
-    // Mark widget destroyed before signalling workers so queued GUI callbacks bail out safely
+    // Mark widget destroyed and cancel all child workers before draining the thread pool
+    // so no background lambda remains executing inside bubez_folder.so during dlclose().
     if (m_aliveFlag) {
         m_aliveFlag->store(false, std::memory_order_release);
     }
-    if (m_cancelFlag) {
-        m_cancelFlag->store(true, std::memory_order_relaxed);
-    }
-    if (m_renameCancelFlag) {
-        m_renameCancelFlag->store(true, std::memory_order_relaxed);
-    }
-    if (m_thumbGeneration) {
-        m_thumbGeneration->fetch_add(1, std::memory_order_relaxed);
-    }
+    cancelActiveOperations();
+    QThreadPool::globalInstance()->waitForDone(5000);
 }
 
 void FolderStudioWidget::setTargetFolder(const QString &folderPath)
@@ -95,6 +89,16 @@ void FolderStudioWidget::setTargetFolder(const QString &folderPath)
             const QString name = QFileInfo(m_currentFolder).fileName();
             m_lblFolderContext->setText(tr("Folder: %1").arg(name.isEmpty() ? m_currentFolder : name));
             m_lblFolderContext->setToolTip(m_currentFolder);
+        }
+        QString restrictedReason;
+        if (!FolderStudioEngine::isAllowedStudioFolder(m_currentFolder, &restrictedReason)) {
+            if (m_lblRestrictedReason) m_lblRestrictedReason->setText(restrictedReason);
+            if (m_restrictedCard) m_restrictedCard->setVisible(true);
+            if (m_stack) m_stack->setVisible(false);
+            if (m_lblStatus) m_lblStatus->setText(tr("Protected folder — read-only"));
+            m_needsWizardResetOnReenter = false;
+            m_previewSessionActive = false;
+            return;
         }
         if (m_organizeWizard && (m_needsWizardResetOnReenter || m_organizeWizard->needsInventoryRefresh(m_currentFolder))) {
             m_organizeWizard->setTargetFolder(m_currentFolder);
@@ -138,12 +142,16 @@ void FolderStudioWidget::setTargetFolder(const QString &folderPath)
         if (m_lblRestrictedReason) m_lblRestrictedReason->setText(restrictedReason);
         if (m_restrictedCard) m_restrictedCard->setVisible(true);
         if (m_stack) m_stack->setVisible(false);
+        if (m_statusBanner) m_statusBanner->setVisible(true);
         if (m_lblStatus) m_lblStatus->setText(tr("Protected folder — read-only"));
         return;
     }
 
     if (m_restrictedCard) m_restrictedCard->setVisible(false);
     if (m_stack) m_stack->setVisible(true);
+    if (m_statusBanner) {
+        m_statusBanner->setVisible(m_activeTool != FolderStudioTool::TreeOrganizer);
+    }
 
     if (m_organizeWizard) {
         m_organizeWizard->setTargetFolder(m_currentFolder);
@@ -186,22 +194,32 @@ void FolderStudioWidget::setTargetFolder(const QString &folderPath)
 void FolderStudioWidget::setActiveTool(FolderStudioTool tool)
 {
     m_activeTool = tool;
-    if (m_statusBanner) {
-        // Unified top info bar is shared across all 4 Folder Studio tabs
-        m_statusBanner->setVisible(true);
+    if (tool != FolderStudioTool::BatchTools && m_renameDebounceTimer) {
+        m_renameDebounceTimer->stop();
     }
-    // Clear stale tab-specific status messages (e.g. "No duplicates found" from the
-    // Duplicates tab) when switching to another tab while idle.
-    if (m_lblStatus && !m_isBusy) {
+    const bool isRestricted = (m_restrictedCard && m_restrictedCard->isVisible());
+    if (m_statusBanner) {
+        // Organize provides its own unified single top bar; keep the shared banner for the other tabs or protected folders.
+        m_statusBanner->setVisible(tool != FolderStudioTool::TreeOrganizer || isRestricted);
+    }
+    // Clear stale tab-specific status messages when switching tabs while idle,
+    // without overwriting the read-only banner on protected system folders.
+    if (m_lblStatus && !m_isBusy && !isRestricted) {
         m_lblStatus->setText(tr("Ready"));
     }
     if (m_stack) {
         const int idx = qBound(0, static_cast<int>(tool), m_stack->count() - 1);
         m_stack->setCurrentIndex(idx);
     }
-    if (tool == FolderStudioTool::TreeOrganizer && m_organizeThumbsDirty && m_organizeWizard) {
-        m_organizeThumbsDirty = false;
-        m_organizeWizard->invalidateThumbnailCacheAndReload();
+    if (tool == FolderStudioTool::TreeOrganizer && m_organizeWizard && !isRestricted) {
+        if (m_needsWizardResetOnReenter) {
+            m_needsWizardResetOnReenter = false;
+            m_organizeThumbsDirty = false;
+            m_organizeWizard->setTargetFolder(m_currentFolder);
+        } else if (m_organizeThumbsDirty) {
+            m_organizeThumbsDirty = false;
+            m_organizeWizard->invalidateThumbnailCacheAndReload();
+        }
     }
     if (tool == FolderStudioTool::BatchTools && m_renamePlan.isEmpty() && !m_currentFolder.isEmpty() &&
         FolderStudioEngine::isAllowedStudioFolder(m_currentFolder)) {
@@ -215,13 +233,20 @@ void FolderStudioWidget::cancelActiveOperations()
     if (m_cancelFlag) {
         m_cancelFlag->store(true, std::memory_order_relaxed);
     }
+    // Replace cancellation tokens so queued callbacks from superseded workers are ignored immediately
+    m_cancelFlag = std::make_shared<std::atomic<bool>>(false);
     if (m_renameCancelFlag) {
         m_renameCancelFlag->store(true, std::memory_order_relaxed);
     }
+    m_renameCancelFlag = std::make_shared<std::atomic<bool>>(false);
+    m_renamePreviewRunning = false;
     // Also cancel any in-flight background thumbnail rendering so exiting Edit Mode
     // or clicking Cancel stops flooding the GUI event loop immediately.
     if (m_thumbGeneration) {
         m_thumbGeneration->fetch_add(1, std::memory_order_relaxed);
+    }
+    if (m_dupGallery) {
+        m_dupGallery->cancelThumbnailLoads();
     }
     if (m_renameDebounceTimer) {
         m_renameDebounceTimer->stop();
@@ -234,6 +259,8 @@ void FolderStudioWidget::cancelActiveOperations()
     }
     if (m_isBusy) {
         setBusy(false, tr("Cancelled"));
+    } else if (m_progressBar) {
+        m_progressBar->setVisible(false);
     }
 }
 
@@ -294,7 +321,17 @@ void FolderStudioWidget::notifyFileRemoved(const QString &filePath)
         }
     }
     if (recChanged) {
+        const QSet<QString> prevChecked = m_recCheckedPaths;
         populateRecoveryGallery(m_recoveryItems);
+        QSet<QString> restoredChecked;
+        for (const RecoveryItem &r : m_recActionableItems) {
+            if (prevChecked.contains(r.path)) restoredChecked.insert(r.path);
+        }
+        m_recCheckedPaths = restoredChecked;
+        for (const QPointer<StudioFileCard> &card : m_recCards) {
+            if (card) card->setCheckedSilent(m_recCheckedPaths.contains(card->filePath()));
+        }
+        updateRecoveryActionButtons();
     }
 
     // 3. Prune from live Batch Rename preview plan & table
@@ -310,13 +347,7 @@ void FolderStudioWidget::notifyFileRemoved(const QString &filePath)
         }
     }
     if (renameChanged) {
-        const bool hasRows = !m_renamePlan.isEmpty();
-        if (m_btnRenameApply) {
-            m_btnRenameApply->setEnabled(hasRows && !m_isBusy);
-            m_btnRenameApply->setText(hasRows ? tr("Apply Rename (%1)").arg(m_renamePlan.size()) : tr("Apply Rename"));
-        }
-        if (m_btnRenameSelectAll) m_btnRenameSelectAll->setEnabled(hasRows && !m_isBusy);
-        if (m_btnRenameDeselectAll) m_btnRenameDeselectAll->setEnabled(hasRows && !m_isBusy);
+        updateRenameApplyButtonState();
     }
 
     // 4. Prune from Cleanup items & table
@@ -330,8 +361,8 @@ void FolderStudioWidget::notifyFileRemoved(const QString &filePath)
             cleanChanged = true;
         }
     }
-    if (cleanChanged && m_btnCleanTrash) {
-        m_btnCleanTrash->setEnabled(!m_isBusy && !m_cleanupItems.isEmpty());
+    if (cleanChanged) {
+        updateCleanupTrashButtonState();
     }
 }
 
@@ -382,28 +413,45 @@ void FolderStudioWidget::setupUi()
     auto *rOuter = new QVBoxLayout(m_restrictedCard);
     rOuter->setContentsMargins(32, 32, 32, 32);
     rOuter->addStretch(1);
-    auto *rIcon = new QLabel(QStringLiteral("🛡"), m_restrictedCard);
+
+    auto *rBox = new QWidget(m_restrictedCard);
+    rBox->setMaximumWidth(560);
+    rBox->setMinimumWidth(360);
+    auto *rBoxLay = new QVBoxLayout(rBox);
+    rBoxLay->setContentsMargins(0, 0, 0, 0);
+    rBoxLay->setSpacing(10);
+
+    auto *rIcon = new QLabel(QStringLiteral("🛡"), rBox);
     rIcon->setAlignment(Qt::AlignCenter);
     rIcon->setStyleSheet(QStringLiteral("font-size: 38px;"));
-    rOuter->addWidget(rIcon);
-    auto *rTitle = new QLabel(tr("Protected System Folder"), m_restrictedCard);
+    rBoxLay->addWidget(rIcon);
+
+    auto *rTitle = new QLabel(tr("Protected System Folder"), rBox);
     rTitle->setObjectName(QStringLiteral("StudioGroupTitle"));
     rTitle->setAlignment(Qt::AlignCenter);
-    rOuter->addWidget(rTitle);
-    m_lblRestrictedReason = new QLabel(m_restrictedCard);
+    rBoxLay->addWidget(rTitle);
+
+    m_lblRestrictedReason = new QLabel(rBox);
     m_lblRestrictedReason->setObjectName(QStringLiteral("StudioHintLabel"));
     m_lblRestrictedReason->setWordWrap(true);
     m_lblRestrictedReason->setAlignment(Qt::AlignCenter);
-    m_lblRestrictedReason->setMaximumWidth(560);
-    rOuter->addWidget(m_lblRestrictedReason, 0, Qt::AlignHCenter);
+    m_lblRestrictedReason->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+    rBoxLay->addWidget(m_lblRestrictedReason);
+
     auto *rHint = new QLabel(
         tr("For your safety, Folder Studio (Organize, Duplicates, Rename, Verify) only operates on user data folders inside your Home, /media, /run/media, or /mnt."),
-        m_restrictedCard);
+        rBox);
     rHint->setObjectName(QStringLiteral("StudioHintLabel"));
     rHint->setWordWrap(true);
     rHint->setAlignment(Qt::AlignCenter);
-    rHint->setMaximumWidth(560);
-    rOuter->addWidget(rHint, 0, Qt::AlignHCenter);
+    rHint->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+    rBoxLay->addWidget(rHint);
+
+    auto *rCenter = new QHBoxLayout();
+    rCenter->addStretch(1);
+    rCenter->addWidget(rBox);
+    rCenter->addStretch(1);
+    rOuter->addLayout(rCenter);
     rOuter->addStretch(1);
     m_restrictedCard->setVisible(false);
     rootLay->addWidget(m_restrictedCard, 1);
@@ -445,7 +493,7 @@ QWidget *FolderStudioWidget::buildDuplicatesPage()
     m_chkDupArchive = new QCheckBox(tr("Archive vs Folder"), ctrlFrame);
     m_chkDupArchive->setChecked(true);
     m_chkDupRecursive = new QCheckBox(tr("Subfolders"), ctrlFrame);
-    m_chkDupRecursive->setChecked(false);
+    m_chkDupRecursive->setChecked(true);
 
     checksRow->addWidget(m_chkDupExact);
     checksRow->addWidget(m_chkDupDocs);
@@ -477,7 +525,7 @@ QWidget *FolderStudioWidget::buildDuplicatesPage()
 
     actionsRow->addStretch(1);
 
-    m_btnDupScan = new QPushButton(tr("Scan Duplicates & Equivalents"), ctrlFrame);
+    m_btnDupScan = new QPushButton(tr("Scan Duplicates && Equivalents"), ctrlFrame);
     m_btnDupScan->setObjectName(QStringLiteral("StudioPrimaryBtn"));
     m_btnDupScan->setCursor(Qt::PointingHandCursor);
     m_btnDupScan->setFixedHeight(32);
@@ -538,7 +586,7 @@ QWidget *FolderStudioWidget::buildRecoveryPage()
     optionsRow->setSpacing(12);
 
     m_chkRecRecursive = new QCheckBox(tr("Include Subfolders"), ctrlFrame);
-    m_chkRecRecursive->setChecked(false);
+    m_chkRecRecursive->setChecked(true);
     optionsRow->addWidget(m_chkRecRecursive);
 
     optionsRow->addStretch(1);
@@ -630,7 +678,7 @@ QWidget *FolderStudioWidget::buildRecoveryPage()
     clnRow->setSpacing(12);
 
     m_chkCleanRecursive = new QCheckBox(tr("Scan Subfolders"), clnCard);
-    m_chkCleanRecursive->setChecked(false);
+    m_chkCleanRecursive->setChecked(true);
     clnRow->addWidget(m_chkCleanRecursive);
     clnRow->addStretch(1);
 
@@ -662,6 +710,9 @@ QWidget *FolderStudioWidget::buildRecoveryPage()
     m_tableCleanup->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Interactive);
     m_tableCleanup->setColumnWidth(0, 140);
     m_tableCleanup->setColumnWidth(2, 90);
+    connect(m_tableCleanup, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
+        if (item && item->column() == 0) updateCleanupTrashButtonState();
+    });
     clnLay->addWidget(m_tableCleanup, 1);
 
     m_batchTabs->addTab(cleanTab, tr("Empty Dirs && Junk Cleaner"));
@@ -682,10 +733,19 @@ QWidget *FolderStudioWidget::buildOrganizerPage()
     m_organizeWizard->setOnPreviewFileRequested(m_onPreviewFileRequested);
     m_organizeWizard->setOnOpenFolderRequested(m_onOpenFolderRequested);
     m_organizeWizard->setOnStatusChanged([this](bool busy, const QString &text) {
+        if (!busy) {
+            if (!m_isBusy && !m_renamePreviewRunning && m_progressBar) {
+                m_progressBar->setVisible(false);
+            }
+            if (m_activeTool == FolderStudioTool::TreeOrganizer && m_lblStatus && !text.isEmpty()) {
+                m_lblStatus->setText(text);
+            }
+            return;
+        }
         if (m_activeTool != FolderStudioTool::TreeOrganizer) return;
-        if (m_progressBar) {
-            m_progressBar->setVisible(busy);
-            if (busy) m_progressBar->setRange(0, 0);
+        if (m_progressBar && !m_isBusy) {
+            m_progressBar->setVisible(true);
+            m_progressBar->setRange(0, 0);
         }
         if (m_lblStatus && !text.isEmpty()) m_lblStatus->setText(text);
     });
@@ -747,7 +807,7 @@ QWidget *FolderStudioWidget::buildBatchPage()
     topRow->addWidget(m_comboRenameMode);
 
     m_chkRenameRecursive = new QCheckBox(tr("Include Subfolders"), renCard);
-    m_chkRenameRecursive->setChecked(false);
+    m_chkRenameRecursive->setChecked(true);
     connect(m_chkRenameRecursive, &QCheckBox::toggled, this, [this]() { scheduleBatchRenamePreview(); });
     topRow->addWidget(m_chkRenameRecursive);
     topRow->addStretch(1);
@@ -978,6 +1038,9 @@ QWidget *FolderStudioWidget::buildBatchPage()
     m_tableRename->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_tableRename->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Interactive);
     m_tableRename->setColumnWidth(2, 180);
+    connect(m_tableRename, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
+        if (item && item->column() == 0) updateRenameApplyButtonState();
+    });
 
     renLay->addWidget(m_tableRename, 1);
     return page;
@@ -1006,7 +1069,9 @@ void FolderStudioWidget::requestThumbnailsForPaths(const QStringList &paths)
 
     if (missing.isEmpty()) return;
 
-    const uint64_t gen = m_thumbGeneration->fetch_add(1, std::memory_order_relaxed) + 1;
+    // Read current generation without incrementing so loading batch 2 does not cancel batch 1 thumbnails;
+    // clearRecoveryGallery(), setTargetFolder(), and cancelActiveOperations() increment m_thumbGeneration.
+    const uint64_t gen = m_thumbGeneration->load(std::memory_order_relaxed);
     auto genPtr = m_thumbGeneration;
     auto alive = m_aliveFlag;
     FolderStudioWidget *rawSelf = this;
@@ -1085,7 +1150,8 @@ void FolderStudioWidget::startDuplicatesScan()
             if (cancel->load(std::memory_order_relaxed) || !alive->load(std::memory_order_acquire)) return;
             if (QCoreApplication *app = QCoreApplication::instance()) {
                 QMetaObject::invokeMethod(app, [rawSelf, alive, cancel, cur, total, text]() {
-                    if (!alive->load(std::memory_order_acquire) || cancel != rawSelf->m_cancelFlag) return;
+                    if (!alive->load(std::memory_order_acquire) || cancel != rawSelf->m_cancelFlag ||
+                        cancel->load(std::memory_order_relaxed)) return;
                     if (rawSelf->m_progressBar) {
                         rawSelf->m_progressBar->setRange(0, qMax(1, total));
                         rawSelf->m_progressBar->setValue(cur);
@@ -1167,6 +1233,7 @@ void FolderStudioWidget::trashCheckedDuplicates()
         m_lblStatus->setText(tr("Moved %1 duplicate item(s) to Trash.").arg(trashed));
     }
 
+    invalidateOtherTabsAfterMutation(FolderStudioTool::Duplicates);
     if (m_onFolderModified) m_onFolderModified();
     startDuplicatesScan();
 }
@@ -1177,12 +1244,16 @@ void FolderStudioWidget::trashCheckedDuplicates()
 
 void FolderStudioWidget::clearRecoveryGallery()
 {
+    if (m_thumbGeneration) {
+        m_thumbGeneration->fetch_add(1, std::memory_order_relaxed);
+    }
     for (const QPointer<StudioFileCard> &card : m_recCards) {
         if (card) {
             m_activeCards.remove(card->filePath(), card);
         }
     }
     m_recCards.clear();
+    m_recCheckedPaths.clear();
     m_recRenderedCount = 0;
     if (m_btnRecLoadMore) {
         if (m_recContainer && m_recContainer->layout()) {
@@ -1233,7 +1304,8 @@ void FolderStudioWidget::startRecoveryScan()
             if (cancel->load(std::memory_order_relaxed) || !alive->load(std::memory_order_acquire)) return;
             if (QCoreApplication *app = QCoreApplication::instance()) {
                 QMetaObject::invokeMethod(app, [rawSelf, alive, cancel, cur, total, text]() {
-                    if (!alive->load(std::memory_order_acquire) || cancel != rawSelf->m_cancelFlag) return;
+                    if (!alive->load(std::memory_order_acquire) || cancel != rawSelf->m_cancelFlag ||
+                        cancel->load(std::memory_order_relaxed)) return;
                     if (rawSelf->m_progressBar) {
                         rawSelf->m_progressBar->setRange(0, qMax(1, total));
                         rawSelf->m_progressBar->setValue(cur);
@@ -1253,7 +1325,10 @@ void FolderStudioWidget::startRecoveryScan()
                     return;
                 }
                 rawSelf->populateRecoveryGallery(items);
-                rawSelf->setBusy(false, rawSelf->m_lblStatus ? rawSelf->m_lblStatus->text() : QString());
+                const QString statusMsg = (rawSelf->m_activeTool == FolderStudioTool::Recovery && rawSelf->m_lblStatus)
+                    ? rawSelf->m_lblStatus->text()
+                    : tr("Ready");
+                rawSelf->setBusy(false, statusMsg);
             }, Qt::QueuedConnection);
         }
     });
@@ -1270,7 +1345,7 @@ void FolderStudioWidget::populateRecoveryGallery(const QList<RecoveryItem> &item
             m_lblRecEmpty->setText(tr("No user files found to verify in this folder."));
             m_lblRecEmpty->show();
         }
-        if (m_lblStatus) {
+        if (m_lblStatus && m_activeTool == FolderStudioTool::Recovery) {
             m_lblStatus->setText(tr("No user files found to verify in this folder."));
         }
         m_btnRecFix->setEnabled(false);
@@ -1288,26 +1363,29 @@ void FolderStudioWidget::populateRecoveryGallery(const QList<RecoveryItem> &item
         case RecoveryStatus::WrongExtension:
             ++wrongExt;
             m_recActionableItems.append(r);
+            m_recCheckedPaths.insert(r.path);
             break;
         case RecoveryStatus::Corrupt:
             ++corrupt;
             m_recActionableItems.append(r);
+            m_recCheckedPaths.insert(r.path);
             break;
         case RecoveryStatus::Junk:
             ++junk;
             m_recActionableItems.append(r);
+            m_recCheckedPaths.insert(r.path);
             break;
         }
     }
 
     const QString summaryText = tr("%1 Healthy • %2 Wrong Ext • %3 Corrupt • %4 Temp Junk")
         .arg(healthy).arg(wrongExt).arg(corrupt).arg(junk);
-    if (m_lblStatus) {
+    if (m_lblStatus && m_activeTool == FolderStudioTool::Recovery) {
         m_lblStatus->setText(summaryText);
     }
 
-    m_btnRecFix->setEnabled(wrongExt > 0);
-    m_btnRecTrash->setEnabled(corrupt > 0 || junk > 0);
+    m_btnRecFix->setEnabled(!m_isBusy && wrongExt > 0);
+    m_btnRecTrash->setEnabled(!m_isBusy && (corrupt > 0 || junk > 0));
     refreshUndoButtons();
 
     // Only instantiate cards for actionable items; never flood the UI with hundreds of Healthy cards
@@ -1395,7 +1473,7 @@ void FolderStudioWidget::appendNextRecoveryBatch()
             tone,
             metaLine,
             subLine,
-            true,
+            m_recCheckedPaths.contains(itemPath),
             tooltip,
             [this, itemPath, allActionablePaths]() {
                 if (!itemPath.isEmpty() && m_onPreviewFileRequested) {
@@ -1403,6 +1481,13 @@ void FolderStudioWidget::appendNextRecoveryBatch()
                 }
             },
             flowParent);
+        if (card->checkBox()) {
+            connect(card->checkBox(), &QCheckBox::toggled, this, [this, itemPath](bool checked) {
+                if (checked) m_recCheckedPaths.insert(itemPath);
+                else m_recCheckedPaths.remove(itemPath);
+                updateRecoveryActionButtons();
+            });
+        }
         if (r.status == RecoveryStatus::WrongExtension) {
             card->setProperty("cardAction", QStringLiteral("rename"));
             card->style()->unpolish(card);
@@ -1412,10 +1497,12 @@ void FolderStudioWidget::appendNextRecoveryBatch()
         const RecoveryStatus recStatus = r.status;
         const QString recSuggested = r.suggestedName;
         const QString recReason = r.reason;
-        card->setOnContextMenu([this, card, itemPath, allActionablePaths, recStatus, recSuggested, recReason](const QPoint &globalPos) {
+        QPointer<StudioFileCard> safeCard(card);
+        card->setOnContextMenu([this, safeCard, itemPath, allActionablePaths, recStatus, recSuggested, recReason](const QPoint &globalPos) {
+            if (!safeCard) return;
             QMenu menu(this);
             QString actionDesc;
-            if (!card->isChecked()) {
+            if (!safeCard->isChecked()) {
                 actionDesc = tr("Planned action: Skipped (unchecked)");
             } else if (recStatus == RecoveryStatus::WrongExtension) {
                 actionDesc = tr("Planned action: Fix extension → %1").arg(recSuggested);
@@ -1444,8 +1531,8 @@ void FolderStudioWidget::appendNextRecoveryBatch()
                 if (QClipboard *cb = QGuiApplication::clipboard()) cb->setText(itemPath);
             });
             menu.addSeparator();
-            menu.addAction(card->isChecked() ? tr("Exclude from Action (Uncheck)") : tr("Include in Action (Check)"), this, [card]() {
-                if (card && card->checkBox()) card->checkBox()->toggle();
+            menu.addAction(safeCard->isChecked() ? tr("Exclude from Action (Uncheck)") : tr("Include in Action (Check)"), this, [safeCard]() {
+                if (safeCard && safeCard->checkBox()) safeCard->checkBox()->toggle();
             });
             menu.exec(globalPos);
         });
@@ -1484,13 +1571,11 @@ void FolderStudioWidget::appendNextRecoveryBatch()
 
 void FolderStudioWidget::applyRecoveryRenames()
 {
+    if (m_isBusy) return;
     QList<MovePlanItem> plan;
     QSet<QString> reserved;
-    const int count = qMin(m_recActionableItems.size(), m_recCards.size());
-    for (int i = 0; i < count; ++i) {
-        const QPointer<StudioFileCard> &card = m_recCards.at(i);
-        if (!card || !card->isChecked()) continue;
-        const RecoveryItem &r = m_recActionableItems.at(i);
+    for (const RecoveryItem &r : m_recActionableItems) {
+        if (!m_recCheckedPaths.contains(r.path)) continue;
         if (r.status != RecoveryStatus::WrongExtension) continue;
         const QFileInfo fi(r.path);
         if (!r.suggestedName.isEmpty() && r.suggestedName != fi.fileName()) {
@@ -1553,18 +1638,17 @@ void FolderStudioWidget::applyRecoveryRenames()
         m_lblStatus->setText(tr("Repaired extensions for %1 file(s).").arg(applied));
     }
 
+    invalidateOtherTabsAfterMutation(FolderStudioTool::Recovery);
     if (m_onFolderModified) m_onFolderModified();
     startRecoveryScan();
 }
 
 void FolderStudioWidget::trashRecoveryJunkAndCorrupt()
 {
+    if (m_isBusy) return;
     QStringList toTrash;
-    const int count = qMin(m_recActionableItems.size(), m_recCards.size());
-    for (int i = 0; i < count; ++i) {
-        const QPointer<StudioFileCard> &card = m_recCards.at(i);
-        if (!card || !card->isChecked()) continue;
-        const RecoveryItem &r = m_recActionableItems.at(i);
+    for (const RecoveryItem &r : m_recActionableItems) {
+        if (!m_recCheckedPaths.contains(r.path)) continue;
         if (r.status == RecoveryStatus::Junk || r.status == RecoveryStatus::Corrupt) {
             toTrash.append(r.path);
         }
@@ -1603,6 +1687,7 @@ void FolderStudioWidget::trashRecoveryJunkAndCorrupt()
     } else {
         m_lblStatus->setText(tr("Moved %1 Junk/Corrupt item(s) to Trash.").arg(trashed));
     }
+    invalidateOtherTabsAfterMutation(FolderStudioTool::Recovery);
     if (m_onFolderModified) m_onFolderModified();
     startRecoveryScan();
 }
@@ -1683,12 +1768,15 @@ void FolderStudioWidget::setAllRenameRowsChecked(bool checked)
     }
     m_tableRename->blockSignals(false);
     m_tableRename->setUpdatesEnabled(true);
+    updateRenameApplyButtonState();
 }
 
 void FolderStudioWidget::scheduleBatchRenamePreview()
 {
     if (m_activeTool != FolderStudioTool::BatchTools) return;
     if (m_currentFolder.isEmpty() || !FolderStudioEngine::isAllowedStudioFolder(m_currentFolder)) return;
+    // Disable Apply immediately while the debounced preview is dirty so stale plans can never be applied
+    if (m_btnRenameApply) m_btnRenameApply->setEnabled(false);
     if (m_renameDebounceTimer) m_renameDebounceTimer->start();
 }
 
@@ -1719,13 +1807,19 @@ void FolderStudioWidget::startBatchRenamePreview()
         if (opts.useRegex && !opts.findText.isEmpty()) {
             const QRegularExpression rx(opts.findText);
             if (!rx.isValid()) {
+                // Replace token so any cancelled prior worker cannot overwrite this regex error status
+                m_renameCancelFlag = std::make_shared<std::atomic<bool>>(false);
+                m_renamePreviewRunning = false;
                 m_tableRename->setRowCount(0);
                 m_renamePlan.clear();
                 m_btnRenameApply->setEnabled(false);
                 m_btnRenameApply->setText(tr("Apply Rename"));
                 if (m_btnRenameSelectAll) m_btnRenameSelectAll->setEnabled(false);
                 if (m_btnRenameDeselectAll) m_btnRenameDeselectAll->setEnabled(false);
-                if (!m_isBusy && m_lblStatus) m_lblStatus->setText(tr("Invalid regex: %1").arg(rx.errorString()));
+                if (!m_isBusy) {
+                    if (m_progressBar) m_progressBar->setVisible(false);
+                    if (m_lblStatus) m_lblStatus->setText(tr("Invalid regex: %1").arg(rx.errorString()));
+                }
                 return;
             }
         }
@@ -1736,6 +1830,7 @@ void FolderStudioWidget::startBatchRenamePreview()
     }
 
     m_renameCancelFlag = std::make_shared<std::atomic<bool>>(false);
+    m_renamePreviewRunning = true;
     auto cancel = m_renameCancelFlag;
     const QString folder = m_currentFolder;
 
@@ -1757,6 +1852,7 @@ void FolderStudioWidget::startBatchRenamePreview()
         if (QCoreApplication *app = QCoreApplication::instance()) {
             QMetaObject::invokeMethod(app, [rawSelf, alive, cancel, plan]() {
                 if (!alive->load(std::memory_order_acquire) || cancel != rawSelf->m_renameCancelFlag) return;
+                rawSelf->m_renamePreviewRunning = false;
                 if (cancel->load(std::memory_order_relaxed)) {
                     if (!rawSelf->m_isBusy) {
                         if (rawSelf->m_progressBar) rawSelf->m_progressBar->setVisible(false);
@@ -1767,7 +1863,7 @@ void FolderStudioWidget::startBatchRenamePreview()
                 rawSelf->populateBatchRenameTable(plan);
                 if (!rawSelf->m_isBusy) {
                     if (rawSelf->m_progressBar) rawSelf->m_progressBar->setVisible(false);
-                    if (rawSelf->m_lblStatus) {
+                    if (rawSelf->m_activeTool == FolderStudioTool::BatchTools && rawSelf->m_lblStatus) {
                         rawSelf->m_lblStatus->setText(plan.isEmpty()
                             ? tr("No filenames would change with the current settings.")
                             : tr("%1 file(s) ready to rename • Double-click a row to preview").arg(plan.size()));
@@ -1806,7 +1902,11 @@ void FolderStudioWidget::populateBatchRenameTable(const QList<MovePlanItem> &pla
 
 void FolderStudioWidget::applyBatchRenamePlan()
 {
-    if (m_renamePlan.isEmpty()) return;
+    if (m_isBusy || m_renamePreviewRunning || m_renamePlan.isEmpty()) return;
+    if (m_renameDebounceTimer && m_renameDebounceTimer->isActive()) {
+        // Preview is still pending debounce; wait for fresh plan before applying
+        return;
+    }
 
     QList<MovePlanItem> selectedPlan;
     selectedPlan.reserve(m_renamePlan.size());
@@ -1859,6 +1959,7 @@ void FolderStudioWidget::applyBatchRenamePlan()
         m_lblStatus->setText(tr("Batch renamed %1 file(s).").arg(applied));
     }
 
+    invalidateOtherTabsAfterMutation(FolderStudioTool::BatchTools);
     if (m_onFolderModified) m_onFolderModified();
     scheduleBatchRenamePreview();
 }
@@ -1889,9 +1990,12 @@ void FolderStudioWidget::startCleanupScan()
                     return;
                 }
                 rawSelf->populateCleanupTable(items);
-                rawSelf->setBusy(false, items.isEmpty()
-                    ? tr("Folder is clean — no empty directories or junk found.")
-                    : tr("Found %1 cleanup candidate(s).").arg(items.size()));
+                const QString statusMsg = (rawSelf->m_activeTool == FolderStudioTool::Recovery)
+                    ? (items.isEmpty()
+                        ? tr("Folder is clean — no empty directories or junk found.")
+                        : tr("Found %1 cleanup candidate(s).").arg(items.size()))
+                    : tr("Ready");
+                rawSelf->setBusy(false, statusMsg);
             }, Qt::QueuedConnection);
         }
     });
@@ -1930,6 +2034,7 @@ void FolderStudioWidget::populateCleanupTable(const QList<CleanupItem> &items)
 
 void FolderStudioWidget::trashCheckedCleanupItems()
 {
+    if (m_isBusy) return;
     QStringList toTrash;
     for (int row = 0; row < m_cleanupItems.size(); ++row) {
         QTableWidgetItem *chk = m_tableCleanup->item(row, 0);
@@ -1964,6 +2069,12 @@ void FolderStudioWidget::trashCheckedCleanupItems()
     } else {
         m_lblStatus->setText(tr("Cleaned %1 item(s) to Trash.").arg(trashed));
     }
+    invalidateOtherTabsAfterMutation(FolderStudioTool::Recovery);
+    // Cleanup may also have trashed files shown in the sibling Integrity sub-tab
+    m_recoveryItems.clear();
+    m_recActionableItems.clear();
+    clearRecoveryGallery();
+    updateRecoveryActionButtons();
     if (m_onFolderModified) m_onFolderModified();
     startCleanupScan();
 }
@@ -1971,6 +2082,81 @@ void FolderStudioWidget::trashCheckedCleanupItems()
 // =============================================================================
 // SHARED UNDO, BUSY STATE & THEME
 // =============================================================================
+
+void FolderStudioWidget::invalidateOtherTabsAfterMutation(FolderStudioTool sourceTool)
+{
+    if (sourceTool != FolderStudioTool::Duplicates) {
+        clearDuplicatesGallery();
+        if (m_btnDupTrash) m_btnDupTrash->setEnabled(false);
+    }
+    if (sourceTool != FolderStudioTool::Recovery) {
+        m_recoveryItems.clear();
+        m_recActionableItems.clear();
+        clearRecoveryGallery();
+        updateRecoveryActionButtons();
+        m_cleanupItems.clear();
+        if (m_tableCleanup) m_tableCleanup->setRowCount(0);
+        updateCleanupTrashButtonState();
+    }
+    if (sourceTool != FolderStudioTool::BatchTools) {
+        m_renamePlan.clear();
+        if (m_tableRename) m_tableRename->setRowCount(0);
+        updateRenameApplyButtonState();
+    }
+    if (sourceTool != FolderStudioTool::TreeOrganizer && m_organizeWizard) {
+        m_needsWizardResetOnReenter = true;
+    }
+}
+
+void FolderStudioWidget::updateRecoveryActionButtons()
+{
+    if (!m_btnRecFix && !m_btnRecTrash) return;
+    bool hasFix = false;
+    bool hasTrash = false;
+    if (!m_isBusy) {
+        for (const RecoveryItem &r : m_recActionableItems) {
+            if (!m_recCheckedPaths.contains(r.path)) continue;
+            if (r.status == RecoveryStatus::Corrupt || r.status == RecoveryStatus::Junk) {
+                hasTrash = true;
+            } else if (r.status == RecoveryStatus::WrongExtension) {
+                hasFix = true;
+            }
+        }
+    }
+    if (m_btnRecFix) m_btnRecFix->setEnabled(hasFix);
+    if (m_btnRecTrash) m_btnRecTrash->setEnabled(hasTrash);
+}
+
+void FolderStudioWidget::updateRenameApplyButtonState()
+{
+    if (!m_btnRenameApply || !m_tableRename) return;
+    int checked = 0;
+    const int rows = qMin(m_renamePlan.size(), m_tableRename->rowCount());
+    for (int r = 0; r < rows; ++r) {
+        if (const QTableWidgetItem *it = m_tableRename->item(r, 0)) {
+            if (it->checkState() == Qt::Checked) ++checked;
+        }
+    }
+    const bool pendingPreview = m_renamePreviewRunning || (m_renameDebounceTimer && m_renameDebounceTimer->isActive());
+    m_btnRenameApply->setEnabled(!m_isBusy && !pendingPreview && checked > 0);
+    m_btnRenameApply->setText(checked > 0 ? tr("Apply Rename (%1)").arg(checked) : tr("Apply Rename"));
+    const bool hasRows = !m_renamePlan.isEmpty();
+    if (m_btnRenameSelectAll) m_btnRenameSelectAll->setEnabled(!m_isBusy && hasRows);
+    if (m_btnRenameDeselectAll) m_btnRenameDeselectAll->setEnabled(!m_isBusy && hasRows);
+}
+
+void FolderStudioWidget::updateCleanupTrashButtonState()
+{
+    if (!m_btnCleanTrash || !m_tableCleanup) return;
+    int checked = 0;
+    const int rows = qMin(m_cleanupItems.size(), m_tableCleanup->rowCount());
+    for (int r = 0; r < rows; ++r) {
+        if (const QTableWidgetItem *it = m_tableCleanup->item(r, 0)) {
+            if (it->checkState() == Qt::Checked) ++checked;
+        }
+    }
+    m_btnCleanTrash->setEnabled(!m_isBusy && checked > 0);
+}
 
 void FolderStudioWidget::triggerUndoLastOperation()
 {
@@ -2009,6 +2195,7 @@ void FolderStudioWidget::triggerUndoLastOperation()
     if (m_btnRenameSelectAll) m_btnRenameSelectAll->setEnabled(false);
     if (m_btnRenameDeselectAll) m_btnRenameDeselectAll->setEnabled(false);
     if (m_btnCleanTrash) m_btnCleanTrash->setEnabled(false);
+    if (m_organizeWizard) m_needsWizardResetOnReenter = true;
     refreshUndoButtons();
 
     if (!errors.isEmpty()) {
@@ -2062,24 +2249,9 @@ void FolderStudioWidget::setBusy(bool busy, const QString &statusText)
         if (m_btnDupTrash) {
             m_btnDupTrash->setEnabled(m_dupGallery && m_dupGallery->checkedCount() > 0);
         }
-        if (m_btnRecFix || m_btnRecTrash) {
-            bool hasFix = false;
-            bool hasTrash = false;
-            for (const RecoveryItem &r : m_recoveryItems) {
-                if (r.status == RecoveryStatus::Corrupt || r.status == RecoveryStatus::Junk) {
-                    hasTrash = true;
-                } else if (r.status == RecoveryStatus::WrongExtension ||
-                           (!r.suggestedName.isEmpty() && r.suggestedName != QFileInfo(r.path).fileName())) {
-                    hasFix = true;
-                }
-            }
-            if (m_btnRecFix) m_btnRecFix->setEnabled(hasFix);
-            if (m_btnRecTrash) m_btnRecTrash->setEnabled(hasTrash);
-        }
-        if (m_btnRenameApply) m_btnRenameApply->setEnabled(!m_renamePlan.isEmpty());
-        if (m_btnRenameSelectAll) m_btnRenameSelectAll->setEnabled(!m_renamePlan.isEmpty());
-        if (m_btnRenameDeselectAll) m_btnRenameDeselectAll->setEnabled(!m_renamePlan.isEmpty());
-        if (m_btnCleanTrash) m_btnCleanTrash->setEnabled(!m_cleanupItems.isEmpty());
+        updateRecoveryActionButtons();
+        updateRenameApplyButtonState();
+        updateCleanupTrashButtonState();
     }
     refreshUndoButtons();
 }
@@ -2133,15 +2305,23 @@ void FolderStudioWidget::updateTheme()
         "QCheckBox::indicator:hover { border-color: #38bdf8; }"
         "QCheckBox::indicator:checked { background-color: #2563eb; border-color: #38bdf8; }"
         "QPushButton#StudioFilterChip {"
-        "   background-color: %6; color: %2; border: 1px solid %4; border-radius: 13px; padding: 3px 10px; font-size: 11.5px; font-weight: 500;"
+        "   background-color: %6; color: %2; border: 1px solid %4; border-radius: 13px; padding: 2px 13px; font-size: 11.5px; font-weight: 500;"
         "}"
         "QPushButton#StudioFilterChip:hover { border-color: #38bdf8; }"
-        "QPushButton#StudioFilterChip:checked { background-color: rgba(56, 189, 248, 0.22); color: #38bdf8; border: 1.5px solid #38bdf8; font-weight: 700; }"
-        "QPushButton#StudioCategoryTile {"
-        "   background-color: %6; color: %2; border: 1.5px solid %4; border-radius: 10px; padding: 10px 14px; font-size: 12.5px; font-weight: 600; text-align: left;"
+        "QPushButton#StudioFilterChip:checked { background-color: rgba(56, 189, 248, 0.20); color: #38bdf8; border: 1.5px solid #38bdf8; font-weight: 700; }"
+        "QPushButton#StudioCategoryCard {"
+        "   background-color: %3; color: %2; border: 1.5px solid %4; border-radius: 16px; padding: 0px;"
         "}"
-        "QPushButton#StudioCategoryTile:hover { border-color: #38bdf8; }"
-        "QPushButton#StudioCategoryTile:checked { background-color: rgba(56, 189, 248, 0.18); color: %2; border: 1.5px solid #38bdf8; }"
+        "QPushButton#StudioCategoryCard:hover { background-color: %9; border: 1.5px solid #38bdf8; }"
+        "QPushButton#StudioCategoryCard:pressed { background-color: rgba(56, 189, 248, 0.14); border: 1.5px solid #38bdf8; }"
+        "QLabel#StudioHeroTitle { font-size: 20px; font-weight: 700; color: %2; }"
+        "QLabel#StudioHeroSub { font-size: 12.5px; color: %5; }"
+        "QLabel#StudioCatCardTitle { font-size: 14px; font-weight: 700; color: %2; }"
+        "QLabel#StudioCatCardStats { font-size: 12px; font-weight: 600; color: %5; }"
+        "QLabel#StudioCatCardStats[hovered=\"true\"] { color: #38bdf8; }"
+        "QLabel#StudioCatCardExts { font-size: 10.5px; color: %5; }"
+        "QFrame#StudioDivider { background-color: %4; border: none; max-height: 1px; }"
+        "QLabel#StudioPathPill { background-color: %6; color: %2; border: 1px solid %4; border-radius: 8px; padding: 5px 10px; font-size: 11.5px; }"
         "QLineEdit, QSpinBox, QComboBox {"
         "   background-color: %6; color: %2; border: 1px solid %4; border-radius: 8px; padding: 3px 10px; font-size: 12px;"
         "}"
@@ -2155,7 +2335,7 @@ void FolderStudioWidget::updateTheme()
         "   color: #ffffff; border: none; border-radius: 9px; padding: 0px 14px; font-weight: 600; font-size: 12px;"
         "}"
         "QPushButton#StudioPrimaryBtn:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #7dd3fc, stop:1 #3b82f6); }"
-        "QPushButton#StudioPrimaryBtn:disabled { opacity: 0.4; }"
+        "QPushButton#StudioPrimaryBtn:disabled { background: %7; color: %5; }"
         "QPushButton#StudioSuccessBtn {"
         "   background-color: #16a34a; color: #ffffff; border: none; border-radius: 9px; padding: 0px 14px; font-weight: 600; font-size: 12px;"
         "}"
@@ -2172,6 +2352,33 @@ void FolderStudioWidget::updateTheme()
         "}"
         "QPushButton#StudioSecondaryBtn:hover, QPushButton#StudioChipBtn:hover { background-color: %8; }"
         "QPushButton#StudioSecondaryBtn:disabled { color: %5; }"
+        "QPushButton#StudioIconBtn {"
+        "   background-color: %7; color: %2; border: 1px solid %4; border-radius: 7px; padding: 0px;"
+        "}"
+        "QPushButton#StudioIconBtn:hover { background-color: %8; border-color: rgba(56, 189, 248, 0.55); }"
+        "QPushButton#StudioIconBtn[tone=\"danger\"] {"
+        "   background-color: rgba(244, 63, 94, 0.14); border-color: rgba(244, 63, 94, 0.36);"
+        "}"
+        "QPushButton#StudioIconBtn[tone=\"danger\"]:hover {"
+        "   background-color: rgba(244, 63, 94, 0.26); border-color: rgba(244, 63, 94, 0.65);"
+        "}"
+        "QPushButton#StudioIconBtn:disabled { opacity: 0.45; }"
+        "QPushButton#StudioMicroPill {"
+        "   background-color: %7; color: %2; border: 1px solid %4; border-radius: 7px; padding: 0px 9px; font-weight: 600; font-size: 11px;"
+        "}"
+        "QPushButton#StudioMicroPill:hover { background-color: %8; border-color: rgba(56, 189, 248, 0.55); }"
+        "QPushButton#StudioMicroPill[tone=\"accent\"] {"
+        "   background-color: rgba(56, 189, 248, 0.14); color: #38bdf8; border-color: rgba(56, 189, 248, 0.38);"
+        "}"
+        "QPushButton#StudioMicroPill[tone=\"accent\"]:hover {"
+        "   background-color: rgba(56, 189, 248, 0.24); border-color: rgba(56, 189, 248, 0.65);"
+        "}"
+        "QPushButton#StudioMicroPill[tone=\"teal\"] {"
+        "   background-color: rgba(45, 212, 191, 0.14); color: #2dd4bf; border-color: rgba(45, 212, 191, 0.38);"
+        "}"
+        "QPushButton#StudioMicroPill[tone=\"teal\"]:hover {"
+        "   background-color: rgba(45, 212, 191, 0.24); border-color: rgba(45, 212, 191, 0.65);"
+        "}"
         "QTreeWidget, QTableWidget {"
         "   background-color: %3; alternate-background-color: %9; color: %2;"
         "   border: 1px solid %4; border-radius: 12px; gridline-color: %4; outline: none; font-size: 12px;"
@@ -2179,11 +2386,24 @@ void FolderStudioWidget::updateTheme()
         "QListWidget#StudioWizardGallery {"
         "   background-color: %3; color: %2; border: 1px solid %4; border-radius: 12px; outline: none; padding: 6px;"
         "}"
+        "QListWidget#StudioGroupsList {"
+        "   background: transparent; color: %2; border: none; outline: none; padding: 0px;"
+        "}"
+        "QListWidget#StudioGroupsList::item {"
+        "   background-color: %9; color: %2; border: 1px solid %4; border-radius: 9px;"
+        "   padding: 6px 8px; margin: 0px 2px 3px 0px;"
+        "}"
+        "QListWidget#StudioGroupsList::item:hover {"
+        "   background-color: %7; border-color: rgba(56, 189, 248, 0.55);"
+        "}"
+        "QListWidget#StudioGroupsList::item:selected {"
+        "   background-color: rgba(56, 189, 248, 0.16); color: %2; border: 1.5px solid #38bdf8;"
+        "}"
         "QLabel#StudioWarnBanner {"
         "   background-color: rgba(245, 158, 11, 0.14); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.38);"
         "   border-radius: 8px; padding: 5px 10px; font-size: 11.5px; font-weight: 600;"
         "}"
-        "QScrollArea#StudioGalleryScroll, QWidget#StudioGalleryCanvas, QWidget#StudioGroupCardsHost {"
+        "QScrollArea#StudioGalleryScroll, QScrollArea#StudioGalleryScroll > QWidget, QScrollArea#StudioGalleryScroll > QWidget > QWidget, QWidget#StudioGalleryCanvas, QWidget#StudioGroupCardsHost {"
         "   background: transparent; border: none;"
         "}"
         "QFrame#StudioGroupCard {"
@@ -2243,7 +2463,12 @@ void FolderStudioWidget::updateTheme()
         "QTabBar::tab:selected { background-color: %3; color: %2; }"
         "QProgressBar { background-color: %6; border: none; border-radius: 5px; }"
         "QProgressBar::chunk { background-color: #38bdf8; border-radius: 5px; }"
+        "QProgressBar#StudioInlineProgress { background-color: %6; border: 1px solid %4; border-radius: 4px; }"
+        "QProgressBar#StudioInlineProgress::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #38bdf8, stop:1 #2563eb); border-radius: 3px; }"
+        "QPushButton#StudioInlineCancelBtn { background-color: transparent; border: 1px solid transparent; border-radius: 6px; padding: 0px; }"
+        "QPushButton#StudioInlineCancelBtn:hover { background-color: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.35); }"
     ).arg(bg, text, cardBg, border, subText, inputBg, secBtnBg, secBtnHover, altBg);
 
     setStyleSheet(css + ThemeManager::scrollBarStyleSheet(preset));
+    if (m_organizeWizard) m_organizeWizard->updateTheme();
 }

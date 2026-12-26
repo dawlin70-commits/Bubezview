@@ -13,6 +13,7 @@ class QTabWidget;
 class QFrame;
 class QLabel;
 class QPushButton;
+class QHBoxLayout;
 class BuildConsoleDialog;
 class QGraphicsDropShadowEffect;
 class QMouseEvent;
@@ -136,6 +137,7 @@ private:
     // Rounded Floating Container & Custom Header Bar
     QFrame *m_container = nullptr;
     QWidget *m_headerBar = nullptr;
+    QHBoxLayout *m_headerLayout = nullptr;
     QLabel *m_lblIcon = nullptr;
     QLabel *m_lblTitle = nullptr;
     QPushButton *m_btnTitleClose = nullptr;

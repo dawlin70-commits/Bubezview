@@ -502,6 +502,7 @@ void StudioDuplicatesGallery::setThumbnailsHidden(bool hidden)
 void StudioDuplicatesGallery::clear(const QString &emptyText)
 {
     cancelThumbnailLoads();
+    m_groups.clear();
     m_activeCards.clear();
     m_cards.clear();
     m_checkedPaths.clear();
@@ -528,10 +529,13 @@ void StudioDuplicatesGallery::clear(const QString &emptyText)
     emit checkedCountChanged(0);
 }
 
-void StudioDuplicatesGallery::setGroups(const QList<DuplicateGroup> &groups, const QString &emptyText)
+void StudioDuplicatesGallery::setGroups(const QList<DuplicateGroup> &groups,
+                                        const QString &emptyText,
+                                        bool autoCheckFuzzy)
 {
-    m_groups = groups;
+    const QList<DuplicateGroup> incoming = groups;
     clear(emptyText);
+    m_groups = incoming;
 
     if (groups.isEmpty()) {
         if (m_lblEmpty) {
@@ -545,12 +549,10 @@ void StudioDuplicatesGallery::setGroups(const QList<DuplicateGroup> &groups, con
 
     if (m_lblEmpty) m_lblEmpty->hide();
 
-    // Pre-populate checked duplicate paths ONLY for 100% SHA-256 verified Exact duplicates.
-    // Heuristic/fuzzy groups (AudioVideo, DocumentText, SimilarImage, ArchiveFolder) always
-    // start unchecked so the user explicitly reviews and confirms before trashing.
+    // Pre-populate checked duplicate paths for 100% Exact duplicates (and intra-album Audio duplicates when requested).
     m_checkedPaths.clear();
     for (const DuplicateGroup &g : m_groups) {
-        if (g.kind != DuplicateKind::Exact) continue;
+        if (g.kind != DuplicateKind::Exact && !autoCheckFuzzy) continue;
         bool anyKept = false;
         for (const DuplicateItem &d : g.items) {
             if (d.recommendedKeep) { anyKept = true; break; }
@@ -689,7 +691,26 @@ void StudioDuplicatesGallery::appendNextBatch()
                         for (const QPointer<StudioFileCard> &gc : *groupCards) {
                             if (gc && !gc->isChecked()) ++keptInGroup;
                         }
-                        if (keptInGroup == 0) {
+                        // Also verify across all groups sharing this path that none would end up with 0 kept files
+                        bool violatesAnyGroup = (keptInGroup == 0);
+                        if (!violatesAnyGroup && !itemPath.isEmpty()) {
+                            for (const DuplicateGroup &g : m_groups) {
+                                bool containsPath = false;
+                                int keptAfter = 0;
+                                for (const DuplicateItem &d : g.items) {
+                                    if (d.path == itemPath) {
+                                        containsPath = true;
+                                    } else if (!m_checkedPaths.contains(d.path)) {
+                                        ++keptAfter;
+                                    }
+                                }
+                                if (containsPath && keptAfter == 0) {
+                                    violatesAnyGroup = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (violatesAnyGroup) {
                             card->setCheckedSilent(false);
                             emit statusMessageRequested(
                                 tr("At least one file per duplicate group must remain unchecked (kept)."));
@@ -699,13 +720,24 @@ void StudioDuplicatesGallery::appendNextBatch()
                     } else {
                         m_checkedPaths.remove(itemPath);
                     }
+                    // Keep sibling cards representing the same file path in other groups synchronized
+                    if (!itemPath.isEmpty()) {
+                        const auto siblings = m_activeCards.values(itemPath);
+                        for (const QPointer<StudioFileCard> &sib : siblings) {
+                            if (sib && sib != card) {
+                                sib->setCheckedSilent(checked);
+                            }
+                        }
+                    }
                     emit checkedCountChanged(checkedCount());
                 });
             }
 
-            card->setOnContextMenu([this, card, itemPath, groupFilePaths](const QPoint &globalPos) {
+            QPointer<StudioFileCard> safeCard(card);
+            card->setOnContextMenu([this, safeCard, itemPath, groupFilePaths](const QPoint &globalPos) {
+                if (!safeCard) return;
                 QMenu menu(this);
-                const bool willTrash = card->isChecked();
+                const bool willTrash = safeCard->isChecked();
                 QAction *actInfo = menu.addAction(willTrash
                     ? tr("Planned action: Move to Trash (Duplicate)")
                     : tr("Planned action: Keep this file"));
@@ -722,8 +754,8 @@ void StudioDuplicatesGallery::appendNextBatch()
                     if (QClipboard *cb = QGuiApplication::clipboard()) cb->setText(itemPath);
                 });
                 menu.addSeparator();
-                menu.addAction(willTrash ? tr("Keep This File (Uncheck)") : tr("Mark for Trash (Check)"), this, [card]() {
-                    if (card && card->checkBox()) card->checkBox()->toggle();
+                menu.addAction(willTrash ? tr("Keep This File (Uncheck)") : tr("Mark for Trash (Check)"), this, [safeCard]() {
+                    if (safeCard && safeCard->checkBox()) safeCard->checkBox()->toggle();
                 });
                 menu.exec(globalPos);
             });
@@ -788,6 +820,7 @@ QStringList StudioDuplicatesGallery::safeCheckedPathsToTrash() const
 bool StudioDuplicatesGallery::removeFilePath(const QString &canonicalPath)
 {
     const QString cleanTarget = QDir::cleanPath(canonicalPath);
+    const QSet<QString> prevChecked = m_checkedPaths;
     bool changed = false;
     for (int g = m_groups.size() - 1; g >= 0; --g) {
         auto &items = m_groups[g].items;
@@ -801,10 +834,39 @@ bool StudioDuplicatesGallery::removeFilePath(const QString &canonicalPath)
         if (items.size() < 2) {
             m_groups.removeAt(g);
             changed = true;
+        } else {
+            // Ensure a valid recommendedKeep item still exists after external removal
+            bool anyKeep = false;
+            for (const DuplicateItem &d : items) {
+                if (d.recommendedKeep) { anyKeep = true; break; }
+            }
+            if (!anyKeep) {
+                items[0].recommendedKeep = true;
+            }
         }
     }
     if (changed) {
         setGroups(m_groups);
+        // Preserve user's prior manual check selections across unaffected groups (ensuring >= 1 kept per group
+        // and never checking a newly-promoted recommendedKeep item)
+        QSet<QString> restoredChecked;
+        for (const DuplicateGroup &g : m_groups) {
+            int checkedInGroup = 0;
+            for (const DuplicateItem &d : g.items) {
+                if (d.recommendedKeep) continue;
+                if (prevChecked.contains(d.path) && checkedInGroup < g.items.size() - 1) {
+                    restoredChecked.insert(d.path);
+                    ++checkedInGroup;
+                }
+            }
+        }
+        m_checkedPaths = restoredChecked;
+        for (const QPointer<StudioFileCard> &card : m_cards) {
+            if (card) {
+                card->setCheckedSilent(m_checkedPaths.contains(card->filePath()));
+            }
+        }
+        emit checkedCountChanged(checkedCount());
     }
     return changed;
 }
@@ -827,7 +889,9 @@ void StudioDuplicatesGallery::requestThumbnailsForPaths(const QStringList &paths
     }
     if (missing.isEmpty()) return;
 
-    const uint64_t gen = m_thumbGeneration->fetch_add(1, std::memory_order_relaxed) + 1;
+    // Use the current generation without incrementing so loading batch 2 does not cancel batch 1 thumbnails;
+    // cancelThumbnailLoads() increments m_thumbGeneration on clear/folder-change/hide.
+    const uint64_t gen = m_thumbGeneration->load(std::memory_order_relaxed);
     auto genPtr = m_thumbGeneration;
     auto alive = m_aliveFlag;
     StudioDuplicatesGallery *rawSelf = this;

@@ -30,6 +30,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QTableWidget>
+#include <QProgressBar>
 #include <QTimer>
 #include <QHash>
 #include <QSet>
@@ -42,6 +43,7 @@
 class StudioDuplicatesGallery;
 class FolderSavePlannerPage;
 class QVBoxLayout;
+class QHBoxLayout;
 class QGridLayout;
 
 /**
@@ -93,6 +95,9 @@ public:
      * @brief Clears cached thumbnails and reloads visible cards from disk (e.g. after rotating in full-screen preview).
      */
     void invalidateThumbnailCacheAndReload();
+
+    /** @brief Re-applies theme-aware Duotone vector icons across all wizard controls. */
+    void updateTheme();
 
 private:
     /** @brief Lightweight summary computed per macro-category during inventory scan. */
@@ -156,9 +161,11 @@ private:
     void startInventoryScan();
     void onInventoryReady(const QHash<int, QStringList> &grouped, const QHash<int, CategorySummary> &summaries);
     void onMacroCategoryClicked(RenameCategoryFilter cat);
-    void rebuildSubcategoryChips(RenameCategoryFilter cat);
+    void rebuildSubcategoryChips(RenameCategoryFilter cat, bool selectAllByDefault = false);
     void updateCategorySelectionControls();
     void startCategoryQueue();
+    void syncTopBarForPage(int pageIndex);
+    void applyThemeIcons();
 
     void enterOrganizePage();
     void rebuildPhotoEvents();
@@ -205,7 +212,22 @@ private:
     /** @brief Recomputes inner list heights in grouped view when viewport width changes. */
     void reflowGroupedSectionHeights();
     /** @brief Opens the unified AudioTagDialog (from core) for explicit, checked, or selected group tracks. */
-    void openAudioTagEditor(const QStringList &explicitPaths = {});
+    /**
+     * @brief Opens AudioTagDialog for the given audio tracks (or current selection).
+     * @param explicitPaths Optional explicit audio track paths to edit.
+     * @param deferPreviewRefresh When true, defers asynchronous gallery rebuild after edits.
+     * @param initialSection Optional tab index to focus on open (0=Info, 1=Files/Folder, 2=Tags, 3=Cover).
+     * @param dialogParent Optional parent widget for modality/stacking (defaults to this wizard).
+     * @param preStagedCoverPath Optional already-discovered cover image to pre-stage in the editor preview.
+     * @param titlePrefix Optional prefix prepended to the editor dialog title (e.g. "[3/12 • Cover] ").
+     * @return True if tags, cover art, or filenames were actually saved; false if cancelled.
+     */
+    bool openAudioTagEditor(const QStringList &explicitPaths = {},
+                            bool deferPreviewRefresh = false,
+                            int initialSection = -1,
+                            QWidget *dialogParent = nullptr,
+                            const QString &preStagedCoverPath = QString(),
+                            const QString &titlePrefix = QString());
     /** @brief 1-click guided check for Audio Organize: jumps to Save Planner when all folders are ready, or highlights incomplete folders. */
     void runAutoOrganizeAudio();
     /** @brief Opens a lightweight Video Tags dialog with manual Wikipedia/Wikidata search and lossless ffmpeg writing. */
@@ -214,7 +236,8 @@ private:
     void refreshAudioAfterTagEdit(const QStringList &affectedPaths,
                                   const QString &renamedFrom = QString(),
                                   const QString &renamedTo = QString(),
-                                  const QStringList &updatedSiblings = {});
+                                  const QStringList &updatedSiblings = {},
+                                  bool deferPreviewRefresh = false);
     /** @brief Rebuilds the grouped photo cards container for "All Photos" view. */
     void populateGroupedPhotoSections(const QHash<QString, const WizardFileRecord *> &recByPath,
                                       const QSet<QString> &prevChecked);
@@ -240,7 +263,7 @@ private:
 
     void runBackgroundDuplicatesCheck();
     void openDuplicatesPage();
-    void populateWizardDuplicatesTable(const QList<DuplicateGroup> &groups);
+    void populateWizardDuplicatesTable(const QList<DuplicateGroup> &groups, bool updateSourceCache = true);
     void trashCheckedWizardDuplicates();
 
     void enterFinalSummaryStep();
@@ -307,15 +330,26 @@ private:
     QTimer *m_thumbScrollTimer = nullptr;
     QTimer *m_planRefreshTimer = nullptr;
 
+    // Shared unified top bar (single bar across all Organize steps + center status / inline progress)
+    QFrame *m_topBarCard = nullptr;
+    QWidget *m_topLeftSlots[5] = {};
+    QWidget *m_topRightSlots[5] = {};
+    QLabel *m_lblTopStatus = nullptr;
+    QWidget *m_topProgressHost = nullptr;
+    QLabel *m_lblTopProgress = nullptr;
+    QProgressBar *m_topProgressBar = nullptr;
+    QPushButton *m_btnTopCancel = nullptr;
+
     // Shared wizard controls and stacked pages
     QPushButton *m_btnReviewDuplicates = nullptr;
     QPushButton *m_btnRestart = nullptr;
     QStackedWidget *m_pages = nullptr;
 
-    // Page 0: Macro-category selection (none pre-selected) + dynamic subcategories panel
+    // Page 0: Macro-category soft cards (1-click direct entry into Step 2)
     QCheckBox *m_chkRecursive = nullptr;
     QLabel *m_lblInventoryHint = nullptr;
-    QGridLayout *m_catTileGrid = nullptr;
+    QHBoxLayout *m_catRowTop = nullptr;
+    QHBoxLayout *m_catRowBottom = nullptr;
     QPushButton *m_tileCatImages = nullptr;
     QPushButton *m_tileCatDocs = nullptr;
     QPushButton *m_tileCatAudio = nullptr;
@@ -327,7 +361,7 @@ private:
     QWidget *m_subcatChipsHost = nullptr;
     QPushButton *m_btnStartWizard = nullptr;
 
-    // Page 1: Unified Preview & Save (1-row top bar + scrollable left Groups sidebar + gallery)
+    // Page 1: Unified Preview & Save (scrollable left Groups sidebar + gallery)
     QPushButton *m_btnSetLocation = nullptr;
     QPushButton *m_btnChangeDate = nullptr;
     QPushButton *m_btnEditAudioTags = nullptr;
@@ -340,6 +374,7 @@ private:
     // Scrollable left sidebar for Photo Groups (Events/Location/Camera/Size) or Destination Folders
     QFrame *m_groupsSidebar = nullptr;
     QComboBox *m_comboSidebarView = nullptr;
+    QCheckBox *m_chkAudioOnlyIssues = nullptr;
     QLabel *m_lblGroupsSidebarTitle = nullptr;
     QListWidget *m_groupsList = nullptr;
 
@@ -359,6 +394,8 @@ private:
 
     // Page 2: Dedicated Save Planner (destination new/existing, subfolders, rename, live tree schema)
     FolderSavePlannerPage *m_savePlannerPage = nullptr;
+    QStringList m_lastSavePlannerPaths;
+    QString m_lastSavePlannerGroupId;
     int m_dupReturnPage = 1;
 
     // Page 2: Shared StudioDuplicatesGallery (opened on demand)

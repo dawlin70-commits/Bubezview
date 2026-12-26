@@ -12,6 +12,7 @@ set(FOLDER_PLUGIN_SOURCES
     folder_organize_wizard.cpp
     folder_save_planner_page.cpp
     studio_duplicates_gallery.cpp
+    video_tag_dialog.cpp
 )
 
 add_library(bubez_folder MODULE ${FOLDER_PLUGIN_SOURCES})

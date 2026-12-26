@@ -4,20 +4,30 @@
  */
 
 #include "audio_tag_dialog.h"
+#include "core/audio/audio_album_auditor.h"
 #include "theme_manager.h"
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QHash>
+#include <QPainter>
 #include <QProgressDialog>
+#include <QRadioButton>
 #include <QRegularExpression>
+#include <QSemaphore>
 #include <QSet>
+#include <QSettings>
 #include <QStandardPaths>
+#include <QThread>
+#include <QThreadPool>
 #include <algorithm>
 
 namespace {
-constexpr int kFolderCustomTemplateIdx = 5;
+constexpr int kFolderArtistSubdirIdx = 2;
+constexpr int kFolderCustomTemplateIdx = 6;
 
 /**
  * @brief Updates audio filename references inside any existing .m3u / .m3u8 playlists
@@ -102,17 +112,20 @@ void AudioTagDialog::autoDetectFolderPattern()
             if (m_customFolderContainer) m_customFolderContainer->setVisible(p == kFolderCustomTemplateIdx);
             m_txtDirectFolderName->setText(curFolder);
             m_folderManuallyEdited = false;
-            m_folderActionStaged = false;
+            setFolderActionStaged(false);
             return;
         }
     }
 
-    m_cmbFolderPattern->setCurrentIndex(1);
-    if (m_customFolderContainer) m_customFolderContainer->setVisible(false);
-    const QString suggested = computePatternFolderName(1);
+    // Use the user's saved default folder naming preset for future reorganizations
+    QSettings settings(QStringLiteral("Bubez"), QStringLiteral("BubezView"));
+    const int savedDefault = qBound(0, settings.value(QStringLiteral("audio_tag/default_folder_pattern"), 1).toInt(), kFolderCustomTemplateIdx);
+    m_cmbFolderPattern->setCurrentIndex(savedDefault);
+    if (m_customFolderContainer) m_customFolderContainer->setVisible(savedDefault == kFolderCustomTemplateIdx);
+    const QString suggested = computePatternFolderName(savedDefault);
     m_txtDirectFolderName->setText(suggested.isEmpty() ? curFolder : suggested);
     m_folderManuallyEdited = false;
-    m_folderActionStaged = false;
+    setFolderActionStaged(false);
 }
 
 void AudioTagDialog::autoDetectFilePattern()
@@ -122,9 +135,12 @@ void AudioTagDialog::autoDetectFilePattern()
     int bestPattern = m_chkCompilation->isChecked() ? 2 : 0;
     bool bestDiscPrefix = false;
     int bestMatches = -1;
+    const QList<int> patterns = (m_tracks.size() == 1)
+        ? QList<int>{0, 1, 2, 3, 4}
+        : QList<int>{0, 1, 2, 4};
 
     for (bool discPref : {false, true}) {
-        for (int p = 0; p < 4; ++p) {
+        for (int p : patterns) {
             int matches = 0;
             for (int i = 0; i < m_tracks.size(); ++i) {
                 if (QFileInfo(m_tracks[i].filePath).fileName().compare(
@@ -145,18 +161,41 @@ void AudioTagDialog::autoDetectFilePattern()
         m_chkPrefixDiscNumber->setChecked(bestDiscPrefix);
     } else {
         m_cmbFilePattern->setCurrentIndex(m_chkCompilation->isChecked() ? 2 : 0);
-        m_chkPrefixDiscNumber->setChecked(false);
+        m_chkPrefixDiscNumber->setChecked(m_hasMixedDiscs);
     }
-    m_filesActionStaged = false;
+    setFilesActionStaged(false);
 }
 
 void AudioTagDialog::syncDirectFolderNameFromPattern()
 {
     if (!m_txtDirectFolderName || !m_cmbFolderPattern) return;
     const QString target = computePatternFolderName(m_cmbFolderPattern->currentIndex());
+    const bool prevUpdating = m_isUpdatingUi;
     m_isUpdatingUi = true;
     m_txtDirectFolderName->setText(target.isEmpty() ? m_initialFolderName : target);
-    m_isUpdatingUi = false;
+    m_isUpdatingUi = prevUpdating;
+}
+
+void AudioTagDialog::setFolderActionStaged(bool staged)
+{
+    m_folderActionStaged = staged;
+    if (m_chkApplyFolderRename) {
+        const bool prevUpdating = m_isUpdatingUi;
+        m_isUpdatingUi = true;
+        m_chkApplyFolderRename->setChecked(staged);
+        m_isUpdatingUi = prevUpdating;
+    }
+}
+
+void AudioTagDialog::setFilesActionStaged(bool staged)
+{
+    m_filesActionStaged = staged;
+    if (m_chkApplyFileRename) {
+        const bool prevUpdating = m_isUpdatingUi;
+        m_isUpdatingUi = true;
+        m_chkApplyFileRename->setChecked(staged);
+        m_isUpdatingUi = prevUpdating;
+    }
 }
 
 QString AudioTagDialog::effectiveAlbumArtist() const
@@ -219,14 +258,29 @@ QString AudioTagDialog::computePatternFolderName(int patternIdx) const
         else
             result = !album.isEmpty() ? album : artist;
         break;
-    case 2:
+    case 2: {
+        // 2-level hierarchy: Artist / Year - Album (anti-duplicate if already inside Artist folder)
+        const QString leaf = (!year.isEmpty() && !album.isEmpty())
+                                 ? QStringLiteral("%1 - %2").arg(year, album)
+                                 : album;
+        if (!artist.isEmpty() && !leaf.isEmpty()) {
+            QDir parentDir = QFileInfo(m_tracks[0].filePath).dir();
+            if (parentDir.cdUp() && parentDir.dirName().compare(artist, Qt::CaseInsensitive) == 0) {
+                return sanitizePathComponent(leaf);
+            }
+            return sanitizePathComponent(artist) + QLatin1Char('/') + sanitizePathComponent(leaf);
+        }
+        result = !leaf.isEmpty() ? leaf : artist;
+        break;
+    }
+    case 3:
         if (!year.isEmpty() && !album.isEmpty()) result = QStringLiteral("%1 - %2").arg(year, album);
         else result = album;
         break;
-    case 3:
+    case 4:
         result = artist;
         break;
-    case 4:
+    case 5:
         result = album;
         break;
     default:
@@ -238,7 +292,19 @@ QString AudioTagDialog::computePatternFolderName(int patternIdx) const
 QString AudioTagDialog::computeTargetFolderName() const
 {
     if (m_txtDirectFolderName && !m_txtDirectFolderName->text().trimmed().isEmpty()) {
-        return sanitizePathComponent(m_txtDirectFolderName->text());
+        const QString raw = m_txtDirectFolderName->text().trimmed();
+        if (raw.contains(QLatin1Char('/'))) {
+            const QStringList rawParts = raw.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+            QStringList cleanParts;
+            for (const QString &p : rawParts) {
+                const QString c = sanitizePathComponent(p);
+                if (!c.isEmpty() && c != QLatin1String(".") && c != QLatin1String("..")) {
+                    cleanParts << c;
+                }
+            }
+            return cleanParts.join(QLatin1Char('/'));
+        }
+        return sanitizePathComponent(raw);
     }
     return computePatternFolderName(m_cmbFolderPattern ? m_cmbFolderPattern->currentIndex() : 1);
 }
@@ -262,11 +328,12 @@ QString AudioTagDialog::computeTargetFileName(int trackIndex, int patternIdx, bo
 
     const bool prefixDisc = useOverrideDisc ? forceDiscPrefix : (m_chkPrefixDiscNumber && m_chkPrefixDiscNumber->isChecked());
     if (prefixDisc) {
-        QString disc = sanitizePathComponent(m_txtDisc ? m_txtDisc->text() : QString());
-        if (disc.isEmpty()) disc = sanitizePathComponent(m_tracks[trackIndex].metadata.discNumber);
-        if (disc.contains('/')) disc = disc.split('/').first().trimmed();
+        // Extract leading disc number BEFORE sanitizePathComponent (which strips '/' from "1/3" -> "13"!)
+        QString discRaw = m_txtDisc ? m_txtDisc->text().trimmed() : QString();
+        if (discRaw.isEmpty()) discRaw = m_tracks[trackIndex].metadata.discNumber.trimmed();
+        if (discRaw.contains(QLatin1Char('/'))) discRaw = discRaw.section(QLatin1Char('/'), 0, 0).trimmed();
         bool discOk = false;
-        const int discNum = disc.toInt(&discOk);
+        const int discNum = discRaw.toInt(&discOk);
         const QString discPrefix = (discOk && discNum > 0) ? QString::number(discNum) : QStringLiteral("1");
         numStr = QStringLiteral("%1-%2").arg(discPrefix, numStr);
     }
@@ -274,6 +341,14 @@ QString AudioTagDialog::computeTargetFileName(int trackIndex, int patternIdx, bo
     QString title;
     if (auto *titleItem = m_tableTracks->item(trackIndex, 1)) {
         title = sanitizePathComponent(titleItem->text());
+    }
+    if (title.isEmpty()) {
+        // Fall back to cleaned filename stem when the track has no Title tag yet
+        static const QRegularExpression reLeadingNum(
+            R"(^\s*(?:\[\d{1,2}(?:-\d{1,2})?\]|\d{1,2}(?:-\d{1,2})?(?!\.\d{3}))\s*(?:[\.\-_]\s*|\s+))");
+        QString stem = QFileInfo(m_tracks[trackIndex].filePath).completeBaseName();
+        stem.remove(reLeadingNum);
+        title = sanitizePathComponent(stem);
     }
     if (title.isEmpty()) title = QStringLiteral("Track %1").arg(numStr);
 
@@ -290,7 +365,14 @@ QString AudioTagDialog::computeTargetFileName(int trackIndex, int patternIdx, bo
     case 1: baseName = QStringLiteral("%1. %2").arg(numStr, title); break;
     case 2: baseName = artist.isEmpty() ? QStringLiteral("%1 - %2").arg(numStr, title)
                                         : QStringLiteral("%1 - %2 - %3").arg(numStr, artist, title); break;
-    case 3: baseName = prefixDisc ? QStringLiteral("%1 - %2").arg(numStr, title) : title; break;
+    case 3:
+        if (m_tracks.size() <= 1 && !prefixDisc) {
+            baseName = artist.isEmpty() ? title : QStringLiteral("%1 - %2").arg(artist, title);
+        } else {
+            baseName = QStringLiteral("%1 - %2").arg(numStr, title);
+        }
+        break;
+    case 4: baseName = QStringLiteral("%1 %2").arg(numStr, title); break;
     default: baseName = QStringLiteral("%1 - %2").arg(numStr, title); break;
     }
 
@@ -300,7 +382,7 @@ QString AudioTagDialog::computeTargetFileName(int trackIndex, int patternIdx, bo
 
 bool AudioTagDialog::hasPendingFolderRename() const
 {
-    if (m_tracks.isEmpty()) return false;
+    if (m_tracks.isEmpty() || m_trackEditMode || m_headlessAutoBatch) return false;
     const QString curFolder = QFileInfo(m_tracks[0].filePath).dir().dirName();
     const QString targetFolder = computeTargetFolderName();
     return m_folderActionStaged && !targetFolder.isEmpty() && targetFolder != curFolder;
@@ -308,10 +390,10 @@ bool AudioTagDialog::hasPendingFolderRename() const
 
 int AudioTagDialog::pendingFileRenameCount() const
 {
-    if (!m_filesActionStaged) return 0;
+    if (!m_filesActionStaged || m_trackEditMode || m_headlessAutoBatch) return 0;
     int count = 0;
     for (int i = 0; i < m_tracks.size(); ++i) {
-        if (QFileInfo(m_tracks[i].filePath).fileName().compare(computeTargetFileName(i), Qt::CaseInsensitive) != 0) count++;
+        if (QFileInfo(m_tracks[i].filePath).fileName() != computeTargetFileName(i)) count++;
     }
     return count;
 }
@@ -328,32 +410,105 @@ bool AudioTagDialog::hasTagFieldChanges() const
     if (m_chkCompilation && m_chkCompilation->isChecked() != m_initialCompilation) return true;
 
     if (m_tableTracks) {
+        const QString curAlbumArtist = effectiveAlbumArtist();
+        const bool albumArtistEdited = m_txtAlbumArtist
+            && (m_txtAlbumArtist->text().trimmed() != m_initialAlbumArtist.trimmed());
+        const bool curComp = (m_chkCompilation && m_chkCompilation->isChecked());
         for (int i = 0; i < m_tracks.size() && i < m_tableTracks->rowCount(); ++i) {
             const AudioMetadata &orig = m_tracks[i].originalMetadata;
-            if (m_tracks[i].metadata.comment.trimmed() != orig.comment.trimmed()) return true;
-            if (auto *it = m_tableTracks->item(i, 1)) {
-                QString origTitle = orig.title.trimmed();
-                if (origTitle.isEmpty()) origTitle = QFileInfo(m_tracks[i].filePath).completeBaseName().trimmed();
-                if (it->text().trimmed() != origTitle) return true;
+            // Only flag albumArtist differences when the user/Auto-Fix actually edited Album Artist,
+            // so opening a clean album whose tracks have empty ALBUMARTIST on disk never falsely marks it dirty.
+            if (!m_trackEditMode && albumArtistEdited && !curAlbumArtist.isEmpty() &&
+                orig.albumArtist.trimmed() != curAlbumArtist) {
+                return true;
             }
+            if (!m_trackEditMode && orig.isCompilation != curComp) return true;
+            if (m_tracks[i].metadata.comment.trimmed() != orig.comment.trimmed()) return true;
+            if (m_tracks[i].metadata.discNumber.trimmed() != orig.discNumber.trimmed()) return true;
+            if (auto *it = m_tableTracks->item(i, 1); it && it->text().trimmed() != orig.title.trimmed()) return true;
             if (auto *it = m_tableTracks->item(i, 2); it && it->text().trimmed() != orig.artist.trimmed()) return true;
             if (auto *it = m_tableTracks->item(i, 3); it && it->text().trimmed() != orig.album.trimmed()) return true;
             if (auto *it = m_tableTracks->item(i, 4); it && it->text().trimmed() != orig.year.trimmed()) return true;
             if (auto *it = m_tableTracks->item(i, 5); it && it->text().trimmed() != orig.genre.trimmed()) return true;
             if (auto *it = m_tableTracks->item(i, 0)) {
+                QString curNum = it->text().trimmed();
                 QString origNum = orig.trackNumber.trimmed();
                 if (origNum.contains('/')) origNum = origNum.split('/').first().trimmed();
-                if (!origNum.isEmpty() && it->text().trimmed().toInt() != origNum.toInt()) return true;
+                if (curNum.isEmpty() != origNum.isEmpty()) return true;
+                if (!origNum.isEmpty()) {
+                    bool curOk = false, origOk = false;
+                    const int curInt = curNum.toInt(&curOk);
+                    const int origInt = origNum.toInt(&origOk);
+                    if (curOk && origOk) {
+                        if (curInt != origInt) return true;
+                    } else if (curNum != origNum) {
+                        return true;
+                    }
+                }
             }
         }
     }
     return false;
 }
 
+void AudioTagDialog::setTitlePrefix(const QString &prefix)
+{
+    m_titlePrefix = prefix;
+    updateDynamicDialogTitle();
+}
+
+void AudioTagDialog::updateDynamicDialogTitle()
+{
+    if (m_tracks.isEmpty()) {
+        setDialogTitle(m_titlePrefix + tr("Album, Folder & Tag Organizer - BubezView"));
+        return;
+    }
+
+    const QFileInfo firstFi(m_tracks[0].filePath);
+    QString title;
+    if (m_trackEditMode) {
+        const QString art = m_txtArtist ? m_txtArtist->text().trimmed() : m_tracks[0].metadata.artist.trimmed();
+        const QString trkTitle = (m_tableTracks && m_tableTracks->item(0, 1))
+            ? m_tableTracks->item(0, 1)->text().trimmed()
+            : m_tracks[0].metadata.title.trimmed();
+        if (!art.isEmpty() && !trkTitle.isEmpty()) {
+            title = QStringLiteral("%1 — %2").arg(art, trkTitle);
+        } else if (!trkTitle.isEmpty()) {
+            title = trkTitle;
+        } else {
+            title = firstFi.fileName();
+        }
+    } else {
+        QString art = effectiveAlbumArtist();
+        if (art.isEmpty() && m_txtArtist) art = m_txtArtist->text().trimmed();
+        const QString alb = m_txtAlbum ? m_txtAlbum->text().trimmed() : QString();
+        const QString yr = m_txtYear ? m_txtYear->text().trimmed() : QString();
+
+        if (!art.isEmpty() && !alb.isEmpty()) {
+            title = QStringLiteral("%1 — %2").arg(art, alb);
+        } else if (!alb.isEmpty()) {
+            title = alb;
+        } else if (!art.isEmpty()) {
+            title = art;
+        } else {
+            title = firstFi.dir().dirName();
+        }
+        if (!yr.isEmpty() && !title.contains(yr)) {
+            title += QStringLiteral(" (%1)").arg(yr);
+        }
+    }
+
+    if (!title.isEmpty()) {
+        setDialogTitle(m_titlePrefix + title);
+    }
+}
+
 void AudioTagDialog::updateLivePreviews()
 {
     if (m_isUpdatingUi) return;
     m_isUpdatingUi = true;
+
+    updateDynamicDialogTitle();
 
     if (!m_tracks.isEmpty()) {
         const QDir albumDir = QFileInfo(m_tracks[0].filePath).dir();
@@ -388,6 +543,16 @@ void AudioTagDialog::updateLivePreviews()
         }
     }
 
+    if (m_lblTracksCount) {
+        const bool isComp = m_chkCompilation && m_chkCompilation->isChecked();
+        m_lblTracksCount->setText(isComp
+            ? tr("Tracks (%1) • Compilation").arg(m_tracks.size())
+            : tr("Tracks (%1)").arg(m_tracks.size()));
+    }
+    if (m_lblFilesCount) {
+        m_lblFilesCount->setText(tr("Rename Preview • %1 file(s)").arg(m_tracks.size()));
+    }
+
     if (m_tableFilesPreview) {
         m_tableFilesPreview->setRowCount(m_tracks.size());
         for (int i = 0; i < m_tracks.size(); ++i) {
@@ -406,10 +571,10 @@ void AudioTagDialog::updateLivePreviews()
 
             m_tableFilesPreview->setItem(i, 2, new QTableWidgetItem(newName));
 
-            const bool differs = (!newName.isEmpty() && newName.compare(curName, Qt::CaseInsensitive) != 0);
+            const bool differs = (!newName.isEmpty() && newName != curName);
             QString statusTxt = tr("OK");
             QColor statusCol(QStringLiteral("#94a3b8"));
-            if (differs && m_filesActionStaged) {
+            if (differs && m_filesActionStaged && !m_trackEditMode) {
                 statusTxt = tr("Rename");
                 statusCol = QColor(QStringLiteral("#22c55e"));
             } else if (differs) {
@@ -433,132 +598,95 @@ void AudioTagDialog::updateHealthBadges()
 {
     if (m_tracks.isEmpty()) return;
 
-    auto styleBadge = [](QPushButton *btn, const QString &state, bool active) {
+    const bool isLightTheme = ThemeManager::isLight(ThemeManager::currentPreset());
+    const QString tabText = isLightTheme ? QStringLiteral("#0f172a") : QStringLiteral("#eff0f1");
+    const QString tabSubText = isLightTheme ? QStringLiteral("#475569") : QStringLiteral("#94a3b8");
+    const QString tabAccent = isLightTheme ? QStringLiteral("#0284c7") : QStringLiteral("#3b82f6");
+
+    auto styleBadge = [&](QPushButton *btn, const QString &state, bool active) {
         if (!btn) return;
-        QString bg, fg, bd;
+        QString dotColor;
         if (state == QLatin1String("ok")) {
-            bg = active ? QStringLiteral("rgba(34, 197, 94, 0.30)") : QStringLiteral("rgba(34, 197, 94, 0.14)");
-            fg = QStringLiteral("#4ade80");
-            bd = active ? QStringLiteral("#4ade80") : QStringLiteral("rgba(34, 197, 94, 0.40)");
+            dotColor = isLightTheme ? QStringLiteral("#16a34a") : QStringLiteral("#4ade80");
         } else if (state == QLatin1String("warn")) {
-            bg = active ? QStringLiteral("rgba(245, 158, 11, 0.30)") : QStringLiteral("rgba(245, 158, 11, 0.14)");
-            fg = QStringLiteral("#fbbf24");
-            bd = active ? QStringLiteral("#fbbf24") : QStringLiteral("rgba(245, 158, 11, 0.40)");
+            dotColor = isLightTheme ? QStringLiteral("#d97706") : QStringLiteral("#fbbf24");
         } else {
-            bg = active ? QStringLiteral("rgba(239, 68, 68, 0.30)") : QStringLiteral("rgba(239, 68, 68, 0.14)");
-            fg = QStringLiteral("#f87171");
-            bd = active ? QStringLiteral("#f87171") : QStringLiteral("rgba(239, 68, 68, 0.40)");
+            dotColor = isLightTheme ? QStringLiteral("#dc2626") : QStringLiteral("#f87171");
         }
-        const QString borderWidth = active ? QStringLiteral("2px") : QStringLiteral("1px");
+        // Crisp antialiased 8x8 status dot icon
+        QPixmap dotPix(10, 10);
+        dotPix.fill(Qt::transparent);
+        {
+            QPainter p(&dotPix);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(dotColor));
+            p.drawEllipse(1, 1, 8, 8);
+        }
+        btn->setIcon(QIcon(dotPix));
+        btn->setIconSize(QSize(10, 10));
+
+        const QString fg = active ? tabText : tabSubText;
+        const QString borderBottom = active
+            ? QStringLiteral("2px solid %1").arg(tabAccent)
+            : QStringLiteral("2px solid transparent");
+        const QString weight = active ? QStringLiteral("700") : QStringLiteral("600");
         btn->setStyleSheet(QStringLiteral(
-            "QPushButton { background-color: %1; color: %2; border: %4 solid %3; "
-            "border-radius: 12px; padding: 4px 11px; font-size: 11px; font-weight: 700; }"
-            "QPushButton:hover { border-color: %2; }")
-            .arg(bg, fg, bd, borderWidth));
+            "QPushButton { background: transparent; color: %1; border: none; border-bottom: %2; "
+            "border-radius: 0px; padding: 6px 12px 8px 12px; font-size: 12px; font-weight: %3; }"
+            "QPushButton:hover { color: %4; border-bottom-color: %5; }")
+            .arg(fg, borderBottom, weight, tabText, dotColor));
     };
 
-    const QString curFolder = QFileInfo(m_tracks[0].filePath).dir().dirName();
-    if (hasPendingFolderRename()) {
-        m_badgeFolder->setText(tr("Folder: Rename"));
-        m_badgeFolder->setToolTip(tr("Album folder will be renamed to '%1' on Apply.").arg(computeTargetFolderName()));
-        styleBadge(m_badgeFolder, QStringLiteral("warn"), m_activeSection == 0);
-    } else if (folderMatchesAnyPreset(curFolder)) {
-        m_badgeFolder->setText(tr("Folder: OK"));
-        m_badgeFolder->setToolTip(tr("Folder name already matches a standard naming preset."));
-        styleBadge(m_badgeFolder, QStringLiteral("ok"), m_activeSection == 0);
-    } else {
-        m_badgeFolder->setText(tr("Folder: To Uniform"));
-        m_badgeFolder->setToolTip(tr("Folder name '%1' does not match the selected naming preset (suggested: '%2').")
-                                      .arg(curFolder, computeTargetFolderName()));
-        styleBadge(m_badgeFolder, QStringLiteral("warn"), m_activeSection == 0);
-    }
+    // Unified live audit via runLiveAlbumAudit() (single source of truth for Folder, Files, Tags, Cover, Extras, CUE)
+    const int total = m_tracks.size();
+    const AudioAlbumAuditor::AuditReport rep = runLiveAlbumAudit(true);
 
     int filesDiff = 0;
-    for (int i = 0; i < m_tracks.size(); ++i) {
-        if (QFileInfo(m_tracks[i].filePath).fileName().compare(computeTargetFileName(i), Qt::CaseInsensitive) != 0) filesDiff++;
+    for (int i = 0; i < total; ++i) {
+        if (QFileInfo(m_tracks[i].filePath).fileName() != computeTargetFileName(i)) filesDiff++;
     }
-    const int total = m_tracks.size();
-    if (filesDiff == 0) {
-        m_badgeFiles->setText(tr("Files: %1/%1 OK").arg(total));
-        m_badgeFiles->setToolTip(tr("All %1 track filenames match the active naming pattern.").arg(total));
-        styleBadge(m_badgeFiles, QStringLiteral("ok"), m_activeSection == 1);
-    } else {
+    const bool filesOk = (rep.fileHealth == AudioAlbumAuditor::Health::Good) && !(m_filesActionStaged && filesDiff > 0);
+    if (m_filesActionStaged && filesDiff > 0) {
         m_badgeFiles->setText(tr("Files: %1 to rename").arg(filesDiff));
-        m_badgeFiles->setToolTip(tr("%1 of %2 track filename(s) differ from the selected pattern. Open the Files tab to review.").arg(filesDiff).arg(total));
+        m_badgeFiles->setToolTip(tr("%1 of %2 track filename(s) staged for rename on Apply.").arg(filesDiff).arg(total));
+        styleBadge(m_badgeFiles, QStringLiteral("warn"), m_activeSection == 1);
+    } else if (rep.fileHealth == AudioAlbumAuditor::Health::Good) {
+        m_badgeFiles->setText(tr("Files: %1/%1 OK").arg(total));
+        m_badgeFiles->setToolTip(tr("All %1 track filenames are clean, numbered, and coherent.").arg(total));
+        styleBadge(m_badgeFiles, QStringLiteral("ok"), m_activeSection == 1);
+    } else if (rep.fileHealth == AudioAlbumAuditor::Health::Critical) {
+        m_badgeFiles->setText(tr("Files: Issues"));
+        m_badgeFiles->setToolTip(rep.fileNotes.join(QLatin1Char('\n')));
+        styleBadge(m_badgeFiles, QStringLiteral("err"), m_activeSection == 1);
+    } else {
+        m_badgeFiles->setText(tr("Files: Review"));
+        m_badgeFiles->setToolTip(rep.fileNotes.join(QLatin1Char('\n')));
         styleBadge(m_badgeFiles, QStringLiteral("warn"), m_activeSection == 1);
     }
 
-    int tagsComplete = 0;
-    int missingTitle = 0, missingArtist = 0, missingAlbum = 0, missingYear = 0, missingTrackNum = 0;
-    QSet<QString> uniqueAlbumsLower;
-    QSet<QString> uniqueArtistsLower;
-    QStringList sampleAlbums;
-    for (int i = 0; i < total; ++i) {
-        const QString tTitle = m_tableTracks->item(i, 1) ? m_tableTracks->item(i, 1)->text().trimmed() : QString();
-        const QString tArtist = m_tableTracks->item(i, 2) ? m_tableTracks->item(i, 2)->text().trimmed() : QString();
-        const QString tAlbum = m_tableTracks->item(i, 3) ? m_tableTracks->item(i, 3)->text().trimmed() : QString();
-        const QString tYear = m_tableTracks->item(i, 4) ? m_tableTracks->item(i, 4)->text().trimmed() : QString();
-        const QString tNum = m_tableTracks->item(i, 0) ? m_tableTracks->item(i, 0)->text().trimmed() : QString();
-
-        const bool hasTitle = !tTitle.isEmpty();
-        const bool hasArtist = !tArtist.isEmpty() || !effectiveAlbumArtist().isEmpty();
-        const bool hasAlbum = !tAlbum.isEmpty();
-        const bool hasYear = !tYear.isEmpty();
-        if (!hasTitle) ++missingTitle;
-        if (!hasArtist) ++missingArtist;
-        if (!hasAlbum) ++missingAlbum;
-        if (!hasYear) ++missingYear;
-        if (tNum.isEmpty()) ++missingTrackNum;
-        if (!tArtist.isEmpty()) uniqueArtistsLower.insert(tArtist.toLower());
-        if (hasAlbum) {
-            const QString low = tAlbum.toLower();
-            if (!uniqueAlbumsLower.contains(low)) {
-                uniqueAlbumsLower.insert(low);
-                if (sampleAlbums.size() < 4) sampleAlbums << tAlbum;
-            }
-        }
-        if (hasTitle && hasArtist && hasAlbum && hasYear) tagsComplete++;
-    }
-    const bool hasMixedAlbums = (uniqueAlbumsLower.size() >= 2);
-    QStringList missingDetails;
-    if (missingAlbum > 0) missingDetails << tr("album (%1)").arg(missingAlbum);
-    if (missingArtist > 0) missingDetails << tr("artist (%1)").arg(missingArtist);
-    if (missingTitle > 0) missingDetails << tr("title (%1)").arg(missingTitle);
-    if (missingYear > 0) missingDetails << tr("year (%1)").arg(missingYear);
-    if (missingTrackNum > 0) missingDetails << tr("track # (%1)").arg(missingTrackNum);
-
-    if (tagsComplete == total && !hasMixedAlbums && missingTrackNum == 0) {
+    const bool tagsOk = (rep.tagHealth == AudioAlbumAuditor::Health::Good);
+    if (tagsOk) {
         m_badgeTags->setText(tr("Tags: %1/%1 Complete").arg(total));
         m_badgeTags->setToolTip(tr("All %1 tracks have consistent Title, Artist, Album, Year, and Track # tags.").arg(total));
         styleBadge(m_badgeTags, QStringLiteral("ok"), m_activeSection == 2);
-    } else if (tagsComplete == total && hasMixedAlbums) {
-        m_badgeTags->setText(tr("Tags: %1 Mixed Albums").arg(uniqueAlbumsLower.size()));
-        m_badgeTags->setToolTip(
-            tr("Tracks in this folder have %1 different Album tags (%2).\n"
-               "Set one shared Album title (and check Compilation if needed) to keep the album together.")
-                .arg(uniqueAlbumsLower.size())
-                .arg(sampleAlbums.join(QStringLiteral(", "))));
-        styleBadge(m_badgeTags, QStringLiteral("warn"), m_activeSection == 2);
-    } else if (tagsComplete > 0 || missingTrackNum > 0) {
-        m_badgeTags->setText(tr("Tags: %1/%2 Incomplete").arg(tagsComplete).arg(total));
-        QString tip = tr("Missing fields: %1.").arg(missingDetails.join(QStringLiteral(", ")));
-        if (hasMixedAlbums) {
-            tip += QLatin1Char('\n') + tr("Also found %1 different Album tags (%2).")
-                       .arg(uniqueAlbumsLower.size()).arg(sampleAlbums.join(QStringLiteral(", ")));
-        }
-        m_badgeTags->setToolTip(tip);
-        styleBadge(m_badgeTags, QStringLiteral("warn"), m_activeSection == 2);
-    } else {
+    } else if (rep.tagHealth == AudioAlbumAuditor::Health::Critical) {
         m_badgeTags->setText(tr("Tags: Missing"));
-        m_badgeTags->setToolTip(tr("All %1 tracks are missing essential metadata (%2).\nUse 'Search Tags Online' or 'Auto-Fix Album' to populate them.")
-                                    .arg(total).arg(missingDetails.join(QStringLiteral(", "))));
+        m_badgeTags->setToolTip(rep.tagNotes.isEmpty()
+                                    ? tr("Essential metadata is missing. Use 'Auto-Fix Album' or 'Recognize Tracks (AcoustID)'.")
+                                    : rep.tagNotes.join(QLatin1Char('\n')));
         styleBadge(m_badgeTags, QStringLiteral("err"), m_activeSection == 2);
+    } else {
+        m_badgeTags->setText(rep.hasMixedAlbums ? tr("Tags: Mixed Albums") : tr("Tags: Review"));
+        m_badgeTags->setToolTip(rep.tagNotes.join(QLatin1Char('\n')));
+        styleBadge(m_badgeTags, QStringLiteral("warn"), m_activeSection == 2);
     }
 
     int covCount = 0;
     for (const auto &t : m_tracks) {
         if (t.metadata.hasEmbeddedCover || t.originalHadCover) covCount++;
     }
+    const bool noCoverExempt = (m_chkNoCoverAvailable && m_chkNoCoverAvailable->isChecked());
     if (!m_newCoverPath.isEmpty()) {
         m_badgeCover->setText(tr("Cover: Staged"));
         m_badgeCover->setToolTip(tr("New cover art '%1' is ready to be embedded on Apply.").arg(QFileInfo(m_newCoverPath).fileName()));
@@ -575,48 +703,70 @@ void AudioTagDialog::updateHealthBadges()
         m_badgeCover->setText(tr("Cover: %1/%2 Embedded").arg(covCount).arg(total));
         m_badgeCover->setToolTip(tr("Only %1 of %2 tracks have embedded cover art. Open the Cover tab to embed it on all tracks.").arg(covCount).arg(total));
         styleBadge(m_badgeCover, QStringLiteral("warn"), m_activeSection == 3);
+    } else if (noCoverExempt) {
+        m_badgeCover->setText(tr("Cover: Exempt"));
+        m_badgeCover->setToolTip(tr("Marked as having no official cover art available (ignored in issue checks)."));
+        styleBadge(m_badgeCover, QStringLiteral("ok"), m_activeSection == 3);
     } else {
         m_badgeCover->setText(tr("Cover: Missing"));
         m_badgeCover->setToolTip(tr("No cover art is embedded inside the audio files. Open the Cover tab to browse a folder image or download one online."));
         styleBadge(m_badgeCover, QStringLiteral("err"), m_activeSection == 3);
     }
 
-    // Populate the Album Health & Diagnosis card on the right side of the Folder tab
+    const QString curFolder = QFileInfo(m_tracks[0].filePath).dir().dirName();
+    const bool ignoreWarnings = (m_chkIgnoreWarnings && m_chkIgnoreWarnings->isChecked());
+    const bool folderOk = ignoreWarnings || (!hasPendingFolderRename() && (rep.folderHealth == AudioAlbumAuditor::Health::Good));
+    const bool coverOk = ignoreWarnings || (!m_newCoverPath.isEmpty() || (!m_removeCover && (covCount == total || noCoverExempt)));
+    const bool allGood = ignoreWarnings || (folderOk && filesOk && tagsOk && coverOk);
+
+    if (ignoreWarnings) {
+        m_badgeFolder->setText(tr("Info: Ignored"));
+        m_badgeFolder->setToolTip(tr("Warnings are ignored for this folder (excluded from 'Problems only' and Auto-Fix)."));
+        styleBadge(m_badgeFolder, QStringLiteral("ok"), m_activeSection == 0);
+    } else if (hasPendingFolderRename()) {
+        m_badgeFolder->setText(tr("Info: Rename"));
+        m_badgeFolder->setToolTip(tr("Album folder will be renamed to '%1' on Apply.").arg(computeTargetFolderName()));
+        styleBadge(m_badgeFolder, QStringLiteral("warn"), m_activeSection == 0);
+    } else if (allGood) {
+        m_badgeFolder->setText(tr("Info: OK"));
+        m_badgeFolder->setToolTip(tr("Album overview: tags, cover, files, and folder are all in order."));
+        styleBadge(m_badgeFolder, QStringLiteral("ok"), m_activeSection == 0);
+    } else if (rep.overallHealth == AudioAlbumAuditor::Health::Critical && !coverOk && !noCoverExempt) {
+        m_badgeFolder->setText(tr("Info: Issues"));
+        m_badgeFolder->setToolTip(rep.summaryNotes.join(QLatin1Char('\n')));
+        styleBadge(m_badgeFolder, QStringLiteral("err"), m_activeSection == 0);
+    } else {
+        m_badgeFolder->setText(tr("Info: Check"));
+        m_badgeFolder->setToolTip(rep.summaryNotes.isEmpty()
+                                      ? tr("Album overview and folder naming")
+                                      : rep.summaryNotes.join(QLatin1Char('\n')));
+        styleBadge(m_badgeFolder, QStringLiteral("warn"), m_activeSection == 0);
+    }
+
+    // Populate the Info & Album Diagnosis dashboard on Right Page 0
     const bool isLight = ThemeManager::isLight(ThemeManager::currentPreset());
     const QString colOk   = isLight ? QStringLiteral("#15803d") : QStringLiteral("#4ade80");
     const QString colWarn = isLight ? QStringLiteral("#b45309") : QStringLiteral("#fbbf24");
     const QString colErr  = isLight ? QStringLiteral("#b91c1c") : QStringLiteral("#f87171");
+    const QString colMute = isLight ? QStringLiteral("#475569") : QStringLiteral("#94a3b8");
 
-    const bool folderOk = !hasPendingFolderRename() && folderMatchesAnyPreset(curFolder);
-    const bool tagsOk = (tagsComplete == total && !hasMixedAlbums && missingTrackNum == 0);
-    const bool coverOk = (!m_newCoverPath.isEmpty() || (!m_removeCover && covCount == total));
-    const bool hasFolderImageOnly = (covCount == 0 && !m_tracks.isEmpty() && !m_tracks[0].originalCover.isNull());
+    const bool hasFolderImageOnly = (covCount == 0 && !m_tracks.isEmpty()
+                                     && (!m_tracks[0].originalCover.isNull() || rep.hasFolderCover));
 
     if (m_lblDiagTags) {
         if (tagsOk) {
-            m_lblDiagTags->setText(tr("✅ Tags complete and consistent across all %1 tracks.").arg(total));
+            QString msg = tr("✅ Tags complete and consistent across all %1 tracks.").arg(total);
+            if (rep.isGreatestHitsOrMultiYear) {
+                msg += QStringLiteral(" ") + tr("(Multi-year collection / Greatest Hits)");
+            }
+            m_lblDiagTags->setText(msg);
             m_lblDiagTags->setStyleSheet(QStringLiteral("color: %1;").arg(colOk));
-        } else if (hasMixedAlbums && uniqueArtistsLower.size() <= 1) {
-            m_lblDiagTags->setText(
-                tr("⚠️ Mixed album by the same artist (%1 different albums: %2) — click 'Unify as Compilation' or set one shared Album name.")
-                    .arg(uniqueAlbumsLower.size())
-                    .arg(sampleAlbums.join(QStringLiteral(", "))));
-            m_lblDiagTags->setStyleSheet(QStringLiteral("color: %1;").arg(colWarn));
-        } else if (hasMixedAlbums) {
-            m_lblDiagTags->setText(
-                tr("⚠️ Multi-artist compilation (%1 artists, %2 different albums) — click 'Unify as Compilation' to assign one shared Album name.")
-                    .arg(uniqueArtistsLower.size())
-                    .arg(uniqueAlbumsLower.size()));
-            m_lblDiagTags->setStyleSheet(QStringLiteral("color: %1;").arg(colWarn));
-        } else if (tagsComplete > 0 || missingTrackNum > 0) {
-            m_lblDiagTags->setText(
-                tr("⚠️ Incomplete tags — missing: %1. Use 'Auto-Fix Album' or edit in the Tags tab.")
-                    .arg(missingDetails.join(QStringLiteral(", "))));
-            m_lblDiagTags->setStyleSheet(QStringLiteral("color: %1;").arg(colWarn));
-        } else {
-            m_lblDiagTags->setText(
-                tr("❌ No tags found in audio files — click 'Search Tags Online' or 'Auto-Fix Album' to populate them."));
+        } else if (rep.tagHealth == AudioAlbumAuditor::Health::Critical) {
+            m_lblDiagTags->setText(tr("❌ Tags: %1").arg(rep.tagNotes.join(QStringLiteral(" • "))));
             m_lblDiagTags->setStyleSheet(QStringLiteral("color: %1;").arg(colErr));
+        } else {
+            m_lblDiagTags->setText(tr("⚠️ Tags: %1").arg(rep.tagNotes.join(QStringLiteral(" • "))));
+            m_lblDiagTags->setStyleSheet(QStringLiteral("color: %1;").arg(colWarn));
         }
     }
 
@@ -636,6 +786,9 @@ void AudioTagDialog::updateHealthBadges()
         } else if (hasFolderImageOnly) {
             m_lblDiagCover->setText(tr("⚠️ Image found in folder, but not embedded in audio files — open the Cover tab to embed it."));
             m_lblDiagCover->setStyleSheet(QStringLiteral("color: %1;").arg(colWarn));
+        } else if (noCoverExempt) {
+            m_lblDiagCover->setText(tr("✅ Marked as no cover available (ignored in issue checks)."));
+            m_lblDiagCover->setStyleSheet(QStringLiteral("color: %1;").arg(colOk));
         } else {
             m_lblDiagCover->setText(tr("❌ Cover art not found — search the web from the Cover tab or use 'Auto-Fix Album'."));
             m_lblDiagCover->setStyleSheet(QStringLiteral("color: %1;").arg(colErr));
@@ -643,26 +796,55 @@ void AudioTagDialog::updateHealthBadges()
     }
 
     if (m_lblDiagFiles) {
-        const QString targetFolder = computeTargetFolderName();
-        if (hasMixedAlbums && !targetFolder.isEmpty() && targetFolder != curFolder) {
-            m_lblDiagFiles->setText(
-                tr("⚠️ Suggested folder '%1' only uses the first track's album — unify the Album tag first.")
-                    .arg(targetFolder));
+        if (m_filesActionStaged && filesDiff > 0) {
+            m_lblDiagFiles->setText(tr("⚠️ Files: %1 file(s) staged for rename on Apply.").arg(filesDiff));
             m_lblDiagFiles->setStyleSheet(QStringLiteral("color: %1;").arg(colWarn));
-        } else if (folderOk && filesDiff == 0) {
-            m_lblDiagFiles->setText(tr("✅ Folder name and all %1 track filenames match the selected preset.").arg(total));
+        } else if (rep.fileHealth == AudioAlbumAuditor::Health::Good) {
+            m_lblDiagFiles->setText(tr("✅ All %1 track filenames are clean and coherent.").arg(total));
             m_lblDiagFiles->setStyleSheet(QStringLiteral("color: %1;").arg(colOk));
         } else {
-            QStringList nameIssues;
-            if (!folderOk) nameIssues << tr("folder name to uniform");
-            if (filesDiff > 0) nameIssues << tr("%1 file(s) to rename").arg(filesDiff);
-            m_lblDiagFiles->setText(tr("⚠️ Naming: %1.").arg(nameIssues.join(QStringLiteral(" • "))));
+            m_lblDiagFiles->setText(tr("⚠️ Files: %1.").arg(rep.fileNotes.join(QStringLiteral(" • "))));
             m_lblDiagFiles->setStyleSheet(QStringLiteral("color: %1;").arg(colWarn));
         }
     }
 
+    if (m_lblDiagFolder) {
+        const QString targetFolder = computeTargetFolderName();
+        if (rep.hasMixedAlbums && !targetFolder.isEmpty() && targetFolder != curFolder) {
+            m_lblDiagFolder->setText(
+                tr("⚠️ Suggested folder '%1' only uses the first track's album — unify the Album tag first.")
+                    .arg(targetFolder));
+            m_lblDiagFolder->setStyleSheet(QStringLiteral("color: %1;").arg(colWarn));
+        } else if (folderOk) {
+            m_lblDiagFolder->setText(tr("✅ Album folder name '%1' is clean and coherent.").arg(curFolder));
+            m_lblDiagFolder->setStyleSheet(QStringLiteral("color: %1;").arg(colOk));
+        } else if (!rep.folderNotes.isEmpty()) {
+            m_lblDiagFolder->setText(tr("⚠️ Folder: %1.").arg(rep.folderNotes.join(QStringLiteral(" • "))));
+            m_lblDiagFolder->setStyleSheet(QStringLiteral("color: %1;").arg(colWarn));
+        } else {
+            m_lblDiagFolder->setText(tr("⚠️ Folder name '%1' can be uniformed to '%2'.")
+                                         .arg(curFolder, targetFolder.isEmpty() ? curFolder : targetFolder));
+            m_lblDiagFolder->setStyleSheet(QStringLiteral("color: %1;").arg(colWarn));
+        }
+    }
+
+    if (m_lblDiagExtras) {
+        if (rep.extraFiles.isEmpty()) {
+            m_lblDiagExtras->setVisible(false);
+        } else {
+            const int showCount = qMin(4, rep.extraFiles.size());
+            QString preview = rep.extraFiles.mid(0, showCount).join(QStringLiteral(", "));
+            if (rep.extraFiles.size() > showCount) {
+                preview += tr(" (+%1 more)").arg(rep.extraFiles.size() - showCount);
+            }
+            m_lblDiagExtras->setText(tr("📎 %1 extra non-audio file(s) in folder (preserved): %2")
+                                         .arg(rep.extraFiles.size()).arg(preview));
+            m_lblDiagExtras->setStyleSheet(QStringLiteral("color: %1;").arg(colMute));
+            m_lblDiagExtras->setVisible(true);
+        }
+    }
+
     if (m_lblDiagAllOk) {
-        const bool allGood = folderOk && filesDiff == 0 && tagsOk && coverOk;
         m_lblDiagAllOk->setVisible(allGood);
         if (allGood) {
             m_lblDiagAllOk->setText(tr("🎉 Everything is in order! Folder, files, tags, and cover art are ready."));
@@ -670,8 +852,18 @@ void AudioTagDialog::updateHealthBadges()
         }
     }
 
+    const bool hasAlbumDups = static_cast<bool>(m_duplicateResolver) && (m_duplicateGroupCount > 0);
+    if (m_btnResolveDuplicates) {
+        m_btnResolveDuplicates->setText(tr("🔴 Duplicates (%1) →").arg(m_duplicateGroupCount));
+        m_btnResolveDuplicates->setVisible(hasAlbumDups);
+    }
+    if (m_btnJumpTags) m_btnJumpTags->setVisible(!tagsOk && !hasAlbumDups);
+    if (m_btnJumpCover) m_btnJumpCover->setVisible(!coverOk);
+    if (m_btnJumpFiles) m_btnJumpFiles->setVisible(!filesOk);
+    if (m_btnJumpFolder) m_btnJumpFolder->setVisible(!folderOk);
+
     if (m_btnUnifyCompilation) {
-        m_btnUnifyCompilation->setVisible(hasMixedAlbums);
+        m_btnUnifyCompilation->setVisible(rep.hasMixedAlbums || rep.needsArtistSupervision);
     }
 }
 
@@ -680,33 +872,223 @@ void AudioTagDialog::onUnifyCompilationClicked()
     if (m_tracks.isEmpty()) return;
 
     const QString folderName = QFileInfo(m_tracks[0].filePath).dir().dirName();
-    QString suggested = folderName;
-    suggested.replace(QRegularExpression(QStringLiteral(R"(\[[^\]]*\])")), QStringLiteral(" "));
-    suggested.replace(QRegularExpression(QStringLiteral(R"(\{[^\}]*\})")), QStringLiteral(" "));
-    suggested.remove(QRegularExpression(
+    QString cleanedFolder = folderName;
+    cleanedFolder.replace(QRegularExpression(QStringLiteral(R"(\[[^\]]*\])")), QStringLiteral(" "));
+    cleanedFolder.replace(QRegularExpression(QStringLiteral(R"(\{[^\}]*\})")), QStringLiteral(" "));
+    cleanedFolder.remove(QRegularExpression(
         QStringLiteral(R"(\b(?:flac|mp3|wav|ape|alac|aac|ogg|opus|dsd|sacd|lossless|hi-?res|24\s*bit|16\s*bit|320\s*kbps|vbr|cbr|remaster(?:ed)?|rip|eac)\b)"),
         QRegularExpression::CaseInsensitiveOption));
-    suggested.replace(QRegularExpression(QStringLiteral(R"([_]+)")), QStringLiteral(" "));
-    suggested = suggested.simplified();
-    if (suggested.isEmpty()) suggested = folderName;
+    cleanedFolder.replace(QRegularExpression(QStringLiteral(R"([_]+)")), QStringLiteral(" "));
+    cleanedFolder = cleanedFolder.simplified();
+    if (cleanedFolder.isEmpty()) cleanedFolder = folderName;
 
-    bool ok = false;
-    const QString chosenAlbum = FramelessDialog::getTextInput(
-        this,
-        tr("Unify as Compilation"),
-        tr("Enter the single Album name to apply to all %1 tracks\n(suggested from the folder name):").arg(m_tracks.size()),
-        suggested,
-        false,
-        &ok);
-    if (!ok || chosenAlbum.trimmed().isEmpty()) return;
+    // Strip leading year prefix (e.g. "2014 - Dire Straits & Mark Knopfler" -> "Dire Straits & Mark Knopfler")
+    QString folderNoYear = cleanedFolder;
+    folderNoYear.remove(QRegularExpression(QStringLiteral(R"(^(?:\(?\d{4}\)?\s*[-–—]\s*))")));
+    folderNoYear = folderNoYear.trimmed();
 
-    const QString cleanAlbum = chosenAlbum.trimmed();
+    // Prefer an already-uniform Album name across tracks; otherwise fall back to cleaned folder name
+    QSet<QString> distinctAlbums;
+    QHash<QString, int> artistFreq;
+    QHash<QString, QString> artistDisplay;
+    QString existingAlbumArtist;
+    for (const auto &trk : m_tracks) {
+        const QString alb = trk.metadata.album.trimmed();
+        if (!alb.isEmpty()) distinctAlbums.insert(alb);
+
+        const QString aa = trk.metadata.albumArtist.trimmed();
+        if (!aa.isEmpty() && aa.compare(QStringLiteral("Various Artists"), Qt::CaseInsensitive) != 0
+            && existingAlbumArtist.isEmpty()) {
+            existingAlbumArtist = aa;
+        }
+
+        const QString art = trk.metadata.artist.trimmed();
+        if (!art.isEmpty() && art.compare(QStringLiteral("Various Artists"), Qt::CaseInsensitive) != 0) {
+            const QString key = art.toLower();
+            artistFreq[key] += 1;
+            if (!artistDisplay.contains(key)) artistDisplay[key] = art;
+        }
+    }
+
+    QString suggestedAlbum = (distinctAlbums.size() == 1) ? *distinctAlbums.constBegin() : cleanedFolder;
+    if (suggestedAlbum.isEmpty()) suggestedAlbum = cleanedFolder;
+
+    QString dominantArtist;
+    int bestArtistCount = 0;
+    for (auto it = artistFreq.cbegin(); it != artistFreq.cend(); ++it) {
+        if (it.value() > bestArtistCount) {
+            bestArtistCount = it.value();
+            dominantArtist = artistDisplay.value(it.key());
+        }
+    }
+
+    QString suggestedAlbumArtist = existingAlbumArtist;
+    if (suggestedAlbumArtist.isEmpty()) {
+        // If the folder name looks like a band/soloist pair (contains "&" or "+"), suggest it directly
+        if (!folderNoYear.isEmpty() && (folderNoYear.contains(QLatin1Char('&')) || folderNoYear.contains(QLatin1Char('+')))) {
+            suggestedAlbumArtist = folderNoYear;
+        } else if (!dominantArtist.isEmpty()) {
+            suggestedAlbumArtist = dominantArtist;
+        } else {
+            suggestedAlbumArtist = folderNoYear.isEmpty() ? cleanedFolder : folderNoYear;
+        }
+    }
+
+    // Build a themed FramelessDialog letting the user choose between Collection/Best Of and Compilation
+    FramelessDialog dlg(this);
+    dlg.setDialogTitle(tr("Unify as Collection or Compilation"));
+    dlg.setModal(true);
+    dlg.setResizable(false);
+    dlg.setMinimumWidth(520);
+
+    const bool isDark = ThemeManager::isDarkTheme();
+    const QString mutedColor = isDark ? QStringLiteral("#94a3b8") : QStringLiteral("#475569");
+    const QString inputBg = isDark ? QStringLiteral("#1e293b") : QStringLiteral("#ffffff");
+    const QString inputFg = isDark ? QStringLiteral("#f1f5f9") : QStringLiteral("#0f172a");
+    const QString inputBorder = isDark ? QStringLiteral("rgba(255,255,255,0.18)") : QStringLiteral("rgba(15,23,42,0.20)");
+
+    auto *lay = dlg.contentLayout();
+    lay->setContentsMargins(20, 16, 20, 18);
+    lay->setSpacing(10);
+
+    auto *lblIntro = new QLabel(
+        tr("Choose how to organize these %1 tracks. Each track keeps its individual Artist tag.").arg(m_tracks.size()),
+        &dlg);
+    lblIntro->setWordWrap(true);
+    lblIntro->setStyleSheet(QStringLiteral("background: transparent;"));
+    lay->addWidget(lblIntro);
+
+    const QString radioStyle = QStringLiteral("QRadioButton { font-weight: 700; background: transparent; spacing: 8px; padding: 2px 0px; }");
+    const QString hintStyle = QStringLiteral("QLabel { color: %1; font-size: 11px; background: transparent; padding-left: 24px; padding-bottom: 4px; }").arg(mutedColor);
+
+    auto *radioCollection = new QRadioButton(tr("Collection / Best Of (related artists, e.g. Band && Soloist)"), &dlg);
+    radioCollection->setChecked(true);
+    radioCollection->setStyleSheet(radioStyle);
+    lay->addWidget(radioCollection);
+
+    auto *lblColHint = new QLabel(
+        tr("Sets a shared Album Artist, clears the Compilation flag, and keeps each track's Artist intact."),
+        &dlg);
+    lblColHint->setWordWrap(true);
+    lblColHint->setStyleSheet(hintStyle);
+    lay->addWidget(lblColHint);
+
+    auto *radioCompilation = new QRadioButton(tr("Compilation (Various Artists)"), &dlg);
+    radioCompilation->setStyleSheet(radioStyle);
+    lay->addWidget(radioCompilation);
+
+    auto *lblCompHint = new QLabel(
+        tr("Sets Album Artist to 'Various Artists' and enables the Compilation flag (TCMP=1) on all tracks."),
+        &dlg);
+    lblCompHint->setWordWrap(true);
+    lblCompHint->setStyleSheet(hintStyle);
+    lay->addWidget(lblCompHint);
+
+    lay->addSpacing(4);
+
+    auto *form = new QFormLayout();
+    form->setContentsMargins(0, 4, 0, 4);
+    form->setHorizontalSpacing(14);
+    form->setVerticalSpacing(12);
+    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+
+    const QString editStyle = QStringLiteral(
+        "QLineEdit { background-color: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 5px 10px; min-height: 24px; }"
+        "QLineEdit:disabled { opacity: 0.65; }").arg(inputBg, inputFg, inputBorder);
+
+    auto *lblAlbumField = new QLabel(tr("Album:"), &dlg);
+    lblAlbumField->setStyleSheet(QStringLiteral("background: transparent; font-weight: 600;"));
+    auto *editAlbum = new QLineEdit(suggestedAlbum, &dlg);
+    editAlbum->setStyleSheet(editStyle);
+    editAlbum->setMinimumHeight(34);
+    editAlbum->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    form->addRow(lblAlbumField, editAlbum);
+
+    auto *lblArtistField = new QLabel(tr("Album Artist:"), &dlg);
+    lblArtistField->setStyleSheet(QStringLiteral("background: transparent; font-weight: 600;"));
+    auto *editAlbumArtist = new QLineEdit(suggestedAlbumArtist, &dlg);
+    editAlbumArtist->setStyleSheet(editStyle);
+    editAlbumArtist->setMinimumHeight(34);
+    editAlbumArtist->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    form->addRow(lblArtistField, editAlbumArtist);
+    lay->addLayout(form);
+
+    lay->addSpacing(10);
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->setContentsMargins(0, 4, 0, 0);
+    btnRow->setSpacing(10);
+    btnRow->addStretch();
+
+    auto *btnCancel = new QPushButton(tr("Cancel"), &dlg);
+    btnCancel->setCursor(Qt::PointingHandCursor);
+    btnCancel->setMinimumHeight(32);
+    auto *btnApply = new QPushButton(tr("Apply"), &dlg);
+    btnApply->setCursor(Qt::PointingHandCursor);
+    btnApply->setMinimumHeight(32);
+    btnApply->setDefault(true);
+    btnApply->setStyleSheet(QStringLiteral(
+        "QPushButton { background-color: #0284c7; color: #ffffff; border: 1px solid #0369a1; "
+        "border-radius: 6px; padding: 6px 18px; font-weight: 700; }"
+        "QPushButton:hover { background-color: #0369a1; }"
+        "QPushButton:disabled { background-color: rgba(148,163,184,0.35); color: rgba(255,255,255,0.6); border-color: transparent; }"));
+
+    btnRow->addWidget(btnCancel);
+    btnRow->addWidget(btnApply);
+    lay->addLayout(btnRow);
+
+    dlg.adjustSize();
+
+    QString savedCollectionArtist = suggestedAlbumArtist;
+    auto updateApplyEnabled = [&]() {
+        const bool isComp = radioCompilation->isChecked();
+        const bool canApply = !editAlbum->text().trimmed().isEmpty()
+            && (isComp || !editAlbumArtist->text().trimmed().isEmpty());
+        btnApply->setEnabled(canApply);
+    };
+    auto onModeToggled = [&]() {
+        const bool isComp = radioCompilation->isChecked();
+        if (isComp) {
+            if (editAlbumArtist->isEnabled()) {
+                savedCollectionArtist = editAlbumArtist->text();
+            }
+            editAlbumArtist->setText(QStringLiteral("Various Artists"));
+            editAlbumArtist->setEnabled(false);
+        } else {
+            editAlbumArtist->setEnabled(true);
+            editAlbumArtist->setText(savedCollectionArtist);
+        }
+        updateApplyEnabled();
+    };
+
+    connect(radioCompilation, &QRadioButton::toggled, &dlg, onModeToggled);
+    connect(editAlbum, &QLineEdit::textChanged, &dlg, updateApplyEnabled);
+    connect(editAlbumArtist, &QLineEdit::textChanged, &dlg, [&]() {
+        if (editAlbumArtist->isEnabled()) {
+            savedCollectionArtist = editAlbumArtist->text();
+        }
+        updateApplyEnabled();
+    });
+    connect(btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+    connect(btnApply, &QPushButton::clicked, &dlg, &QDialog::accept);
+    updateApplyEnabled();
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    const bool asCompilation = radioCompilation->isChecked();
+    const QString cleanAlbum = editAlbum->text().trimmed();
+    const QString cleanAlbumArtist = asCompilation
+        ? QStringLiteral("Various Artists")
+        : editAlbumArtist->text().trimmed();
+
     m_isUpdatingUi = true;
     if (m_txtAlbum) m_txtAlbum->setText(cleanAlbum);
-    if (m_chkCompilation) m_chkCompilation->setChecked(true);
+    if (m_txtAlbumArtist) m_txtAlbumArtist->setText(cleanAlbumArtist);
+    if (m_chkCompilation) m_chkCompilation->setChecked(asCompilation);
     for (int i = 0; i < m_tracks.size() && i < m_tableTracks->rowCount(); ++i) {
         m_tracks[i].metadata.album = cleanAlbum;
-        m_tracks[i].metadata.isCompilation = true;
+        m_tracks[i].metadata.albumArtist = cleanAlbumArtist;
+        m_tracks[i].metadata.isCompilation = asCompilation;
         if (auto *it = m_tableTracks->item(i, 3)) {
             it->setText(cleanAlbum);
         }
@@ -726,24 +1108,15 @@ void AudioTagDialog::updateActionSummary()
     if (!m_lblActionSummary || m_tracks.isEmpty()) return;
     QStringList actions;
 
-    // When the user is actively viewing the Folder or Files tab, the currently selected
-    // preset/target is immediately actionable on Apply without requiring a combo-box toggle.
-    const QString curFolder = QFileInfo(m_tracks[0].filePath).dir().dirName();
-    const QString targetFolder = computeTargetFolderName();
-    const bool folderActionReady = hasPendingFolderRename() ||
-        (m_activeSection == 0 && !targetFolder.isEmpty() && targetFolder != curFolder);
-    if (folderActionReady) actions << tr("Folder");
+    if (hasPendingFolderRename()) actions << tr("Folder");
 
-    int fileRenames = pendingFileRenameCount();
-    if (fileRenames == 0 && m_activeSection == 1) {
-        for (int i = 0; i < m_tracks.size(); ++i) {
-            if (QFileInfo(m_tracks[i].filePath).fileName().compare(computeTargetFileName(i), Qt::CaseInsensitive) != 0) fileRenames++;
-        }
-    }
+    const int fileRenames = pendingFileRenameCount();
     if (fileRenames > 0) actions << tr("%1 Files").arg(fileRenames);
     if (hasTagFieldChanges()) actions << tr("Tags");
     if (!m_newCoverPath.isEmpty()) actions << (m_trackEditMode ? tr("Track Cover") : tr("Album Cover"));
     else if (m_removeCover) actions << (m_trackEditMode ? tr("Remove Track Cover") : tr("Remove Album Cover"));
+    if (m_chkNoCoverAvailable && (m_chkNoCoverAvailable->isChecked() != m_initialNoCoverExempt)) actions << tr("Cover Exemption");
+    if (m_chkIgnoreWarnings && (m_chkIgnoreWarnings->isChecked() != m_initialIgnoreWarnings)) actions << tr("Ignore Warnings");
 
     if (actions.isEmpty()) {
         m_lblActionSummary->setText(tr("No pending changes"));
@@ -796,31 +1169,26 @@ void AudioTagDialog::onSaveClicked()
 
     const bool doWriteTags = hasTagFieldChanges();
     const bool doCover = (!m_newCoverPath.isEmpty() || m_removeCover);
-    const bool doSaveFolderCover = m_chkSaveFolderCover && m_chkSaveFolderCover->isChecked();
-    const bool doRemoveFolderCover = m_chkRemoveFolderCover && m_chkRemoveFolderCover->isChecked();
+    const bool doSaveFolderCover = true;
+    const bool doRemoveFolderCover = true;
 
-    // Allow Apply to act directly on the active Folder or Files section even when the user
-    // keeps the default naming preset without toggling the combo box first.
-    bool doRenameFiles = (pendingFileRenameCount() > 0);
-    if (!doRenameFiles && m_activeSection == 1) {
-        for (int i = 0; i < m_tracks.size(); ++i) {
-            if (QFileInfo(m_tracks[i].filePath).fileName().compare(computeTargetFileName(i), Qt::CaseInsensitive) != 0) {
-                doRenameFiles = true;
-                break;
-            }
+    // File/folder renames are already gated by m_filesActionStaged / m_folderActionStaged, so headless batch
+    // Auto-Fix can explicitly stage them when the user opts in via the Auto-Fix checkboxes.
+    const bool doRenameFiles = (pendingFileRenameCount() > 0);
+    const bool doRenameFolder = hasPendingFolderRename();
+    const bool noCoverExemptChanged =
+        m_chkNoCoverAvailable && (m_chkNoCoverAvailable->isChecked() != m_initialNoCoverExempt);
+    const bool ignoreWarningsChanged =
+        m_chkIgnoreWarnings && (m_chkIgnoreWarnings->isChecked() != m_initialIgnoreWarnings);
+
+    if (!doWriteTags && !doCover && !doRenameFiles && !doRenameFolder && !noCoverExemptChanged && !ignoreWarningsChanged) {
+        if (!m_headlessAutoBatch) {
+            FramelessDialog::showMessage(
+                this,
+                tr("Nothing to Apply"),
+                tr("No pending changes were detected."),
+                FramelessDialog::MessageSeverity::Info);
         }
-    }
-    const QString curFolderName = QFileInfo(m_tracks[0].filePath).dir().dirName();
-    const QString targetFolderName = computeTargetFolderName();
-    const bool doRenameFolder = hasPendingFolderRename() ||
-        (m_activeSection == 0 && !targetFolderName.isEmpty() && targetFolderName != curFolderName);
-
-    if (!doWriteTags && !doCover && !doRenameFiles && !doRenameFolder) {
-        FramelessDialog::showMessage(
-            this,
-            tr("Nothing to Apply"),
-            tr("No pending changes were detected."),
-            FramelessDialog::MessageSeverity::Info);
         return;
     }
 
@@ -828,10 +1196,13 @@ void AudioTagDialog::onSaveClicked()
     qApp->processEvents();
 
     const QString commonAlbumArtist = m_txtAlbumArtist->text().trimmed();
+    const bool albumArtistEdited = (commonAlbumArtist != m_initialAlbumArtist.trimmed());
     const QString commonDisc = m_txtDisc->text().trimmed();
+    const bool discEdited = (commonDisc != m_initialDisc.trimmed());
     const QString commonComment = m_txtComment ? m_txtComment->text().trimmed() : QString();
     const bool commentChanged = m_txtComment && (commonComment != m_initialComment.trimmed());
     const bool isCompilation = m_chkCompilation->isChecked();
+    const bool compilationChanged = (isCompilation != m_initialCompilation);
 
     // Persist new cover image to folder when requested (in Album mode)
     QString persistedCoverPath = m_newCoverPath;
@@ -870,18 +1241,61 @@ void AudioTagDialog::onSaveClicked()
     int fileRenameCount = 0;
     bool folderRenamed = false;
     bool anyPathChanged = false;
+    bool tagWriteHadErrors = false;
+    bool fileRenameHadErrors = false;
+    bool folderRenameHadErrors = false;
     QStringList errors;
 
     const QPixmap newCoverPix = (!persistedCoverPath.isEmpty() && !m_removeCover)
                                     ? QPixmap(persistedCoverPath).scaled(240, 240, Qt::KeepAspectRatio, Qt::SmoothTransformation)
                                     : QPixmap();
 
-    // 1. Write Tags and/or Cover Art
+    auto trackMetadataDiffers = [](const AudioMetadata &a, const AudioMetadata &b) -> bool {
+        return a.trackNumber.trimmed() != b.trackNumber.trimmed() ||
+               a.title.trimmed() != b.title.trimmed() ||
+               a.artist.trimmed() != b.artist.trimmed() ||
+               a.album.trimmed() != b.album.trimmed() ||
+               a.year.trimmed() != b.year.trimmed() ||
+               a.date.trimmed() != b.date.trimmed() ||
+               a.genre.trimmed() != b.genre.trimmed() ||
+               a.albumArtist.trimmed() != b.albumArtist.trimmed() ||
+               a.discNumber.trimmed() != b.discNumber.trimmed() ||
+               a.comment.trimmed() != b.comment.trimmed() ||
+               a.isCompilation != b.isCompilation;
+    };
+
+    // 1. Write Tags and/or Cover Art in parallel across CPU cores (leaving >= 2 cores free for OS & UI)
     if (doWriteTags || doCover) {
+        struct TrackWriteJob {
+            int trackIdx = -1;
+            QString filePath;
+            AudioMetadata updated;
+            QString coverToApply;
+            bool stripCover = false;
+            int targetCoverStream = -1;
+            bool canEmbedCover = true;
+            QStringList extraCovers;
+            bool ok = false;
+        };
+
+        static const QSet<QString> kNoEmbedExts = {
+            QStringLiteral("wav"), QStringLiteral("ogg"), QStringLiteral("oga"),
+            QStringLiteral("opus"), QStringLiteral("ape"), QStringLiteral("wv")
+        };
+
+        QStringList validExtraCovers;
+        for (const QString &extraImg : m_extraCoverPaths) {
+            if (!extraImg.isEmpty() && QFileInfo::exists(extraImg)) {
+                validExtraCovers.append(extraImg);
+            }
+        }
+
+        QVector<TrackWriteJob> jobs;
+        jobs.reserve(m_tracks.size());
+
+        // Phase 1a (UI thread): collect per-track write plans safely from widgets and track items.
         for (int i = 0; i < m_tracks.size(); ++i) {
             const bool applyCoverToThisTrack = doCover && (!m_trackEditMode || i == m_currentTrackIdx);
-            if (!doWriteTags && !applyCoverToThisTrack) continue;
-
             AudioTrackItem &track = m_tracks[i];
             AudioMetadata updated = track.metadata;
 
@@ -895,18 +1309,30 @@ void AudioTagDialog::onSaveClicked()
                     updated.date = updated.year;
                 }
                 if (auto *it = m_tableTracks->item(i, 5)) updated.genre = it->text().trimmed();
-                if (commonAlbumArtist != m_initialAlbumArtist.trimmed() || !commonAlbumArtist.isEmpty()) {
+                if (albumArtistEdited || (!m_hasMixedAlbumArtists && !commonAlbumArtist.isEmpty() && updated.albumArtist.trimmed().isEmpty())) {
                     updated.albumArtist = commonAlbumArtist;
                 }
-                if (commonDisc != m_initialDisc.trimmed() || !commonDisc.isEmpty()) {
+                if (discEdited || (!m_hasMixedDiscs && !commonDisc.isEmpty() && updated.discNumber.trimmed().isEmpty())) {
                     updated.discNumber = commonDisc;
                 }
                 if (!m_trackEditMode && commentChanged) updated.comment = commonComment;
-                updated.isCompilation = isCompilation;
+                if (compilationChanged || (!m_trackEditMode && updated.isCompilation != isCompilation)) {
+                    updated.isCompilation = isCompilation;
+                }
             }
 
+            const bool metadataChanged = doWriteTags && trackMetadataDiffers(updated, track.originalMetadata);
             const QString coverToApply = (applyCoverToThisTrack && !m_removeCover) ? persistedCoverPath : QString();
-            const bool stripCover = (applyCoverToThisTrack && m_removeCover);
+            const bool trackHasEmbedded = (track.metadata.hasEmbeddedCover || track.originalHadCover);
+            const bool stripCover = (applyCoverToThisTrack && m_removeCover && trackHasEmbedded);
+
+            if (!metadataChanged && coverToApply.isEmpty() && !stripCover) {
+                if (applyCoverToThisTrack && m_removeCover && !trackHasEmbedded && trashedFolderCovers > 0) {
+                    track.originalCover = QPixmap();
+                }
+                continue;
+            }
+
             int targetCoverStream = -1;
             if (!coverToApply.isEmpty()) {
                 targetCoverStream = m_appendNewCover ? -2 : (m_selectedCoverStreamIdx >= 0 ? m_selectedCoverStreamIdx : -1);
@@ -914,58 +1340,180 @@ void AudioTagDialog::onSaveClicked()
                 targetCoverStream = m_selectedCoverStreamIdx;
             }
 
-            if (AudioProcessor::writeMetadata(track.filePath, updated, coverToApply, stripCover, targetCoverStream)) {
-                if (!coverToApply.isEmpty()) {
-                    updated.hasEmbeddedCover = true;
-                    if (!m_appendNewCover && (targetCoverStream <= 0)) {
+            TrackWriteJob job;
+            job.trackIdx = i;
+            job.filePath = track.filePath;
+            job.updated = updated;
+            job.coverToApply = coverToApply;
+            job.stripCover = stripCover;
+            job.targetCoverStream = targetCoverStream;
+            job.canEmbedCover = !kNoEmbedExts.contains(QFileInfo(track.filePath).suffix().toLower());
+            if (!coverToApply.isEmpty() && job.canEmbedCover) {
+                job.extraCovers = validExtraCovers;
+            }
+            jobs.append(std::move(job));
+        }
+
+        // Phase 1b (worker pool): execute ffmpeg/TagLib writes in parallel while leaving >= 2 cores free.
+        auto runWriteJob = [](TrackWriteJob &job) {
+            if (AudioProcessor::writeMetadata(job.filePath, job.updated, job.coverToApply, job.stripCover, job.targetCoverStream)) {
+                if (!job.coverToApply.isEmpty() && job.canEmbedCover) {
+                    job.updated.hasEmbeddedCover = true;
+                    for (const QString &extraImg : job.extraCovers) {
+                        AudioProcessor::writeMetadata(job.filePath, job.updated, extraImg, false, -2);
+                    }
+                }
+                job.ok = true;
+            }
+        };
+
+        if (jobs.size() == 1) {
+            runWriteJob(jobs[0]);
+        } else if (jobs.size() >= 2) {
+            const int maxWorkers = qBound(1, QThread::idealThreadCount() - 2, 8);
+            QThreadPool writePool;
+            writePool.setMaxThreadCount(qMin(maxWorkers, static_cast<int>(jobs.size())));
+            QSemaphore doneSem(0);
+            for (int j = 0; j < jobs.size(); ++j) {
+                writePool.start([&jobs, j, &runWriteJob, &doneSem]() {
+                    runWriteJob(jobs[j]);
+                    doneSem.release();
+                });
+            }
+            int completed = 0;
+            while (completed < jobs.size()) {
+                if (doneSem.tryAcquire(1, 25)) {
+                    ++completed;
+                } else {
+                    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+                }
+            }
+            writePool.waitForDone();
+        }
+
+        // Phase 1c (UI thread): merge write results back into m_tracks & QPixmap caches safely.
+        for (const TrackWriteJob &job : jobs) {
+            AudioTrackItem &track = m_tracks[job.trackIdx];
+            if (job.ok) {
+                AudioMetadata finalMeta = job.updated;
+                if (!job.coverToApply.isEmpty()) {
+                    if (job.canEmbedCover) {
+                        finalMeta.hasEmbeddedCover = true;
+                        if (!m_appendNewCover && (job.targetCoverStream <= 0)) {
+                            track.originalCover = newCoverPix;
+                        }
+                        track.originalHadCover = true;
+                    } else if (!newCoverPix.isNull()) {
                         track.originalCover = newCoverPix;
                     }
-                    track.originalHadCover = true;
-                    // Append any additional staged folder images (back cover, disc, booklet scans)
-                    for (const QString &extraImg : m_extraCoverPaths) {
-                        if (!extraImg.isEmpty() && QFileInfo::exists(extraImg)) {
-                            AudioProcessor::writeMetadata(track.filePath, updated, extraImg, false, -2);
-                        }
-                    }
-                } else if (stripCover) {
-                    const bool removedOnlySecondary = (targetCoverStream >= 0 && m_embeddedCovers.size() > 1);
+                } else if (job.stripCover) {
+                    const bool removedOnlySecondary = (job.targetCoverStream >= 0 && m_embeddedCovers.size() > 1);
                     if (!removedOnlySecondary) {
-                        updated.hasEmbeddedCover = false;
+                        finalMeta.hasEmbeddedCover = false;
                         track.originalCover = QPixmap();
                         track.originalHadCover = false;
                     }
                 }
-                track.metadata = updated;
-                track.originalMetadata = updated;
+                track.metadata = finalMeta;
+                track.originalMetadata = finalMeta;
                 tagSuccessCount++;
             } else {
+                tagWriteHadErrors = true;
                 errors << tr("Failed to write tags for %1").arg(QFileInfo(track.filePath).fileName());
             }
         }
     }
 
-    // 2. Rename individual audio files ONLY when staged in the Files tab
+    // 2. Rename individual audio files via 2-phase staging (prevents swap/shift collisions and supports case-only renames)
     int playlistsUpdated = 0;
     if (doRenameFiles) {
-        QHash<QString, QHash<QString, QString>> renamedByDir;
+        struct PendingFileRename {
+            int trackIdx = -1;
+            QString oldPath;
+            QString oldDir;
+            QString oldName;
+            QString targetName;
+            QString stagedPath;
+        };
+        QVector<PendingFileRename> plan;
+        plan.reserve(m_tracks.size());
+        QHash<QString, QSet<QString>> usedTargetsByDir;
+
         for (int i = 0; i < m_tracks.size(); ++i) {
             const QString oldPath = m_tracks[i].filePath;
             const QFileInfo oldFi(oldPath);
+            const QString dirPath = oldFi.absolutePath();
             const QString oldName = oldFi.fileName();
-            const QString newName = computeTargetFileName(i);
-            if (newName.isEmpty() || oldName.compare(newName, Qt::CaseInsensitive) == 0) continue;
+            QString desired = computeTargetFileName(i);
+            if (desired.isEmpty()) desired = oldName;
 
+            // Disambiguate duplicate target filenames within the same directory
+            QSet<QString> &usedSet = usedTargetsByDir[dirPath];
+            if (usedSet.contains(desired.toLower())) {
+                const QFileInfo dfi(desired);
+                const QString base = dfi.completeBaseName();
+                const QString ext = dfi.suffix();
+                int suffixNum = 2;
+                QString candidate;
+                do {
+                    candidate = ext.isEmpty()
+                                    ? QStringLiteral("%1 (%2)").arg(base).arg(suffixNum++)
+                                    : QStringLiteral("%1 (%2).%3").arg(base).arg(suffixNum++).arg(ext);
+                } while (usedSet.contains(candidate.toLower()));
+                desired = candidate;
+            }
+            usedSet.insert(desired.toLower());
+
+            if (desired != oldName) {
+                plan.append({i, oldPath, dirPath, oldName, desired, oldPath});
+            }
+        }
+
+        // Phase 1: move any pending source whose target collides with another pending source (or is a case-only change) to a temp file
+        QHash<QString, QSet<QString>> pendingSourceNamesByDir;
+        for (const PendingFileRename &item : plan) {
+            pendingSourceNamesByDir[item.oldDir].insert(item.oldName.toLower());
+        }
+        const qint64 pid = QCoreApplication::applicationPid();
+        for (int p = 0; p < plan.size(); ++p) {
+            PendingFileRename &item = plan[p];
+            const bool collidesWithBatch = pendingSourceNamesByDir.value(item.oldDir).contains(item.targetName.toLower());
+            if (!collidesWithBatch) continue;
+            const QString ext = QFileInfo(item.oldName).suffix();
+            const QString tmpName = ext.isEmpty()
+                                        ? QStringLiteral(".bubez_ren_%1_%2").arg(pid).arg(item.trackIdx)
+                                        : QStringLiteral(".bubez_ren_%1_%2.%3").arg(pid).arg(item.trackIdx).arg(ext);
+            QString tmpOut, tmpErr;
+            if (AudioProcessor::renameAudioFile(item.oldPath, tmpName, tmpOut, tmpErr)) {
+                item.stagedPath = tmpOut;
+            } else {
+                fileRenameHadErrors = true;
+                errors << QStringLiteral("%1: %2").arg(item.targetName, tmpErr);
+                item.stagedPath.clear();
+            }
+        }
+
+        // Phase 2: rename to final target names
+        QHash<QString, QHash<QString, QString>> renamedByDir;
+        for (const PendingFileRename &item : plan) {
+            if (item.stagedPath.isEmpty()) continue;
             QString outNewPath;
             QString err;
-            if (AudioProcessor::renameAudioFile(oldPath, newName, outNewPath, err)) {
-                if (m_initialFilePath == oldPath) m_initialFilePath = outNewPath;
-                m_tracks[i].filePath = outNewPath;
-                m_tracks[i].customFileName.clear();
-                renamedByDir[oldFi.absolutePath()].insert(oldName.toLower(), newName);
+            if (AudioProcessor::renameAudioFile(item.stagedPath, item.targetName, outNewPath, err)) {
+                if (m_initialFilePath == item.oldPath) m_initialFilePath = outNewPath;
+                m_tracks[item.trackIdx].filePath = outNewPath;
+                m_tracks[item.trackIdx].customFileName.clear();
+                renamedByDir[item.oldDir].insert(item.oldName.toLower(), item.targetName);
                 fileRenameCount++;
                 anyPathChanged = true;
             } else {
-                errors << QStringLiteral("%1: %2").arg(newName, err);
+                // Restore temp file to its original path if final rename failed
+                if (item.stagedPath != item.oldPath) {
+                    QString restorePath, restoreErr;
+                    AudioProcessor::renameAudioFile(item.stagedPath, item.oldName, restorePath, restoreErr);
+                }
+                fileRenameHadErrors = true;
+                errors << QStringLiteral("%1: %2").arg(item.targetName, err);
             }
         }
         for (auto it = renamedByDir.cbegin(); it != renamedByDir.cend(); ++it) {
@@ -973,33 +1521,77 @@ void AudioTagDialog::onSaveClicked()
         }
     }
 
-    // 3. Rename parent album directory ONLY when staged in the Folder tab
+    // 3. Rename or move parent album directory ONLY when explicitly staged
     if (doRenameFolder) {
         const QString targetFolderName = computeTargetFolderName();
         const QDir albumDir = QFileInfo(m_tracks[0].filePath).dir();
         const QString oldDirName = albumDir.dirName();
         QDir parentDir = albumDir;
         if (parentDir.cdUp()) {
-            const QString oldAbsDir = albumDir.absolutePath();
-            const QString newAbsDir = parentDir.filePath(targetFolderName);
+            const QString oldAbsDir = QDir::cleanPath(albumDir.absolutePath());
+            const QString newAbsDir = QDir::cleanPath(parentDir.filePath(targetFolderName));
+            const QString oldAbsPrefix = oldAbsDir + QLatin1Char('/');
+            bool moveOk = false;
             if (QFileInfo::exists(newAbsDir)) {
+                folderRenameHadErrors = true;
                 errors << tr("Target folder '%1' already exists.").arg(targetFolderName);
-            } else if (parentDir.rename(oldDirName, targetFolderName)) {
+            } else if (newAbsDir.startsWith(oldAbsPrefix)) {
+                // Moving folder into a subdirectory whose top component equals oldDirName (e.g. Artist -> Artist/Year - Album)
+                const QString tmpDirName = QStringLiteral(".bubez_dir_tmp_%1").arg(QCoreApplication::applicationPid());
+                const QString tmpAbsDir = QDir::cleanPath(parentDir.filePath(tmpDirName));
+                if (!QDir().rename(oldAbsDir, tmpAbsDir)) {
+                    folderRenameHadErrors = true;
+                    errors << tr("Could not move folder '%1' to '%2'.").arg(oldDirName, targetFolderName);
+                } else {
+                    const int slashIdx = targetFolderName.lastIndexOf(QLatin1Char('/'));
+                    const QString subParentRel = (slashIdx > 0) ? targetFolderName.left(slashIdx) : QString();
+                    if (!subParentRel.isEmpty() && !parentDir.mkpath(subParentRel)) {
+                        QDir().rename(tmpAbsDir, oldAbsDir);
+                        folderRenameHadErrors = true;
+                        errors << tr("Could not create parent folder '%1'.").arg(subParentRel);
+                    } else if (!QDir().rename(tmpAbsDir, newAbsDir)) {
+                        if (!subParentRel.isEmpty()) parentDir.rmpath(subParentRel);
+                        QDir().rename(tmpAbsDir, oldAbsDir);
+                        folderRenameHadErrors = true;
+                        errors << tr("Could not move folder '%1' to '%2'.").arg(oldDirName, targetFolderName);
+                    } else {
+                        moveOk = true;
+                    }
+                }
+            } else if (targetFolderName.contains(QLatin1Char('/'))) {
+                const int slashIdx = targetFolderName.lastIndexOf(QLatin1Char('/'));
+                const QString subParentRel = targetFolderName.left(slashIdx);
+                if (!subParentRel.isEmpty() && !parentDir.mkpath(subParentRel)) {
+                    folderRenameHadErrors = true;
+                    errors << tr("Could not create parent folder '%1'.").arg(subParentRel);
+                } else {
+                    moveOk = QDir().rename(oldAbsDir, newAbsDir);
+                    if (!moveOk) {
+                        folderRenameHadErrors = true;
+                        errors << tr("Could not move folder '%1' to '%2'.").arg(oldDirName, targetFolderName);
+                    }
+                }
+            } else {
+                moveOk = parentDir.rename(oldDirName, targetFolderName);
+                if (!moveOk) {
+                    folderRenameHadErrors = true;
+                    errors << tr("Could not rename folder '%1' to '%2'.").arg(oldDirName, targetFolderName);
+                }
+            }
+            if (moveOk) {
                 folderRenamed = true;
                 anyPathChanged = true;
                 for (AudioTrackItem &t : m_tracks) {
-                    if (t.filePath.startsWith(oldAbsDir)) {
-                        t.filePath = newAbsDir + t.filePath.mid(oldAbsDir.size());
+                    if (t.filePath.startsWith(oldAbsPrefix)) {
+                        t.filePath = newAbsDir + QLatin1Char('/') + t.filePath.mid(oldAbsPrefix.size());
                     }
                 }
-                if (m_initialFilePath.startsWith(oldAbsDir)) {
-                    m_initialFilePath = newAbsDir + m_initialFilePath.mid(oldAbsDir.size());
+                if (m_initialFilePath.startsWith(oldAbsPrefix)) {
+                    m_initialFilePath = newAbsDir + QLatin1Char('/') + m_initialFilePath.mid(oldAbsPrefix.size());
                 }
-                if (!persistedCoverPath.isEmpty() && persistedCoverPath.startsWith(oldAbsDir)) {
-                    persistedCoverPath = newAbsDir + persistedCoverPath.mid(oldAbsDir.size());
+                if (!persistedCoverPath.isEmpty() && persistedCoverPath.startsWith(oldAbsPrefix)) {
+                    persistedCoverPath = newAbsDir + QLatin1Char('/') + persistedCoverPath.mid(oldAbsPrefix.size());
                 }
-            } else {
-                errors << tr("Could not rename folder '%1' to '%2'.").arg(oldDirName, targetFolderName);
             }
         }
     }
@@ -1009,34 +1601,70 @@ void AudioTagDialog::onSaveClicked()
 
     m_btnSave->setEnabled(true);
 
-    m_initialFolderName = QFileInfo(m_tracks[0].filePath).dir().dirName();
-    m_initialFolderPatternIdx = m_cmbFolderPattern->currentIndex();
-    m_initialFilePatternIdx = m_cmbFilePattern->currentIndex();
-    m_initialDiscPrefix = m_chkPrefixDiscNumber->isChecked();
-    m_initialAlbumArtist = commonAlbumArtist;
-    m_initialArtist = m_txtArtist->text().trimmed();
-    m_initialAlbum = m_txtAlbum->text().trimmed();
-    m_initialYear = m_txtYear->text().trimmed();
-    m_initialGenre = m_txtGenre->text().trimmed();
-    m_initialDisc = commonDisc;
-    m_initialComment = m_txtComment->text().trimmed();
-    m_initialCompilation = isCompilation;
-    m_folderActionStaged = false;
-    m_filesActionStaged = false;
-    m_folderManuallyEdited = false;
+    // Preserve unsaved state for any sub-operation that failed; only advance baselines for succeeded parts
+    if (!folderRenameHadErrors) {
+        m_initialFolderName = QFileInfo(m_tracks[0].filePath).dir().dirName();
+        m_initialFolderPatternIdx = m_cmbFolderPattern->currentIndex();
+        setFolderActionStaged(false);
+        m_folderManuallyEdited = false;
+        m_isUpdatingUi = true;
+        m_txtDirectFolderName->setText(m_initialFolderName);
+        m_isUpdatingUi = false;
+    }
+    if (!fileRenameHadErrors) {
+        m_initialFilePatternIdx = m_cmbFilePattern->currentIndex();
+        m_initialDiscPrefix = m_chkPrefixDiscNumber->isChecked();
+        setFilesActionStaged(false);
+    }
+    if (!tagWriteHadErrors) {
+        m_initialAlbumArtist = commonAlbumArtist;
+        m_initialArtist = m_txtArtist->text().trimmed();
+        m_initialAlbum = m_txtAlbum->text().trimmed();
+        m_initialYear = m_txtYear->text().trimmed();
+        m_initialGenre = m_txtGenre->text().trimmed();
+        m_initialDisc = commonDisc;
+        m_initialComment = m_txtComment->text().trimmed();
+        m_initialCompilation = isCompilation;
+        if (discEdited) m_hasMixedDiscs = false;
+        if (albumArtistEdited) m_hasMixedAlbumArtists = false;
+    }
 
-    const bool hadCoverChange = doCover;
+    const bool hadCoverChange = doCover && (!tagWriteHadErrors || tagSuccessCount > 0 || trashedFolderCovers > 0);
     const bool wasRemoved = m_removeCover;
-    m_newCoverPath.clear();
-    m_extraCoverPaths.clear();
-    m_removeCover = false;
-    m_appendNewCover = false;
-    m_selectedCoverStreamIdx = -1;
-    m_embeddedCoversTrackPath.clear();
+    if (!tagWriteHadErrors) {
+        m_newCoverPath.clear();
+        m_extraCoverPaths.clear();
+        m_removeCover = false;
+        m_appendNewCover = false;
+        m_selectedCoverStreamIdx = -1;
+        m_embeddedCoversTrackPath.clear();
+    }
 
-    m_isUpdatingUi = true;
-    m_txtDirectFolderName->setText(m_initialFolderName);
-    m_isUpdatingUi = false;
+    // Persist "no cover available" preference (automatically cleared if a new cover was embedded)
+    const bool embeddedNewCover = (doCover && !wasRemoved && !tagWriteHadErrors);
+    bool desiredNoCoverExempt = m_chkNoCoverAvailable ? m_chkNoCoverAvailable->isChecked() : false;
+    if (embeddedNewCover) {
+        desiredNoCoverExempt = false;
+        if (m_chkNoCoverAvailable) {
+            m_isUpdatingUi = true;
+            m_chkNoCoverAvailable->setChecked(false);
+            m_isUpdatingUi = false;
+        }
+    }
+    if (noCoverExemptChanged || embeddedNewCover) {
+        const QString finalFolder = QFileInfo(m_tracks[0].filePath).dir().dirName();
+        const QString finalAlbum = m_txtAlbum ? m_txtAlbum->text().trimmed() : m_initialAlbum;
+        AudioProcessor::setAlbumCoverExempt(effectiveAlbumArtist(), finalAlbum, finalFolder, desiredNoCoverExempt);
+        m_initialNoCoverExempt = desiredNoCoverExempt;
+    }
+
+    const bool desiredIgnoreWarnings = m_chkIgnoreWarnings ? m_chkIgnoreWarnings->isChecked() : false;
+    if (ignoreWarningsChanged) {
+        const QString finalFolder = QFileInfo(m_tracks[0].filePath).dir().dirName();
+        const QString finalAlbum = m_txtAlbum ? m_txtAlbum->text().trimmed() : m_initialAlbum;
+        AudioProcessor::setAlbumWarningsIgnored(effectiveAlbumArtist(), finalAlbum, finalFolder, desiredIgnoreWarnings);
+        m_initialIgnoreWarnings = desiredIgnoreWarnings;
+    }
 
     syncTrackEditorFromCurrentRow();
     updateCoverPreview();
@@ -1045,7 +1673,7 @@ void AudioTagDialog::onSaveClicked()
 
     if (anyPathChanged) emit pathsRenamed(m_initialFilePath, m_candidateFiles);
     if (hadCoverChange) emit coverArtChanged(wasRemoved ? QString() : persistedCoverPath);
-    if (tagSuccessCount > 0 || anyPathChanged || trashedFolderCovers > 0) emit tagsSaved();
+    if (tagSuccessCount > 0 || anyPathChanged || trashedFolderCovers > 0 || noCoverExemptChanged || ignoreWarningsChanged) emit tagsSaved();
 
     if (errors.isEmpty()) {
         if (!m_headlessAutoBatch) {
@@ -1055,6 +1683,16 @@ void AudioTagDialog::onSaveClicked()
             if (fileRenameCount > 0) summary << tr("%1 files renamed").arg(fileRenameCount);
             if (playlistsUpdated > 0) summary << tr("%1 playlist(s) updated").arg(playlistsUpdated);
             if (folderRenamed) summary << tr("album folder renamed");
+            if (noCoverExemptChanged) {
+                summary << (desiredNoCoverExempt
+                                ? tr("Album marked as having no cover art available")
+                                : tr("Missing-cover warning re-enabled for this album"));
+            }
+            if (ignoreWarningsChanged) {
+                summary << (desiredIgnoreWarnings
+                                ? tr("Warnings ignored for this folder")
+                                : tr("Warnings re-enabled for this folder"));
+            }
             if (summary.isEmpty()) summary << tr("No disk changes were needed");
             FramelessDialog::showMessage(
                 this,

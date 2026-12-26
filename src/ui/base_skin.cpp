@@ -2764,9 +2764,12 @@ void BaseSkin::closeEvent(QCloseEvent *event)
     }
     saveWindowGeometry();
 
-    // 1. Immediately stop media playback
+    // 1. Immediately stop media playback and cancel any background Folder Studio scans
     if (m_mediaViewer) {
         m_mediaViewer->stop();
+    }
+    if (m_folderViewer && m_folderViewer->isEditMode()) {
+        m_folderViewer->setEditMode(false);
     }
 
     QMainWindow::closeEvent(event);

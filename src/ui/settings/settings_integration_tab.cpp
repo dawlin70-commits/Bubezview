@@ -200,7 +200,7 @@ static QString primaryFileManagerName()
     case DesktopIntegrator::DesktopEnv::XFCE:
         return QStringLiteral("Thunar");
     default:
-        return QStringLiteral("File Manager");
+        return SettingsIntegrationTab::tr("File Manager");
     }
 }
 

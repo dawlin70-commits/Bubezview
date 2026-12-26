@@ -98,6 +98,21 @@ void ThemeManager::setPreset(ThemePreset preset)
     settings.sync();
 }
 
+CloseButtonPosition ThemeManager::closeButtonPosition()
+{
+    QSettings settings("Bubez", "BubezView");
+    const QString val = settings.value("close_button_position", "right").toString().toLower();
+    return (val == QLatin1String("left")) ? CloseButtonPosition::Left : CloseButtonPosition::Right;
+}
+
+void ThemeManager::setCloseButtonPosition(CloseButtonPosition pos)
+{
+    QSettings settings("Bubez", "BubezView");
+    settings.setValue("close_button_position",
+                      pos == CloseButtonPosition::Left ? QStringLiteral("left") : QStringLiteral("right"));
+    settings.sync();
+}
+
 void ThemeManager::captureInitialSystemPalette()
 {
     if (!s_hasInitialSystemPalette && QGuiApplication::instance()) {

@@ -321,7 +321,29 @@ void SettingsAppearanceTab::setupUi()
     layIconStyle->addWidget(m_comboIconStyle, 1);
     grid->addWidget(m_grpIconStyle, 2, 1);
 
-    grid->setRowStretch(3, 0);
+    // 7. Close Button Position Group (Row 3, Col 0)
+    m_grpClosePos = new QGroupBox(tr("Close Button Position"), content);
+    QHBoxLayout *layClosePos = new QHBoxLayout(m_grpClosePos);
+    layClosePos->setContentsMargins(14, 12, 14, 8);
+    layClosePos->setSpacing(10);
+
+    m_comboClosePos = new QComboBox(m_grpClosePos);
+    m_comboClosePos->setView(new QListView(m_comboClosePos));
+    m_comboClosePos->setCursor(Qt::PointingHandCursor);
+    m_comboClosePos->addItem(tr("Right (Standard)"), static_cast<int>(CloseButtonPosition::Right));
+    m_comboClosePos->addItem(tr("Left (macOS style)"), static_cast<int>(CloseButtonPosition::Left));
+
+    const int closeIdx = m_comboClosePos->findData(static_cast<int>(ThemeManager::closeButtonPosition()));
+    if (closeIdx >= 0) {
+        m_comboClosePos->setCurrentIndex(closeIdx);
+    }
+    connect(m_comboClosePos, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &SettingsAppearanceTab::onClosePositionChanged);
+
+    layClosePos->addWidget(m_comboClosePos, 1);
+    grid->addWidget(m_grpClosePos, 3, 0);
+
+    grid->setRowStretch(4, 0);
 
     scrollArea->setWidget(content);
     rootLayout->addWidget(scrollArea);
@@ -520,6 +542,7 @@ void SettingsAppearanceTab::updateThemeStyles()
     if (m_comboLanguage && m_comboLanguage->view()) m_comboLanguage->view()->setStyleSheet(popupViewStyle);
     if (m_comboScale && m_comboScale->view()) m_comboScale->view()->setStyleSheet(popupViewStyle);
     if (m_comboIconStyle && m_comboIconStyle->view()) m_comboIconStyle->view()->setStyleSheet(popupViewStyle);
+    if (m_comboClosePos && m_comboClosePos->view()) m_comboClosePos->view()->setStyleSheet(popupViewStyle);
 
     if (m_switchRememberGeometry) {
         m_switchRememberGeometry->update();
@@ -566,5 +589,13 @@ void SettingsAppearanceTab::onIconStyleChanged(int index)
     if (!m_comboIconStyle || index < 0) return;
     int styleVal = m_comboIconStyle->itemData(index).toInt();
     ThemeManager::setIconStyle(static_cast<IconStyle>(styleVal));
+    emit themeChanged();
+}
+
+void SettingsAppearanceTab::onClosePositionChanged(int index)
+{
+    if (!m_comboClosePos || index < 0) return;
+    const int posVal = m_comboClosePos->itemData(index).toInt();
+    ThemeManager::setCloseButtonPosition(static_cast<CloseButtonPosition>(posVal));
     emit themeChanged();
 }

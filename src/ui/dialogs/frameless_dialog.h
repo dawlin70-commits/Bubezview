@@ -141,6 +141,7 @@ private:
 
     QFrame *m_container = nullptr;
     QWidget *m_headerBar = nullptr;
+    QHBoxLayout *m_headerLayout = nullptr;
     QLabel *m_lblIcon = nullptr;
     QLabel *m_lblTitle = nullptr;
     QPushButton *m_btnTitleClose = nullptr;

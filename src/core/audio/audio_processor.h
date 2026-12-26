@@ -75,6 +75,18 @@ struct CueTrack {
 };
 
 /**
+ * @struct CueValidationResult
+ * @brief Result of pre-validating a CUE sheet against its target audio image before splitting.
+ */
+struct CueValidationResult {
+    bool valid = false;                  ///< True when timestamps, encoding, and track durations pass integrity checks
+    int trackCount = 0;                  ///< Number of parsed tracks in the CUE sheet
+    bool isCompilation = false;          ///< True when >= 4 distinct performers exist with no dominant primary artist
+    bool needsArtistSupervision = false; ///< True when 2-3 distinct performers exist (e.g. collection/session needing review)
+    QStringList warnings;                ///< Human-readable blocking or advisory diagnostic messages
+};
+
+/**
  * @struct AudioTrimOptions
  * @brief Options for trimming audio or saving a sub-clip.
  */
@@ -297,15 +309,79 @@ public:
     static QList<CueTrack> parseCueSheet(const QString &cuePath, qint64 totalAudioDurationMs = 0);
 
     /**
+     * @brief Validates a CUE sheet's timestamps, duration bounds, text encoding, track titles,
+     *        and performer distribution before allowing an automated split.
+     * @param cuePath Absolute path to the .cue file.
+     * @param audioPath Absolute path to the target single-image audio file.
+     * @return Detailed CueValidationResult with integrity status, compilation classification, and warnings.
+     */
+    static CueValidationResult validateCueSheet(const QString &cuePath, const QString &audioPath);
+
+    /**
      * @brief Splits an audio file into individual tracks according to a CUE sheet.
      * @param audioPath Absolute path to the source audio file.
      * @param cuePath Absolute path to the CUE sheet file.
      * @param outputDir Destination directory for split tracks.
      * @param progressCallback Optional progress reporter callback: (currentTrack, totalTracks, trackTitle).
-     * @return True if all tracks were split successfully; false otherwise.
+     * @param createSubfolder When true (default), creates an album-named subfolder inside outputDir;
+     *                        when false, writes split tracks directly into outputDir.
+     * @param outCreatedFiles Optional output list populated with the absolute paths of created tracks.
+     * @return True if all tracks were split successfully and verified non-empty; false otherwise.
      */
     static bool splitCueSheet(const QString &audioPath,
                               const QString &cuePath,
                               const QString &outputDir,
-                              std::function<void(int, int, const QString&)> progressCallback = nullptr);
+                              std::function<void(int, int, const QString&)> progressCallback = nullptr,
+                              bool createSubfolder = true,
+                              QStringList *outCreatedFiles = nullptr);
+
+    /**
+     * @brief Checks whether an album or folder has been marked by the user as having no cover art
+     *        available (e.g. bootlegs, live recordings, personal audio) so missing-cover warnings
+     *        and Auto-Fix prompts are suppressed.
+     * @param artist Album artist or track artist (optional).
+     * @param album Album title (optional).
+     * @param folderName Fallback folder name used when album tag is empty (optional).
+     * @return True if this album/folder is exempt from missing-cover warnings.
+     */
+    static bool isAlbumCoverExempt(const QString &artist,
+                                   const QString &album,
+                                   const QString &folderName = QString());
+
+    /**
+     * @brief Persists or clears the "no cover available" exemption for an album or folder
+     *        in application settings (survives folder moves and sessions without modifying audio files).
+     * @param artist Album artist or track artist (optional).
+     * @param album Album title (optional).
+     * @param folderName Fallback folder name used when album tag is empty (optional).
+     * @param exempt True to mark as exempt; false to re-enable missing-cover warnings.
+     */
+    static void setAlbumCoverExempt(const QString &artist,
+                                    const QString &album,
+                                    const QString &folderName,
+                                    bool exempt);
+
+    /**
+     * @brief Checks whether the user marked this album/folder to ignore all health warnings
+     *        (tags, cover art, mixed formats, file/folder naming) in the Organizer and Auto-Fix.
+     * @param artist Album artist or dominant artist (optional).
+     * @param album Album title (optional).
+     * @param folderName Fallback folder name used when album tag is empty (optional).
+     * @return True if warnings are ignored for this album/folder.
+     */
+    static bool isAlbumWarningsIgnored(const QString &artist,
+                                       const QString &album,
+                                       const QString &folderName = QString());
+
+    /**
+     * @brief Persists or clears the general "ignore warnings" flag for an album/folder.
+     * @param artist Album artist or dominant artist (optional).
+     * @param album Album title (optional).
+     * @param folderName Fallback folder name used when album tag is empty (optional).
+     * @param ignored True to ignore all warnings for this album/folder; false to re-enable checks.
+     */
+    static void setAlbumWarningsIgnored(const QString &artist,
+                                        const QString &album,
+                                        const QString &folderName,
+                                        bool ignored);
 };

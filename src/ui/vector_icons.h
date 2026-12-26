@@ -502,7 +502,22 @@ enum class UiIcon {
     EditorExport,
     Hand,
     ZoomReset,
-    Lock
+    Lock,
+    ArrowLeft,
+    ArrowRight,
+    Sparkles,
+    Folder,
+    FolderMove,
+    MapPin,
+    AlertTriangle,
+    Image,
+    Refresh,
+    HardDrive,
+    Film,
+    Archive,
+    Camera,
+    CheckSquare,
+    CheckList
 };
 
 /**
@@ -512,7 +527,7 @@ enum class UiIcon {
  * @param size Icon width and height in pixels.
  * @return QIcon containing the rendered vector graphic.
  */
-inline QPixmap renderUiPixmap(UiIcon icon, const QColor &color, int targetSize, qreal dpr, bool bold = false) {
+inline QPixmap renderUiPixmap(UiIcon icon, const QColor &color, int targetSize, qreal dpr, bool bold = false, bool duotone = false) {
     int physicalSize = qRound(targetSize * dpr);
     QPixmap pix(physicalSize, physicalSize);
     pix.setDevicePixelRatio(dpr);
@@ -528,11 +543,15 @@ inline QPixmap renderUiPixmap(UiIcon icon, const QColor &color, int targetSize, 
 
     const qreal penWidth = bold ? 3.25 : 2.15;
     QPen pen(color, penWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    QColor fillCol = color;
+    fillCol.setAlpha(56);
+    const QBrush duotoneBrush = duotone ? QBrush(fillCol) : QBrush(Qt::NoBrush);
     p.setPen(pen);
     p.setBrush(Qt::NoBrush);
 
     switch (icon) {
     case UiIcon::User: {
+        p.setBrush(duotoneBrush);
         // Head
         p.drawEllipse(QRectF(8, 3, 8, 8));
         // Body / Shoulders
@@ -540,13 +559,16 @@ inline QPixmap renderUiPixmap(UiIcon icon, const QColor &color, int targetSize, 
         body.moveTo(4, 20);
         body.quadTo(4, 15, 12, 15);
         body.quadTo(20, 15, 20, 20);
+        if (duotone) body.closeSubpath();
         p.drawPath(body);
         break;
     }
     case UiIcon::Disc: {
+        p.setBrush(duotoneBrush);
         // Outer vinyl/disc circle
         p.drawEllipse(QRectF(3, 3, 18, 18));
         // Center hole
+        p.setBrush(Qt::NoBrush);
         p.drawEllipse(QRectF(10, 10, 4, 4));
         // Groove ring
         QPen subtlePen(color, 1.0, Qt::SolidLine);
@@ -555,8 +577,10 @@ inline QPixmap renderUiPixmap(UiIcon icon, const QColor &color, int targetSize, 
         break;
     }
     case UiIcon::Calendar: {
+        p.setBrush(duotoneBrush);
         // Outline box
         p.drawRoundedRect(QRectF(3, 5, 18, 15), 2.5, 2.5);
+        p.setBrush(Qt::NoBrush);
         // Header line
         p.drawLine(QPointF(3, 10), QPointF(21, 10));
         // Top binding rings
@@ -585,6 +609,7 @@ inline QPixmap renderUiPixmap(UiIcon icon, const QColor &color, int targetSize, 
         break;
     }
     case UiIcon::File: {
+        p.setBrush(duotoneBrush);
         // Document sheet with folded corner
         QPainterPath doc;
         doc.moveTo(5, 3);
@@ -594,6 +619,7 @@ inline QPixmap renderUiPixmap(UiIcon icon, const QColor &color, int targetSize, 
         doc.lineTo(5, 21);
         doc.closeSubpath();
         p.drawPath(doc);
+        p.setBrush(Qt::NoBrush);
         p.drawLine(QPointF(14, 3), QPointF(14, 8));
         p.drawLine(QPointF(14, 8), QPointF(19, 8));
         break;
@@ -745,15 +771,23 @@ inline QPixmap renderUiPixmap(UiIcon icon, const QColor &color, int targetSize, 
         break;
     }
     case UiIcon::Tag: {
+        const qreal stroke = bold ? 2.8 : 2.0;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(duotoneBrush);
         QPainterPath tag;
-        tag.moveTo(4, 12);
-        tag.lineTo(12, 4);
-        tag.lineTo(19, 4);
-        tag.lineTo(19, 11);
-        tag.lineTo(11, 19);
+        tag.moveTo(12.2, 2.8);
+        tag.lineTo(4.8, 2.8);
+        tag.quadTo(2.8, 2.8, 2.8, 4.8);
+        tag.lineTo(2.8, 12.2);
+        tag.lineTo(12.0, 21.4);
+        tag.quadTo(13.2, 22.4, 14.4, 21.2);
+        tag.lineTo(21.2, 14.4);
+        tag.quadTo(22.4, 13.2, 21.4, 12.0);
         tag.closeSubpath();
         p.drawPath(tag);
-        p.drawEllipse(QRectF(15, 6, 2, 2));
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        p.drawEllipse(QPointF(7.6, 7.6), 1.45, 1.45);
         break;
     }
     case UiIcon::Share: {
@@ -1101,12 +1135,15 @@ inline QPixmap renderUiPixmap(UiIcon icon, const QColor &color, int targetSize, 
         p.drawLine(QPointF(9.5, 3.5), QPointF(14.5, 3.5));
         p.drawLine(QPointF(14.5, 3.5), QPointF(14.5, 6.0));
         // Body
+        p.setBrush(duotoneBrush);
         QPainterPath body;
         body.moveTo(5.5, 6.0);
         body.lineTo(6.5, 20.0);
         body.lineTo(17.5, 20.0);
         body.lineTo(18.5, 6.0);
+        if (duotone) body.closeSubpath();
         p.drawPath(body);
+        p.setBrush(Qt::NoBrush);
         // Vertical ribs
         p.drawLine(QPointF(9.5, 9.5), QPointF(9.5, 16.5));
         p.drawLine(QPointF(14.5, 9.5), QPointF(14.5, 16.5));
@@ -1458,6 +1495,248 @@ inline QPixmap renderUiPixmap(UiIcon icon, const QColor &color, int targetSize, 
         p.drawEllipse(QPointF(12.0, 16.0), 1.4, 1.4);
         break;
     }
+    case UiIcon::ArrowLeft: {
+        const qreal stroke = bold ? 3.0 : 1.9;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(19.0, 12.0), QPointF(5.0, 12.0));
+        QPainterPath head;
+        head.moveTo(11.0, 6.0);
+        head.lineTo(5.0, 12.0);
+        head.lineTo(11.0, 18.0);
+        p.drawPath(head);
+        break;
+    }
+    case UiIcon::ArrowRight: {
+        const qreal stroke = bold ? 3.0 : 1.9;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(5.0, 12.0), QPointF(19.0, 12.0));
+        QPainterPath head;
+        head.moveTo(13.0, 6.0);
+        head.lineTo(19.0, 12.0);
+        head.lineTo(13.0, 18.0);
+        p.drawPath(head);
+        break;
+    }
+    case UiIcon::Sparkles: {
+        const qreal stroke = bold ? 2.6 : 1.85;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(duotoneBrush);
+        QPainterPath star;
+        star.moveTo(11.0, 3.0);
+        star.quadTo(11.0, 11.0, 3.0, 12.0);
+        star.quadTo(11.0, 13.0, 11.0, 21.0);
+        star.quadTo(11.0, 13.0, 19.0, 12.0);
+        star.quadTo(11.0, 11.0, 11.0, 3.0);
+        star.closeSubpath();
+        p.drawPath(star);
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(18.5, 3.5), QPointF(18.5, 7.5));
+        p.drawLine(QPointF(16.5, 5.5), QPointF(20.5, 5.5));
+        break;
+    }
+    case UiIcon::Folder: {
+        const qreal stroke = bold ? 2.8 : 1.9;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(duotoneBrush);
+        QPainterPath folder;
+        folder.moveTo(3.0, 6.0);
+        folder.quadTo(3.0, 4.5, 4.5, 4.5);
+        folder.lineTo(9.0, 4.5);
+        folder.lineTo(11.2, 7.0);
+        folder.lineTo(19.5, 7.0);
+        folder.quadTo(21.0, 7.0, 21.0, 8.5);
+        folder.lineTo(21.0, 18.0);
+        folder.quadTo(21.0, 19.5, 19.5, 19.5);
+        folder.lineTo(4.5, 19.5);
+        folder.quadTo(3.0, 19.5, 3.0, 18.0);
+        folder.closeSubpath();
+        p.drawPath(folder);
+        break;
+    }
+    case UiIcon::FolderMove: {
+        const qreal stroke = bold ? 2.8 : 1.9;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(duotoneBrush);
+        QPainterPath folder;
+        folder.moveTo(3.0, 6.0);
+        folder.quadTo(3.0, 4.5, 4.5, 4.5);
+        folder.lineTo(9.0, 4.5);
+        folder.lineTo(11.2, 7.0);
+        folder.lineTo(19.5, 7.0);
+        folder.quadTo(21.0, 7.0, 21.0, 8.5);
+        folder.lineTo(21.0, 18.0);
+        folder.quadTo(21.0, 19.5, 19.5, 19.5);
+        folder.lineTo(4.5, 19.5);
+        folder.quadTo(3.0, 19.5, 3.0, 18.0);
+        folder.closeSubpath();
+        p.drawPath(folder);
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(9.0, 13.5), QPointF(15.0, 13.5));
+        QPainterPath head;
+        head.moveTo(12.5, 11.0);
+        head.lineTo(15.0, 13.5);
+        head.lineTo(12.5, 16.0);
+        p.drawPath(head);
+        break;
+    }
+    case UiIcon::MapPin: {
+        const qreal stroke = bold ? 2.8 : 1.9;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(duotoneBrush);
+        QPainterPath pin;
+        pin.moveTo(12.0, 21.5);
+        pin.cubicTo(12.0, 21.5, 18.5, 15.0, 18.5, 10.0);
+        pin.arcTo(QRectF(5.5, 3.5, 13.0, 13.0), 0.0, 180.0);
+        pin.cubicTo(5.5, 15.0, 12.0, 21.5, 12.0, 21.5);
+        pin.closeSubpath();
+        p.drawPath(pin);
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QPointF(12.0, 10.0), 2.4, 2.4);
+        break;
+    }
+    case UiIcon::AlertTriangle: {
+        const qreal stroke = bold ? 2.8 : 1.9;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(duotoneBrush);
+        QPainterPath tri;
+        tri.moveTo(12.0, 3.5);
+        tri.lineTo(21.0, 19.5);
+        tri.lineTo(3.0, 19.5);
+        tri.closeSubpath();
+        p.drawPath(tri);
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(12.0, 9.5), QPointF(12.0, 14.0));
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        p.drawEllipse(QPointF(12.0, 17.0), 1.15, 1.15);
+        break;
+    }
+    case UiIcon::Image: {
+        const qreal stroke = bold ? 2.8 : 1.9;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(duotoneBrush);
+        p.drawRoundedRect(QRectF(3.0, 4.0, 18.0, 16.0), 2.5, 2.5);
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QPointF(8.5, 9.0), 1.6, 1.6);
+        QPainterPath peaks;
+        peaks.moveTo(4.0, 18.5);
+        peaks.lineTo(10.0, 12.5);
+        peaks.lineTo(13.5, 16.0);
+        peaks.lineTo(16.0, 13.5);
+        peaks.lineTo(20.5, 18.5);
+        p.drawPath(peaks);
+        break;
+    }
+    case UiIcon::Refresh: {
+        const qreal stroke = bold ? 2.8 : 1.9;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        QPainterPath arc;
+        arc.arcMoveTo(QRectF(4.5, 4.5, 15.0, 15.0), 40.0);
+        arc.arcTo(QRectF(4.5, 4.5, 15.0, 15.0), 40.0, 290.0);
+        p.drawPath(arc);
+        QPainterPath head;
+        head.moveTo(15.5, 4.5);
+        head.lineTo(19.5, 5.0);
+        head.lineTo(18.5, 9.0);
+        p.drawPath(head);
+        break;
+    }
+    case UiIcon::HardDrive: {
+        const qreal stroke = bold ? 2.8 : 1.9;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(duotoneBrush);
+        p.drawRoundedRect(QRectF(3.0, 6.0, 18.0, 12.0), 2.5, 2.5);
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(3.0, 13.5), QPointF(21.0, 13.5));
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        p.drawEllipse(QPointF(16.5, 15.8), 1.1, 1.1);
+        break;
+    }
+    case UiIcon::Film: {
+        const qreal stroke = bold ? 2.8 : 1.9;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(duotoneBrush);
+        p.drawRoundedRect(QRectF(3.0, 4.0, 18.0, 16.0), 2.2, 2.2);
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(7.0, 4.0), QPointF(7.0, 20.0));
+        p.drawLine(QPointF(17.0, 4.0), QPointF(17.0, 20.0));
+        p.drawLine(QPointF(3.0, 9.5), QPointF(7.0, 9.5));
+        p.drawLine(QPointF(3.0, 14.5), QPointF(7.0, 14.5));
+        p.drawLine(QPointF(17.0, 9.5), QPointF(21.0, 9.5));
+        p.drawLine(QPointF(17.0, 14.5), QPointF(21.0, 14.5));
+        break;
+    }
+    case UiIcon::Archive: {
+        const qreal stroke = bold ? 2.8 : 1.9;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(duotoneBrush);
+        p.drawRoundedRect(QRectF(3.0, 4.0, 18.0, 4.5), 1.5, 1.5);
+        p.drawRoundedRect(QRectF(4.5, 8.5, 15.0, 11.5), 2.0, 2.0);
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(10.0, 12.5), QPointF(14.0, 12.5));
+        break;
+    }
+    case UiIcon::Camera: {
+        const qreal stroke = bold ? 2.8 : 1.9;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(duotoneBrush);
+        QPainterPath cam;
+        cam.moveTo(4.5, 7.0);
+        cam.lineTo(8.0, 7.0);
+        cam.lineTo(9.5, 4.5);
+        cam.lineTo(14.5, 4.5);
+        cam.lineTo(16.0, 7.0);
+        cam.lineTo(19.5, 7.0);
+        cam.quadTo(21.0, 7.0, 21.0, 8.5);
+        cam.lineTo(21.0, 18.0);
+        cam.quadTo(21.0, 19.5, 19.5, 19.5);
+        cam.lineTo(4.5, 19.5);
+        cam.quadTo(3.0, 19.5, 3.0, 18.0);
+        cam.lineTo(3.0, 8.5);
+        cam.quadTo(3.0, 7.0, 4.5, 7.0);
+        cam.closeSubpath();
+        p.drawPath(cam);
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QPointF(12.0, 13.0), 3.2, 3.2);
+        break;
+    }
+    case UiIcon::CheckSquare: {
+        const qreal stroke = bold ? 2.8 : 1.9;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(duotoneBrush);
+        p.drawRoundedRect(QRectF(3.5, 3.5, 17.0, 17.0), 3.0, 3.0);
+        p.setBrush(Qt::NoBrush);
+        QPainterPath chk;
+        chk.moveTo(8.0, 12.2);
+        chk.lineTo(10.8, 15.0);
+        chk.lineTo(16.2, 9.2);
+        p.drawPath(chk);
+        break;
+    }
+    case UiIcon::CheckList: {
+        const qreal stroke = bold ? 2.8 : 2.1;
+        p.setPen(QPen(color, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        // Top check + line
+        QPainterPath c1;
+        c1.moveTo(3.5, 7.5);
+        c1.lineTo(5.6, 9.6);
+        c1.lineTo(9.2, 5.5);
+        p.drawPath(c1);
+        p.drawLine(QPointF(12.2, 7.5), QPointF(20.5, 7.5));
+        // Bottom check + line
+        QPainterPath c2;
+        c2.moveTo(3.5, 16.0);
+        c2.lineTo(5.6, 18.1);
+        c2.lineTo(9.2, 14.0);
+        p.drawPath(c2);
+        p.drawLine(QPointF(12.2, 16.0), QPointF(20.5, 16.0));
+        break;
+    }
     }
 
     p.end();
@@ -1473,11 +1752,29 @@ inline QPixmap renderUiPixmap(UiIcon icon, const QColor &color, int targetSize, 
  */
 inline QIcon createUiIcon(UiIcon icon, const QColor &color = QColor("#cbd5e1"), int size = 24, bool bold = false) {
     QIcon qicon;
-    qicon.addPixmap(renderUiPixmap(icon, color, size, 1.0, bold));
-    qicon.addPixmap(renderUiPixmap(icon, color, size, 1.5, bold));
-    qicon.addPixmap(renderUiPixmap(icon, color, size, 1.75, bold));
-    qicon.addPixmap(renderUiPixmap(icon, color, size, 2.0, bold));
-    qicon.addPixmap(renderUiPixmap(icon, color, size, 3.0, bold));
+    qicon.addPixmap(renderUiPixmap(icon, color, size, 1.0, bold, false));
+    qicon.addPixmap(renderUiPixmap(icon, color, size, 1.5, bold, false));
+    qicon.addPixmap(renderUiPixmap(icon, color, size, 1.75, bold, false));
+    qicon.addPixmap(renderUiPixmap(icon, color, size, 2.0, bold, false));
+    qicon.addPixmap(renderUiPixmap(icon, color, size, 3.0, bold, false));
+    return qicon;
+}
+
+/**
+ * @brief Renders a modern Style-B Duotone vector UI icon (crisp outline with soft tinted fill).
+ * @param icon The requested UiIcon enum type.
+ * @param color The primary stroke and soft fill accent color.
+ * @param size Icon width and height in logical pixels.
+ * @param bold Whether to use heavier stroke weights.
+ * @return QIcon containing HiDPI-ready Duotone rendered graphics.
+ */
+inline QIcon createDuotoneUiIcon(UiIcon icon, const QColor &color = QColor("#cbd5e1"), int size = 16, bool bold = false) {
+    QIcon qicon;
+    qicon.addPixmap(renderUiPixmap(icon, color, size, 1.0, bold, true));
+    qicon.addPixmap(renderUiPixmap(icon, color, size, 1.5, bold, true));
+    qicon.addPixmap(renderUiPixmap(icon, color, size, 1.75, bold, true));
+    qicon.addPixmap(renderUiPixmap(icon, color, size, 2.0, bold, true));
+    qicon.addPixmap(renderUiPixmap(icon, color, size, 3.0, bold, true));
     return qicon;
 }
 

@@ -44,7 +44,7 @@ public:
     explicit UnsupportedSystemGuideDialog(QWidget *parent = nullptr)
         : FramelessDialog(parent)
     {
-        setDialogTitle(FirstRunWizard::tr("Guida Scorciatoia Desktop"));
+        setDialogTitle(FirstRunWizard::tr("Desktop Shortcut Guide"));
         resize(520, 360);
         setModal(true);
 
@@ -52,18 +52,18 @@ public:
         layout->setSpacing(12);
         layout->setContentsMargins(16, 14, 16, 14);
 
-        auto *lblHeader = new QLabel(FirstRunWizard::tr("<h3>📋 Configurazione Scorciatoia di Sistema</h3>"), this);
+        auto *lblHeader = new QLabel(FirstRunWizard::tr("<h3>📋 System Shortcut Configuration</h3>"), this);
         layout->addWidget(lblHeader);
 
         auto *lblDesc = new QLabel(
-            FirstRunWizard::tr("Nei desktop o window manager senza supporto nativo al tasto Spazio nel file manager (es. XFCE, i3, Sway), "
-                               "puoi assegnare una scorciatoia globale (ad es. <b>Ctrl+Spazio</b>) per avviare BubezView con il comando sottostante."),
+            FirstRunWizard::tr("On desktop environments or window managers without native Spacebar file manager support (e.g. XFCE, i3, Sway), "
+                               "you can assign a global shortcut (such as <b>Ctrl+Space</b>) to launch BubezView with the command below."),
             this
         );
         lblDesc->setWordWrap(true);
         layout->addWidget(lblDesc);
 
-        auto *grpCmd = new QGroupBox(FirstRunWizard::tr("Comando da associare"), this);
+        auto *grpCmd = new QGroupBox(FirstRunWizard::tr("Command to bind"), this);
         auto *cmdLayout = new QHBoxLayout(grpCmd);
         cmdLayout->setContentsMargins(10, 8, 10, 8);
         cmdLayout->setSpacing(8);
@@ -78,24 +78,24 @@ public:
         editCmd->setStyleSheet(QStringLiteral("font-family: monospace; font-size: 11px; padding: 4px;"));
         cmdLayout->addWidget(editCmd, 1);
 
-        auto *btnCopy = new QPushButton(FirstRunWizard::tr("📋 Copia"), grpCmd);
+        auto *btnCopy = new QPushButton(FirstRunWizard::tr("📋 Copy"), grpCmd);
         btnCopy->setCursor(Qt::PointingHandCursor);
         connect(btnCopy, &QPushButton::clicked, this, [btnCopy, cmdText]() {
             if (QClipboard *cb = QGuiApplication::clipboard()) {
                 cb->setText(cmdText);
             }
-            btnCopy->setText(FirstRunWizard::tr("✅ Copiato!"));
+            btnCopy->setText(FirstRunWizard::tr("✅ Copied!"));
             QTimer::singleShot(1500, btnCopy, [btnCopy]() {
-                btnCopy->setText(FirstRunWizard::tr("📋 Copia"));
+                btnCopy->setText(FirstRunWizard::tr("📋 Copy"));
             });
         });
         cmdLayout->addWidget(btnCopy);
         layout->addWidget(grpCmd);
 
         auto *lblHint = new QLabel(
-            FirstRunWizard::tr("1. Apri le <b>Impostazioni Tastiera</b> del tuo ambiente desktop.<br>"
-                               "2. Aggiungi una scorciatoia personalizzata con il comando copiato sopra.<br>"
-                               "3. Premi la combinazione scelta (es. <b>Ctrl+Spazio</b>) per visualizzare i file."),
+            FirstRunWizard::tr("1. Open your desktop environment's <b>Keyboard Settings</b>.<br>"
+                               "2. Add a custom shortcut bound to the command copied above.<br>"
+                               "3. Press your chosen shortcut (e.g. <b>Ctrl+Space</b>) to preview files."),
             this
         );
         lblHint->setTextFormat(Qt::RichText);
@@ -103,7 +103,7 @@ public:
 
         auto *btnRow = new QHBoxLayout();
         btnRow->addStretch();
-        auto *btnClose = new QPushButton(FirstRunWizard::tr("Chiudi"), this);
+        auto *btnClose = new QPushButton(FirstRunWizard::tr("Close"), this);
         btnClose->setCursor(Qt::PointingHandCursor);
         connect(btnClose, &QPushButton::clicked, this, &QDialog::accept);
         btnRow->addWidget(btnClose);
@@ -201,7 +201,7 @@ protected:
         p.setFont(titleFont);
         p.setPen(m_textColor);
 
-        const QString titleText = QStringLiteral("📄 anteprima_documento.pdf  [1/1]");
+        const QString titleText = FirstRunWizard::tr("📄 document_preview.pdf  [1/1]");
         QRect textRect(barRect.left() + 70, barRect.top(), barRect.width() - 230, barRect.height());
         p.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, titleText);
 
@@ -231,8 +231,8 @@ protected:
             rightX -= 6;
         };
 
-        drawPillBtn(FirstRunWizard::tr("Modifica"), true);
-        drawPillBtn(FirstRunWizard::tr("Condividi"), false);
+        drawPillBtn(FirstRunWizard::tr("Edit"), true);
+        drawPillBtn(FirstRunWizard::tr("Share"), false);
     }
 
 private:
@@ -257,7 +257,7 @@ FirstRunWizard::FirstRunWizard(QWidget *parent)
         m_initialDesktopIntegration = DesktopIntegrator::isGnomeNemoEnabled();
     }
 
-    setDialogTitle(tr("Configurazione Guidata BubezView"));
+    setDialogTitle(tr("BubezView Setup Wizard"));
     setResizable(false);
 
     int targetW = 750;
@@ -290,20 +290,20 @@ FirstRunWizard::FirstRunWizard(QWidget *parent)
     bottomLayout->setContentsMargins(4, 4, 4, 2);
     bottomLayout->setSpacing(10);
 
-    m_btnCancel = new QPushButton(tr("Annulla"), this);
+    m_btnCancel = new QPushButton(tr("Cancel"), this);
     m_btnCancel->setCursor(Qt::PointingHandCursor);
     connect(m_btnCancel, &QPushButton::clicked, this, &QDialog::reject);
     bottomLayout->addWidget(m_btnCancel);
 
     bottomLayout->addStretch();
 
-    m_btnBack = new QPushButton(tr("< Indietro"), this);
+    m_btnBack = new QPushButton(tr("< Back"), this);
     m_btnBack->setCursor(Qt::PointingHandCursor);
     m_btnBack->setVisible(false);
     connect(m_btnBack, &QPushButton::clicked, this, &FirstRunWizard::back);
     bottomLayout->addWidget(m_btnBack);
 
-    m_btnNext = new QPushButton(tr("Avanti >"), this);
+    m_btnNext = new QPushButton(tr("Next >"), this);
     m_btnNext->setCursor(Qt::PointingHandCursor);
     connect(m_btnNext, &QPushButton::clicked, this, &FirstRunWizard::next);
     bottomLayout->addWidget(m_btnNext);
@@ -372,16 +372,16 @@ QWidget *FirstRunWizard::createWelcomePage()
     auto *headerLay = new QVBoxLayout(headerBox);
     headerLay->setContentsMargins(0, 0, 0, 0);
     headerLay->setSpacing(2);
-    auto *lblTitle = new QLabel(tr("Benvenuto in BubezView"), headerBox);
+    auto *lblTitle = new QLabel(tr("Welcome to BubezView"), headerBox);
     lblTitle->setStyleSheet("font-size: 16px; font-weight: 700; color: #38bdf8; background: transparent;");
-    auto *lblSub = new QLabel(tr("Visualizzatore nativo e anteprima file istantanea per Linux."), headerBox);
+    auto *lblSub = new QLabel(tr("Native viewer and instant file preview for Linux."), headerBox);
     lblSub->setStyleSheet("font-size: 11px; opacity: 0.85; background: transparent;");
     headerLay->addWidget(lblTitle);
     headerLay->addWidget(lblSub);
     layout->addWidget(headerBox);
 
     // Language Selector Card (Pre-selected with system language)
-    auto *grpLang = new QGroupBox(tr("Lingua dell'interfaccia"), page);
+    auto *grpLang = new QGroupBox(tr("Interface Language"), page);
     auto *layLang = new QHBoxLayout(grpLang);
     layLang->setContentsMargins(14, 10, 14, 10);
     layLang->setSpacing(12);
@@ -411,9 +411,9 @@ QWidget *FirstRunWizard::createWelcomePage()
     else if (sysLocale.startsWith(QLatin1String("en"))) { defaultCode = QStringLiteral("en"); matchedSystem = true; detectedLangName = QStringLiteral("English"); }
 
     if (matchedSystem) {
-        lblLangPrompt->setText(tr("Lingua di sistema rilevata (%1):").arg(detectedLangName));
+        lblLangPrompt->setText(tr("Detected system language (%1):").arg(detectedLangName));
     } else {
-        lblLangPrompt->setText(tr("Lingua predefinita (Inglese — sistema non supportato):"));
+        lblLangPrompt->setText(tr("Default language (English — unsupported system locale):"));
     }
 
     // Prefer previously saved language if re-running wizard from Settings; otherwise auto-detect
@@ -431,7 +431,7 @@ QWidget *FirstRunWizard::createWelcomePage()
     layout->addWidget(grpLang);
 
     // Live Theme Visual Preview Box & 3 Theme Cards
-    auto *grpTheme = new QGroupBox(tr("Aspetto && Tema Grafico"), page);
+    auto *grpTheme = new QGroupBox(tr("Appearance && Theme"), page);
     auto *layTheme = new QVBoxLayout(grpTheme);
     layTheme->setContentsMargins(14, 12, 14, 12);
     layTheme->setSpacing(12);
@@ -455,9 +455,9 @@ QWidget *FirstRunWizard::createWelcomePage()
         return btn;
     };
 
-    m_btnThemeZinc = makeThemeBtn(QStringLiteral("⬛ Zinc Gray"), tr("Studio scuro (#1e1f22)"));
-    m_btnThemeDarkSlate = makeThemeBtn(QStringLiteral("🟦 Dark Slate"), tr("Ardesia scuro (#22262b)"));
-    m_btnThemeModernLight = makeThemeBtn(QStringLiteral("⬜ Modern Light"), tr("Titanio chiaro (#e2e5ea)"));
+    m_btnThemeZinc = makeThemeBtn(QStringLiteral("⬛ Zinc Gray"), tr("Dark studio (#1e1f22)"));
+    m_btnThemeDarkSlate = makeThemeBtn(QStringLiteral("🟦 Dark Slate"), tr("Dark slate (#22262b)"));
+    m_btnThemeModernLight = makeThemeBtn(QStringLiteral("⬜ Modern Light"), tr("Light titanium (#e2e5ea)"));
 
     m_themeGroup->addButton(m_btnThemeZinc, 0);
     m_themeGroup->addButton(m_btnThemeDarkSlate, 1);
@@ -583,16 +583,16 @@ QWidget *FirstRunWizard::createSpacebarPage()
     auto *headerLay = new QVBoxLayout(headerBox);
     headerLay->setContentsMargins(0, 0, 0, 0);
     headerLay->setSpacing(2);
-    auto *lblTitle = new QLabel(tr("Integrazione Desktop & Tasto Spazio"), headerBox);
+    auto *lblTitle = new QLabel(tr("Desktop Integration & Spacebar"), headerBox);
     lblTitle->setStyleSheet("font-size: 16px; font-weight: 700; color: #38bdf8; background: transparent;");
-    auto *lblSub = new QLabel(tr("Premi la barra Spaziatrice su qualsiasi file per aprire l'anteprima istantanea."), headerBox);
+    auto *lblSub = new QLabel(tr("Press the Spacebar on any file to open an instant preview."), headerBox);
     lblSub->setStyleSheet("font-size: 11px; opacity: 0.85; background: transparent;");
     headerLay->addWidget(lblTitle);
     headerLay->addWidget(lblSub);
     layout->addWidget(headerBox);
 
     // Automatic Test Card
-    auto *grpTest = new QGroupBox(tr("Stato Integrazione Tasto Spazio"), page);
+    auto *grpTest = new QGroupBox(tr("Spacebar Integration Status"), page);
     auto *layTest = new QVBoxLayout(grpTest);
     layTest->setContentsMargins(14, 12, 14, 12);
     layTest->setSpacing(10);
@@ -614,8 +614,8 @@ QWidget *FirstRunWizard::createSpacebarPage()
     );
 
     auto *lblFallTitle = new QLabel(
-        tr("<b>Configurazione Scorciatoia di Sistema:</b> Assegna una scorciatoia globale (es. <b>Ctrl + Spazio</b>) "
-           "nelle impostazioni tastiera del tuo desktop a questo comando:"),
+        tr("<b>System Shortcut Configuration:</b> Assign a global shortcut (e.g. <b>Ctrl + Space</b>) "
+           "in your desktop keyboard settings to this command:"),
         m_cardFallback
     );
     lblFallTitle->setTextFormat(Qt::RichText);
@@ -633,21 +633,21 @@ QWidget *FirstRunWizard::createSpacebarPage()
     lblCmd->setStyleSheet("border: none; background: transparent; font-size: 11px;");
     cmdRow->addWidget(lblCmd, 1);
 
-    m_btnCopyCommand = new QPushButton(tr("📋 Copia comando"), m_cardFallback);
+    m_btnCopyCommand = new QPushButton(tr("📋 Copy command"), m_cardFallback);
     m_btnCopyCommand->setCursor(Qt::PointingHandCursor);
     m_btnCopyCommand->setStyleSheet("font-size: 11px; font-weight: 600; padding: 4px 10px;");
     connect(m_btnCopyCommand, &QPushButton::clicked, this, [this, cmdPath]() {
         if (QClipboard *cb = QGuiApplication::clipboard()) {
             cb->setText(cmdPath);
         }
-        m_btnCopyCommand->setText(tr("✅ Copiato!"));
+        m_btnCopyCommand->setText(tr("✅ Copied!"));
         QTimer::singleShot(1500, this, [this]() {
-            if (m_btnCopyCommand) m_btnCopyCommand->setText(tr("📋 Copia comando"));
+            if (m_btnCopyCommand) m_btnCopyCommand->setText(tr("📋 Copy command"));
         });
     });
     cmdRow->addWidget(m_btnCopyCommand);
 
-    m_btnGuide = new QPushButton(tr("Guida..."), m_cardFallback);
+    m_btnGuide = new QPushButton(tr("Guide..."), m_cardFallback);
     m_btnGuide->setCursor(Qt::PointingHandCursor);
     m_btnGuide->setStyleSheet("font-size: 11px; font-weight: 600; padding: 4px 10px;");
     connect(m_btnGuide, &QPushButton::clicked, this, [this]() {
@@ -662,13 +662,13 @@ QWidget *FirstRunWizard::createSpacebarPage()
     layout->addWidget(grpTest);
 
     // Desktop Integration Checkbox (Selected by default)
-    auto *grpInteg = new QGroupBox(tr("Opzioni di Integrazione"), page);
+    auto *grpInteg = new QGroupBox(tr("Integration Options"), page);
     auto *layInteg = new QVBoxLayout(grpInteg);
     layInteg->setContentsMargins(14, 10, 14, 10);
     layInteg->setSpacing(6);
 
     m_chkDesktopIntegration = new QCheckBox(
-        tr("Abilita integrazione desktop (menu contestuale del mouse e associazione file manager)"),
+        tr("Enable desktop integration (mouse context menu and file manager association)"),
         grpInteg
     );
     QSettings savedInteg("Bubez", "BubezView");
@@ -714,10 +714,10 @@ void FirstRunWizard::runSpacebarAutoTest()
                 m_lblTestStatus->setText(
                     tr("<div style='background-color: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.40); border-radius: 8px; padding: 14px 16px;'>"
                        "<div style='color: #10b981; font-weight: 700; font-size: 13px; margin-bottom: 4px;'>"
-                       "✅ Integrazione attiva e tasto Spazio assegnato con successo per %1"
+                       "✅ Integration active and Spacebar bound successfully for %1"
                        "</div>"
                        "<div style='font-size: 11px; line-height: 1.5;'>"
-                       "L'assegnazione è stata eseguita e verificata in automatico. Premi la <b>Barra Spaziatrice</b> su qualsiasi file nel file manager per aprire l'anteprima istantanea, ed <b>Esc</b> per chiuderla."
+                       "The binding was configured and verified automatically. Press the <b>Spacebar</b> on any file in your file manager to open an instant preview, and <b>Esc</b> to close it."
                        "</div>"
                        "</div>").arg(deName)
                 );
@@ -730,10 +730,10 @@ void FirstRunWizard::runSpacebarAutoTest()
                 m_lblTestStatus->setText(
                     tr("<div style='background-color: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.40); border-radius: 8px; padding: 14px 16px;'>"
                        "<div style='color: #f59e0b; font-weight: 700; font-size: 13px; margin-bottom: 4px;'>"
-                       "⚠️ Ambiente %1: assegnazione diretta non disponibile"
+                       "⚠️ %1 environment: direct Spacebar binding unavailable"
                        "</div>"
                        "<div style='font-size: 11px; line-height: 1.5;'>"
-                       "Per abilitare l'anteprima, configura una scorciatoia globale (ad es. <b>Ctrl+Spazio</b>) associata al comando sottostante."
+                       "To enable quick preview, configure a global shortcut (e.g. <b>Ctrl+Space</b>) bound to the command below."
                        "</div>"
                        "</div>").arg(deName)
                 );
@@ -747,10 +747,10 @@ void FirstRunWizard::runSpacebarAutoTest()
             m_lblTestStatus->setText(
                 tr("<div style='background-color: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.40); border-radius: 8px; padding: 14px 16px;'>"
                    "<div style='color: #f59e0b; font-weight: 700; font-size: 13px; margin-bottom: 4px;'>"
-                   "⚠️ Ambiente rilevato: %1 (tasto Spazio diretto non nativo)"
+                   "⚠️ Detected environment: %1 (no native direct Spacebar support)"
                    "</div>"
                    "<div style='font-size: 11px; line-height: 1.5;'>"
-                   "Il tuo ambiente desktop richiede una scorciatoia di sistema globale per avviare l'anteprima."
+                   "Your desktop environment requires a global system shortcut to launch the preview."
                    "</div>"
                    "</div>").arg(deName)
             );
@@ -773,9 +773,9 @@ QWidget *FirstRunWizard::createPerformancePage()
     auto *headerLay = new QVBoxLayout(headerBox);
     headerLay->setContentsMargins(0, 0, 0, 0);
     headerLay->setSpacing(2);
-    auto *lblTitle = new QLabel(tr("Prestazioni & Compilazione"), headerBox);
+    auto *lblTitle = new QLabel(tr("Performance & Compilation"), headerBox);
     lblTitle->setStyleSheet("font-size: 16px; font-weight: 700; color: #38bdf8; background: transparent;");
-    auto *lblSub = new QLabel(tr("Livello di ottimizzazione per la tua CPU e tempo di riavvio rapido."), headerBox);
+    auto *lblSub = new QLabel(tr("Optimization level for your CPU and fast-restart standby time."), headerBox);
     lblSub->setStyleSheet("font-size: 11px; opacity: 0.85; background: transparent;");
     headerLay->addWidget(lblTitle);
     headerLay->addWidget(lblSub);
@@ -783,11 +783,11 @@ QWidget *FirstRunWizard::createPerformancePage()
 
     // CPU Info Badge
     QString cpuModel = CpuInfo::modelName();
-    if (cpuModel.isEmpty()) cpuModel = tr("Processore x86-64");
+    if (cpuModel.isEmpty()) cpuModel = tr("x86-64 Processor");
     QString tier = CpuInfo::microarchitectureTier().toUpper();
 
     auto *lblCpuPill = new QLabel(
-        QString("⚡ <b>%1</b> (%2 thread)  •  ISA: <b>x86-64-%3</b>")
+        tr("⚡ <b>%1</b> (%2 threads)  •  ISA: <b>x86-64-%3</b>")
             .arg(cpuModel, QString::number(CpuInfo::logicalCores()), tier.isEmpty() ? QStringLiteral("v3") : tier),
         page
     );
@@ -799,7 +799,7 @@ QWidget *FirstRunWizard::createPerformancePage()
     layout->addWidget(lblCpuPill);
 
     // 3 Direct Compilation Strategy Cards (clean, instant, no confusing slider)
-    auto *grpTier = new QGroupBox(tr("Strategia di Compilazione / Esecuzione"), page);
+    auto *grpTier = new QGroupBox(tr("Compilation / Execution Strategy"), page);
     auto *layTier = new QVBoxLayout(grpTier);
     layTier->setContentsMargins(14, 12, 14, 12);
     layTier->setSpacing(10);
@@ -829,9 +829,9 @@ QWidget *FirstRunWizard::createPerformancePage()
         return btn;
     };
 
-    m_btnTierSystem = makeTierBtn(tr("Pacchetti di Sistema"), tr("Richiede sudo"), m_recommendedTier == 0);
-    m_btnTierMissing = makeTierBtn(tr("Compila Mancanti"), tr("Zero password (Home)"), m_recommendedTier == 1);
-    m_btnTierMax = makeTierBtn(tr("Massime Prestazioni"), tr("Solo per PC potenti"), m_recommendedTier == 2);
+    m_btnTierSystem = makeTierBtn(tr("System Packages"), tr("Requires sudo"), m_recommendedTier == 0);
+    m_btnTierMissing = makeTierBtn(tr("Compile Missing"), tr("No password (Home)"), m_recommendedTier == 1);
+    m_btnTierMax = makeTierBtn(tr("Maximum Performance"), tr("Fast PCs only"), m_recommendedTier == 2);
 
     m_tierGroup->addButton(m_btnTierSystem, 0);
     m_tierGroup->addButton(m_btnTierMissing, 1);
@@ -863,12 +863,12 @@ QWidget *FirstRunWizard::createPerformancePage()
     layout->addWidget(grpTier);
 
     // Fast Restart Standby Card with compact right-aligned combo
-    auto *grpStandby = new QGroupBox(tr("Riavvio Rapido (Standby in Memoria RAM)"), page);
+    auto *grpStandby = new QGroupBox(tr("Fast Restart (RAM Standby)"), page);
     auto *layStandby = new QHBoxLayout(grpStandby);
     layStandby->setContentsMargins(14, 10, 14, 10);
     layStandby->setSpacing(12);
 
-    auto *lblStandbyPrompt = new QLabel(tr("Tempo di permanenza in memoria:"), grpStandby);
+    auto *lblStandbyPrompt = new QLabel(tr("Keep alive in memory:"), grpStandby);
     lblStandbyPrompt->setStyleSheet("font-size: 11px; font-weight: 600;");
     layStandby->addWidget(lblStandbyPrompt);
     layStandby->addStretch();
@@ -877,11 +877,11 @@ QWidget *FirstRunWizard::createPerformancePage()
     m_comboStandby->setView(new QListView(m_comboStandby));
     m_comboStandby->setCursor(Qt::PointingHandCursor);
     m_comboStandby->setFixedWidth(220);
-    m_comboStandby->addItem(tr("Disattivato"), 0);
-    m_comboStandby->addItem(tr("10 minuti"), 10);
-    m_comboStandby->addItem(tr("30 minuti (Consigliato)"), 30);
-    m_comboStandby->addItem(tr("1 ora"), 60);
-    m_comboStandby->addItem(tr("Sempre attivo"), -1);
+    m_comboStandby->addItem(tr("Disabled"), 0);
+    m_comboStandby->addItem(tr("10 minutes"), 10);
+    m_comboStandby->addItem(tr("30 minutes (Recommended)"), 30);
+    m_comboStandby->addItem(tr("1 hour"), 60);
+    m_comboStandby->addItem(tr("Always active"), -1);
 
     // Pre-select saved standby duration if available, otherwise 30 minutes
     const int savedStandby = savedPerf.value("background_keep_alive_minutes", 30).toInt();

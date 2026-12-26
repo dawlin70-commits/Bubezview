@@ -121,6 +121,10 @@ private:
 
     void triggerUndoLastOperation();
     void refreshUndoButtons();
+    void invalidateOtherTabsAfterMutation(FolderStudioTool sourceTool);
+    void updateRecoveryActionButtons();
+    void updateRenameApplyButtonState();
+    void updateCleanupTrashButtonState();
     void setBusy(bool busy, const QString &statusText = QString());
     QString relativeDisplayPath(const QString &fullPath) const;
 
@@ -131,6 +135,7 @@ private:
     std::shared_ptr<std::atomic<bool>> m_renameCancelFlag;
     std::shared_ptr<std::atomic<uint64_t>> m_thumbGeneration;
     bool m_isBusy = false;
+    bool m_renamePreviewRunning = false;
     bool m_previewLaunchInProgress = false;
     bool m_previewSessionActive = false;
     bool m_needsWizardResetOnReenter = false;
@@ -180,6 +185,7 @@ private:
     QLabel *m_lblRecEmpty = nullptr;
     QList<RecoveryItem> m_recoveryItems;
     QList<RecoveryItem> m_recActionableItems;
+    QSet<QString> m_recCheckedPaths;
     QVector<QPointer<StudioFileCard>> m_recCards;
     int m_recRenderedCount = 0;
     QPushButton *m_btnRecLoadMore = nullptr;

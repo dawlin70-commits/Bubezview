@@ -229,6 +229,7 @@ void PluginManager::discoverPlugins()
     }
 
     if (m_folderStudioLoader && !m_folderStudioPath.isEmpty() && !QFile::exists(m_folderStudioPath)) {
+        emit aboutToUnloadPlugin(QStringLiteral("folder"));
         m_folderStudioLoader->unload();
         delete m_folderStudioLoader;
         m_folderStudioLoader = nullptr;
@@ -236,6 +237,7 @@ void PluginManager::discoverPlugins()
         m_folderStudioPath.clear();
     }
     if (m_imageStudioLoader && !m_imageStudioPath.isEmpty() && !QFile::exists(m_imageStudioPath)) {
+        emit aboutToUnloadPlugin(QStringLiteral("image"));
         m_imageStudioLoader->unload();
         delete m_imageStudioLoader;
         m_imageStudioLoader = nullptr;
@@ -243,6 +245,7 @@ void PluginManager::discoverPlugins()
         m_imageStudioPath.clear();
     }
     if (m_videoStudioLoader && !m_videoStudioPath.isEmpty() && !QFile::exists(m_videoStudioPath)) {
+        emit aboutToUnloadPlugin(QStringLiteral("video"));
         m_videoStudioLoader->unload();
         delete m_videoStudioLoader;
         m_videoStudioLoader = nullptr;

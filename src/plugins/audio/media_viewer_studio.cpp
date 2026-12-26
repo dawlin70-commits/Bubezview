@@ -448,22 +448,27 @@ void MediaViewer::openAudioTagDialog()
     }
 
     const bool wasPlaying = m_isPlaying;
+    const QString oldPath = m_currentFilePath;
     QString renamedPath;
+    bool siblingsUpdated = false;
+    bool tagsUpdated = false;
 
     AudioTagDialog dlg(m_currentFilePath, m_audioSiblingFiles, this, false);
-    connect(&dlg, &AudioTagDialog::pathsRenamed, this, [this, &renamedPath](const QString &newCurrentPath, const QStringList &updatedSiblings) {
-        if (!newCurrentPath.isEmpty()) {
+    connect(&dlg, &AudioTagDialog::pathsRenamed, this, [this, oldPath, &renamedPath, &siblingsUpdated](const QString &newCurrentPath, const QStringList &updatedSiblings) {
+        if (!newCurrentPath.isEmpty() && newCurrentPath != oldPath) {
             renamedPath = newCurrentPath;
-            m_currentFilePath = newCurrentPath;
         }
         if (!updatedSiblings.isEmpty()) {
             m_audioSiblingFiles = updatedSiblings;
+            siblingsUpdated = true;
         }
     });
-    connect(&dlg, &AudioTagDialog::tagsSaved, this, [this]() {
+    connect(&dlg, &AudioTagDialog::tagsSaved, this, [this, &tagsUpdated]() {
+        tagsUpdated = true;
         updateAudioBadgeAndCover();
     });
-    connect(&dlg, &AudioTagDialog::coverArtChanged, this, [this](const QString &) {
+    connect(&dlg, &AudioTagDialog::coverArtChanged, this, [this, &tagsUpdated](const QString &) {
+        tagsUpdated = true;
         updateAudioBadgeAndCover();
     });
 
@@ -472,6 +477,8 @@ void MediaViewer::openAudioTagDialog()
     if (!renamedPath.isEmpty()) {
         if (wasPlaying) m_autoPlayNextLoad = true;
         emit trackChangeRequested(renamedPath);
+    } else if ((siblingsUpdated || tagsUpdated) && m_tracklistDrawer && m_tracklistDrawer->isVisible()) {
+        updateTracklistDrawer();
     }
 }
 

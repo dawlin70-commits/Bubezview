@@ -389,10 +389,13 @@ private:
     bool m_audioToolsAvailable = false;
 
     QWidget *m_primaryBar = nullptr;
+    QHBoxLayout *m_primaryLayout = nullptr;
     ContextualActionBar *m_contextualBar = nullptr;
     QWidget *m_overlayContainer = nullptr;
     void animateContextualBar(bool show);
+    void updateCloseButtonPosition();
     QWidget *m_windowControlsWidget = nullptr;
+    QHBoxLayout *m_windowControlsLayout = nullptr;
     QFrame *m_navIslandFrame = nullptr;
     QFrame *m_sepNavIsland = nullptr;
     QFrame *m_editLeftWidget = nullptr;

@@ -401,7 +401,7 @@ void SettingsExtensionsTab::runGlobalDiagnostics()
     QStringList buildBlockedEngines;
     QStringList buildLog;
 
-    // SEZIONE 1 & 2: Runtime scan and uninstalled/resource scan
+    // SECTION 1 & 2: Runtime scan and uninstalled/resource scan
     for (const auto &m : mods) {
         if (!m.isInstalled) {
             uninstalledComponents.append(m.displayName);
@@ -410,18 +410,18 @@ void SettingsExtensionsTab::runGlobalDiagnostics()
             QString cmd = m.diagnosticCommand.trimmed();
             if (cmd.isEmpty()) {
                 runtimeOk++;
-                runtimeLog.append(QString("• %1: OPERATIVO (verifica interna)").arg(m.displayName));
+                runtimeLog.append(tr("• %1: OPERATIONAL (internal check)").arg(m.displayName));
             } else {
                 QProcess proc;
                 proc.start(QStringLiteral("/bin/sh"), QStringList() << QStringLiteral("-c") << cmd);
                 if (proc.waitForFinished(2000) && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0) {
                     runtimeOk++;
                     QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
-                    runtimeLog.append(QString("• %1: OPERATIVO (%2)").arg(m.displayName, out.isEmpty() ? QStringLiteral("OK") : out));
+                    runtimeLog.append(tr("• %1: OPERATIONAL (%2)").arg(m.displayName, out.isEmpty() ? QStringLiteral("OK") : out));
                 } else {
                     QString outErr = QString::fromUtf8(proc.readAllStandardOutput() + proc.readAllStandardError()).trimmed();
-                    runtimeFailures.append(QString("%1 (codice %2)").arg(m.displayName).arg(proc.exitCode()));
-                    runtimeLog.append(QString("• %1: ERRORE (codice %2) - %3").arg(m.displayName).arg(proc.exitCode()).arg(outErr));
+                    runtimeFailures.append(tr("%1 (exit code %2)").arg(m.displayName).arg(proc.exitCode()));
+                    runtimeLog.append(tr("• %1: ERROR (exit code %2) - %3").arg(m.displayName).arg(proc.exitCode()).arg(outErr));
                 }
             }
         }
@@ -433,46 +433,46 @@ void SettingsExtensionsTab::runGlobalDiagnostics()
             }
         }
 
-        // SEZIONE 3: Check build readiness for compilable engines
+        // SECTION 3: Check build readiness for compilable engines
         if (m.canCompile) {
             QStringList missingList;
             QString inspectLog;
             bool ready = ExtensionFeatureRegistry::checkBuildReadiness(m, missingList, inspectLog);
             if (ready) {
                 buildReadyEngines.append(m.displayName);
-                buildLog.append(QString("• %1: PRONTO A COMPILARE (CMake, C++ e header dev presenti)").arg(m.displayName));
+                buildLog.append(tr("• %1: READY TO COMPILE (CMake, C++, and dev headers present)").arg(m.displayName));
             } else {
-                buildBlockedEngines.append(QString("%1 (mancano: %2)").arg(m.displayName, missingList.join(QStringLiteral(", "))));
-                buildLog.append(QString("• %1: COMPILAZIONE BLOCCATA (mancano: %2)").arg(m.displayName, missingList.join(QStringLiteral(", "))));
+                buildBlockedEngines.append(tr("%1 (missing: %2)").arg(m.displayName, missingList.join(QStringLiteral(", "))));
+                buildLog.append(tr("• %1: BUILD BLOCKED (missing: %2)").arg(m.displayName, missingList.join(QStringLiteral(", "))));
             }
         }
     }
 
     const QString timestamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd hh:mm:ss"));
-    QString fullReport = QString(
-        "BUBEZVIEW — STATO COMPONENTI E SISTEMA\n"
-        "Data: %1\n\n"
-        "[MODULI RUNTIME] (%2/%3 Operativi)\n"
+    QString fullReport = tr(
+        "BUBEZVIEW — SYSTEM & COMPONENT STATUS\n"
+        "Date: %1\n\n"
+        "[RUNTIME MODULES] (%2/%3 Operational)\n"
         "%4\n\n"
-        "[COMPONENTI NON INSTALLATI & ACCESSORI]\n"
-        "Non installati (%5):\n%6\n\n"
-        "Accessori mancanti (%7):\n%8\n\n"
-        "[AMBIENTE DI COMPILAZIONE]\n"
-        "Pronti (%9): %10\n"
-        "Header mancanti (%11): %12\n"
+        "[UNINSTALLED COMPONENTS & EXTRAS]\n"
+        "Not installed (%5):\n%6\n\n"
+        "Missing extras (%7):\n%8\n\n"
+        "[BUILD ENVIRONMENT]\n"
+        "Ready (%9): %10\n"
+        "Missing headers (%11): %12\n"
     ).arg(
         timestamp,
         QString::number(runtimeOk),
         QString::number(runtimeTotal),
         runtimeLog.join(QStringLiteral("\n")),
         QString::number(uninstalledComponents.count()),
-        uninstalledComponents.isEmpty() ? QStringLiteral("  (tutti installati)") : QStringLiteral("  • ") + uninstalledComponents.join(QStringLiteral("\n  • ")),
+        uninstalledComponents.isEmpty() ? tr("  (all installed)") : QStringLiteral("  • ") + uninstalledComponents.join(QStringLiteral("\n  • ")),
         QString::number(missingResources.count()),
-        missingResources.isEmpty() ? QStringLiteral("  (tutti presenti)") : QStringLiteral("  • ") + missingResources.join(QStringLiteral("\n  • ")),
+        missingResources.isEmpty() ? tr("  (all present)") : QStringLiteral("  • ") + missingResources.join(QStringLiteral("\n  • ")),
         QString::number(buildReadyEngines.count()),
-        buildReadyEngines.isEmpty() ? QStringLiteral("  (nessuno)") : buildReadyEngines.join(QStringLiteral(", ")),
+        buildReadyEngines.isEmpty() ? tr("  (none)") : buildReadyEngines.join(QStringLiteral(", ")),
         QString::number(buildBlockedEngines.count()),
-        buildBlockedEngines.isEmpty() ? QStringLiteral("  (nessuno bloccato)") : buildBlockedEngines.join(QStringLiteral(", "))
+        buildBlockedEngines.isEmpty() ? tr("  (none blocked)") : buildBlockedEngines.join(QStringLiteral(", "))
     );
 
     DiagnosticReportDialog::showGlobalExtendedReport(

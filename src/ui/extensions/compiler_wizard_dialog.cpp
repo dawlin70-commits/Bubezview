@@ -409,7 +409,7 @@ void CompilerWizardDialog::updatePreview()
 {
     QString flags = generatedFlags();
     if (flags.isEmpty()) {
-        m_txtPreview->setText(QStringLiteral("# Standard build baseline (no additional custom compiler flags)"));
+        m_txtPreview->setText(tr("# Standard build baseline (no additional custom compiler flags)"));
     } else {
         m_txtPreview->setText(QString("-DCUSTOM_CXX_FLAGS=\"%1\"").arg(flags));
     }

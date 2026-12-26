@@ -5,6 +5,7 @@
 
 #include "frameless_dialog.h"
 #include "core/services/theme_manager.h"
+#include "ui/vector_icons.h"
 
 #include <QGraphicsDropShadowEffect>
 #include <QMouseEvent>
@@ -70,26 +71,22 @@ void FramelessDialog::setupBaseUi()
     m_headerBar = new QWidget(m_container);
     m_headerBar->setObjectName("DialogHeaderBar");
     m_headerBar->setMouseTracking(true);
-    auto *headerLayout = new QHBoxLayout(m_headerBar);
-    headerLayout->setContentsMargins(2, 2, 2, 4);
-    headerLayout->setSpacing(8);
+    m_headerLayout = new QHBoxLayout(m_headerBar);
+    m_headerLayout->setContentsMargins(2, 2, 2, 4);
+    m_headerLayout->setSpacing(8);
 
     m_lblIcon = new QLabel(m_headerBar);
     m_lblIcon->setPixmap(QIcon(":/icons/bubezview.png").pixmap(20, 20));
-    headerLayout->addWidget(m_lblIcon);
 
     m_lblTitle = new QLabel(m_headerBar);
     m_lblTitle->setStyleSheet("font-size: 13px; font-weight: 700; background: transparent;");
-    headerLayout->addWidget(m_lblTitle);
 
-    headerLayout->addStretch();
-
-    m_btnTitleClose = new QPushButton("✕", m_headerBar);
-    m_btnTitleClose->setFixedSize(26, 26);
+    m_btnTitleClose = new QPushButton(m_headerBar);
+    m_btnTitleClose->setFixedSize(30, 30);
+    m_btnTitleClose->setIconSize(QSize(15, 15));
     m_btnTitleClose->setCursor(Qt::PointingHandCursor);
     m_btnTitleClose->setToolTip(tr("Close"));
     connect(m_btnTitleClose, &QPushButton::clicked, this, &QDialog::reject);
-    headerLayout->addWidget(m_btnTitleClose);
 
     containerLayout->addWidget(m_headerBar);
 
@@ -149,21 +146,20 @@ void FramelessDialog::updateThemeStyles()
             );
             if (m_lblTitle) m_lblTitle->setStyleSheet("color: #ffffff; font-size: 13px; font-weight: 700; background: transparent;");
             if (m_btnTitleClose) {
+                m_btnTitleClose->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Close, QColor("#e5e7eb"), 15));
                 m_btnTitleClose->setStyleSheet(
                     "QPushButton {"
-                    "  background: rgba(255, 255, 255, 0.08);"
-                    "  color: #e5e7eb;"
-                    "  border: 1px solid rgba(255, 255, 255, 0.14);"
-                    "  border-radius: 13px;"
+                    "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #585960, stop:1 #47484e);"
+                    "  border: 1px solid rgba(255, 255, 255, 0.20);"
+                    "  border-radius: 15px;"
                     "  padding: 0px;"
-                    "  margin: 0px;"
-                    "  font-size: 12px;"
-                    "  font-weight: bold;"
                     "}"
                     "QPushButton:hover {"
-                    "  background: #ef4444;"
-                    "  color: #ffffff;"
-                    "  border: 1px solid #dc2626;"
+                    "  background-color: rgba(239, 68, 68, 0.22);"
+                    "  border-color: rgba(239, 68, 68, 0.55);"
+                    "}"
+                    "QPushButton:pressed {"
+                    "  background-color: rgba(239, 68, 68, 0.35);"
                     "}"
                 );
             }
@@ -177,21 +173,20 @@ void FramelessDialog::updateThemeStyles()
             );
             if (m_lblTitle) m_lblTitle->setStyleSheet("color: #eff0f1; font-size: 13px; font-weight: 700; background: transparent;");
             if (m_btnTitleClose) {
+                m_btnTitleClose->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Close, QColor("#e2e8f0"), 15));
                 m_btnTitleClose->setStyleSheet(
                     "QPushButton {"
-                    "  background: rgba(255, 255, 255, 0.08);"
-                    "  color: #cbd5e1;"
+                    "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(255, 255, 255, 0.10), stop:1 rgba(255, 255, 255, 0.04));"
                     "  border: 1px solid rgba(255, 255, 255, 0.12);"
-                    "  border-radius: 13px;"
+                    "  border-radius: 15px;"
                     "  padding: 0px;"
-                    "  margin: 0px;"
-                    "  font-size: 12px;"
-                    "  font-weight: bold;"
                     "}"
                     "QPushButton:hover {"
-                    "  background: #ef4444;"
-                    "  color: #ffffff;"
-                    "  border: 1px solid #dc2626;"
+                    "  background-color: rgba(239, 68, 68, 0.22);"
+                    "  border-color: rgba(239, 68, 68, 0.55);"
+                    "}"
+                    "QPushButton:pressed {"
+                    "  background-color: rgba(239, 68, 68, 0.35);"
                     "}"
                 );
             }
@@ -205,23 +200,40 @@ void FramelessDialog::updateThemeStyles()
             );
             if (m_lblTitle) m_lblTitle->setStyleSheet("color: #1e293b; font-size: 13px; font-weight: 700; background: transparent;");
             if (m_btnTitleClose) {
+                m_btnTitleClose->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Close, QColor("#232629"), 15));
                 m_btnTitleClose->setStyleSheet(
                     "QPushButton {"
-                    "  background: rgba(0, 0, 0, 0.06);"
-                    "  color: #475569;"
-                    "  border: 1px solid rgba(0, 0, 0, 0.10);"
-                    "  border-radius: 13px;"
+                    "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(255, 255, 255, 0.90), stop:1 rgba(241, 245, 249, 0.80));"
+                    "  border: 1px solid rgba(15, 23, 42, 0.12);"
+                    "  border-radius: 15px;"
                     "  padding: 0px;"
-                    "  margin: 0px;"
-                    "  font-size: 12px;"
-                    "  font-weight: bold;"
                     "}"
                     "QPushButton:hover {"
-                    "  background: #ef4444;"
-                    "  color: #ffffff;"
-                    "  border: 1px solid #dc2626;"
+                    "  background-color: rgba(239, 68, 68, 0.22);"
+                    "  border-color: rgba(239, 68, 68, 0.55);"
+                    "}"
+                    "QPushButton:pressed {"
+                    "  background-color: rgba(239, 68, 68, 0.35);"
                     "}"
                 );
+            }
+        }
+
+        // Synchronize Close button side (Left or Right) with global Appearance setting
+        if (m_headerLayout && m_lblIcon && m_lblTitle && m_btnTitleClose) {
+            while (QLayoutItem *it = m_headerLayout->takeAt(0)) {
+                if (!it->widget()) delete it;
+            }
+            if (ThemeManager::closeButtonPosition() == CloseButtonPosition::Left) {
+                m_headerLayout->addWidget(m_btnTitleClose);
+                m_headerLayout->addWidget(m_lblIcon);
+                m_headerLayout->addWidget(m_lblTitle);
+                m_headerLayout->addStretch(1);
+            } else {
+                m_headerLayout->addWidget(m_lblIcon);
+                m_headerLayout->addWidget(m_lblTitle);
+                m_headerLayout->addStretch(1);
+                m_headerLayout->addWidget(m_btnTitleClose);
             }
         }
     }

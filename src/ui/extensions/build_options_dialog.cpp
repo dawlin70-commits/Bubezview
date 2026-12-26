@@ -303,7 +303,7 @@ void BuildOptionsDialog::onRecompileClicked()
     QString scriptPath = UpdateManager::instance().findInstallerScript();
     if (scriptPath.isEmpty()) {
         QMessageBox::warning(this, tr("Installer Not Found"),
-            tr("Could not locate local compilation script (Installa).<br>Configuration saved, but automatic recompilation cannot start."));
+            tr("Could not locate local compilation script (Install.sh).<br>Configuration saved, but automatic recompilation cannot start."));
         return;
     }
 
