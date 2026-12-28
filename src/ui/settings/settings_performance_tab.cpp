@@ -96,6 +96,20 @@ void SettingsPerformanceTab::syncProfileUi()
         m_comboProfile->setCurrentIndex(idx);
     }
 
+    const bool isAppImage = !qEnvironmentVariable("APPIMAGE").isEmpty();
+    if (isAppImage) {
+        m_comboProfile->setEnabled(false);
+        m_comboProfile->setToolTip(tr("In-place recompilation is disabled in portable AppImage mode."));
+        if (m_btnWizard) {
+            m_btnWizard->setEnabled(false);
+            m_btnWizard->setToolTip(tr("In-place recompilation is disabled in portable AppImage mode."));
+        }
+        if (m_lblOptHint) {
+            m_lblOptHint->setText(tr("📦 Portable AppImage mode: all bundled engines and Studio modules are precompiled and ready to use."));
+        }
+        return;
+    }
+
     if (m_btnWizard) {
         bool enableWizard = (m_activeProfile != Profile::SystemPackages);
         m_btnWizard->setEnabled(enableWizard);
@@ -127,6 +141,9 @@ void SettingsPerformanceTab::syncProfileUi()
 
 void SettingsPerformanceTab::selectProfile(Profile profile)
 {
+    if (!qEnvironmentVariable("APPIMAGE").isEmpty()) {
+        return;
+    }
     if (profile == Profile::Custom) {
         openCompilerWizard();
         return;

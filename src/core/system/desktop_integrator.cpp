@@ -63,6 +63,48 @@ static QString getAppBinaryPath()
     return QCoreApplication::applicationFilePath();
 }
 
+/**
+ * @brief Writes a tiny POSIX sh launcher that wakes an existing standby BubezView
+ *        instance via D-Bus (~5 ms, avoiding AppImage FUSE remount and second-process Qt
+ *        initialization) and falls back to launching @p appPath on cold start.
+ * @param appPath Absolute path to the BubezView binary or AppImage.
+ * @return Path to the generated launcher script, or @p appPath if writing failed.
+ */
+static QString ensureFastLauncherScript(const QString &appPath)
+{
+    const QString dirPath = QDir::homePath() + QStringLiteral("/.local/share/bubezview");
+    QDir().mkpath(dirPath);
+    const QString scriptPath = dirPath + QStringLiteral("/bubezview-launch.sh");
+
+    // Safely single-quote appPath for POSIX sh
+    QString quotedApp = appPath;
+    quotedApp.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+
+    const QString script = QStringLiteral(
+        "#!/bin/sh\n"
+        "# BubezView instant D-Bus wakeup launcher (works for both native builds and AppImage)\n"
+        "if [ \"$#\" -ge 1 ] && command -v dbus-send >/dev/null 2>&1; then\n"
+        "    if dbus-send --session --type=method_call --print-reply=literal --reply-timeout=300 \\\n"
+        "        --dest=org.bubez.BubezView /org/bubez/BubezView \\\n"
+        "        org.nemo.Preview.ShowFile \"string:$1\" int32:0 boolean:false >/dev/null 2>&1; then\n"
+        "        exit 0\n"
+        "    fi\n"
+        "fi\n"
+        "exec '%1' \"$@\"\n"
+    ).arg(quotedApp);
+
+    QFile f(scriptPath);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
+        f.write(script.toUtf8());
+        f.close();
+        f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+                         QFileDevice::ReadGroup | QFileDevice::ExeGroup |
+                         QFileDevice::ReadOther | QFileDevice::ExeOther);
+        return scriptPath;
+    }
+    return appPath;
+}
+
 static QString getIconPath()
 {
     return "bubezview";
@@ -259,24 +301,8 @@ bool DesktopIntegrator::enableDolphin(const QString &shortcut)
         home + "/.local/share/kservices5/ServiceMenus"
     };
 
-    QString triggerPath;
-    if (qEnvironmentVariable("APPIMAGE").isEmpty()) {
-        triggerPath = home + "/.local/share/bubezview/trigger_bubez.sh";
-        if (!QFile::exists(triggerPath)) {
-            triggerPath = home + "/.local/share/BubezView/trigger_bubez.sh";
-        }
-        if (!QFile::exists(triggerPath)) {
-            QString appDir = QCoreApplication::applicationDirPath();
-            if (QFile::exists(appDir + "/../trigger_bubez.sh")) {
-                triggerPath = QFileInfo(appDir + "/../trigger_bubez.sh").canonicalFilePath();
-            } else if (QFile::exists(appDir + "/../../trigger_bubez.sh")) {
-                triggerPath = QFileInfo(appDir + "/../../trigger_bubez.sh").canonicalFilePath();
-            }
-        }
-    }
-    QString execCmd = (!triggerPath.isEmpty() && QFile::exists(triggerPath))
-                          ? (QStringLiteral("\"%1\" %F").arg(triggerPath))
-                          : (QStringLiteral("\"%1\" %F").arg(appPath));
+    const QString launcherPath = ensureFastLauncherScript(appPath);
+    QString execCmd = QStringLiteral("\"%1\" %F").arg(launcherPath);
 
     QString desktopContent = QString(
         "[Desktop Entry]\n"
@@ -537,6 +563,8 @@ bool DesktopIntegrator::installAppMenu()
     QDir().mkpath(appDir);
     QString desktopPath = appDir + "/bubezview.desktop";
 
+    const QString launcherPath = ensureFastLauncherScript(appPath);
+
     QFile f(desktopPath);
     if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
         QString content = QString(
@@ -553,7 +581,7 @@ bool DesktopIntegrator::installAppMenu()
             "Categories=Graphics;Viewer;Utility;Qt;\n"
             "MimeType=image/png;image/jpeg;image/webp;image/svg+xml;image/bmp;image/gif;text/plain;text/markdown;application/pdf;\n"
             "StartupNotify=true\n"
-        ).arg(appPath, icon);
+        ).arg(launcherPath, icon);
         f.write(content.toUtf8());
         f.close();
         f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |

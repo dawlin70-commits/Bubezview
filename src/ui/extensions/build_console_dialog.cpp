@@ -150,6 +150,17 @@ bool BuildConsoleDialog::launchBuildProcess(const QStringList &extraArgs)
         return false;
     }
 
+    if (!qEnvironmentVariable("APPIMAGE").isEmpty()) {
+        m_lblStatus->setText(tr("📦 Compilation disabled in AppImage mode."));
+        m_progressBar->setRange(0, 100);
+        m_progressBar->setValue(0);
+        m_txtLog->append(tr("[Info] Portable AppImage mode already bundles precompiled engines and Studio modules.\n"
+                            "Use Check for Updates to download newer AppImage releases."));
+        m_btnCancel->hide();
+        m_btnClose->show();
+        return false;
+    }
+
     const QString scriptPath = UpdateManager::instance().findInstallerScript();
     if (scriptPath.isEmpty()) {
         m_lblStatus->setText(tr("❌ Installer script not found."));

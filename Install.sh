@@ -1219,12 +1219,40 @@ except Exception:
     cp -f "$exe_path" "$app_install_dir/$final_exe_name"
     chmod +x "$app_install_dir/$final_exe_name"
 
+    # Pulizia residui da aggiornamenti precedenti (plugin obsoleti, .desktop duplicati, file temporanei)
+    local legacy_plugin_dirs=(
+        "$app_install_dir/plugins"
+        "$HOME/.local/lib/$APP_ID/plugins"
+        "$HOME/.local/lib/x86_64-linux-gnu/$APP_ID/plugins"
+        "$HOME/.local/lib64/$APP_ID/plugins"
+    )
+    for lp_dir in "${legacy_plugin_dirs[@]}"; do
+        rm -f "$lp_dir/bubez_media.so" 2>/dev/null || true
+    done
+    rm -f "$user_apps/net.local.$APP_ID.desktop" "$user_apps/net.local.${APP_ID}_compiled.desktop" 2>/dev/null || true
+    rm -f "$app_install_dir"/*.tmp "$app_install_dir"/*.old 2>/dev/null || true
+
     # Installa e sincronizza i plugin modulari (.so) nella cartella dedicata dell'applicazione
     local plugins_dir="$app_install_dir/plugins"
     mkdir -p "$plugins_dir"
     if [ -d "$build_dir/plugins" ]; then
         find "$build_dir/plugins" -type f -name "*.so" -exec cp -f {} "$plugins_dir/" \; 2>/dev/null || true
     fi
+
+    # Aggiorna il launcher istantaneo D-Bus-first così punta sempre al binario nativo aggiornato
+    cat <<LAUNCHER_EOF > "$app_install_dir/bubezview-launch.sh"
+#!/bin/sh
+# BubezView instant D-Bus wakeup launcher (native installation)
+if [ "\$#" -ge 1 ] && command -v dbus-send >/dev/null 2>&1; then
+    if dbus-send --session --type=method_call --print-reply=literal --reply-timeout=300 \\
+        --dest=org.bubez.BubezView /org/bubez/BubezView \\
+        org.nemo.Preview.ShowFile "string:\$1" int32:0 boolean:false >/dev/null 2>&1; then
+        exit 0
+    fi
+fi
+exec "$app_install_dir/$final_exe_name" "\$@"
+LAUNCHER_EOF
+    chmod +x "$app_install_dir/bubezview-launch.sh" 2>/dev/null || true
 
     # Assicura che ~/.local/bin/bubezview sia il symlink al binario installato
     ln -sf "$app_install_dir/$final_exe_name" "$user_bin/$APP_ID"

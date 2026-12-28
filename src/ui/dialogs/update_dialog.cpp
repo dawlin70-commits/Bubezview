@@ -17,6 +17,11 @@
 #include <QUrl>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <cstdio>
 
 #if defined(Q_OS_UNIX)
 #include <signal.h>
@@ -27,6 +32,7 @@ UpdateDialog::UpdateDialog(const ReleaseInfo &info, QWidget *parent)
     : FramelessDialog(parent)
     , m_info(info)
     , m_process(nullptr)
+    , m_netManager(nullptr)
     , m_lblTitle(nullptr)
     , m_lblChangelog(nullptr)
     , m_lblStatus(nullptr)
@@ -37,7 +43,14 @@ UpdateDialog::UpdateDialog(const ReleaseInfo &info, QWidget *parent)
     , m_btnConfig(nullptr)
     , m_txtLog(nullptr)
     , m_showingDetails(false)
+    , m_isAppImageMode(false)
 {
+    const QString appImg = qEnvironmentVariable("APPIMAGE");
+    m_isAppImageMode = (!appImg.isEmpty() && QFileInfo::exists(appImg));
+    if (m_isAppImageMode) {
+        m_appImageTargetPath = QFileInfo(appImg).absoluteFilePath();
+    }
+
     setWindowTitle(tr("BubezView Software Update"));
     setMinimumWidth(500);
     setupUi();
@@ -45,6 +58,20 @@ UpdateDialog::UpdateDialog(const ReleaseInfo &info, QWidget *parent)
 
 UpdateDialog::~UpdateDialog()
 {
+    if (m_appImageReply) {
+        m_appImageReply->disconnect(this);
+        m_appImageReply->abort();
+        m_appImageReply->deleteLater();
+        m_appImageReply = nullptr;
+    }
+    if (m_appImageOutFile) {
+        m_appImageOutFile->close();
+        m_appImageOutFile.reset();
+    }
+    if (!m_appImageTempPath.isEmpty() && QFile::exists(m_appImageTempPath)) {
+        QFile::remove(m_appImageTempPath);
+    }
+
     if (m_process && m_process->state() != QProcess::NotRunning) {
 #if defined(Q_OS_UNIX)
         const qint64 pid = m_process->processId();
@@ -99,7 +126,11 @@ void UpdateDialog::setupUi()
         : QStringLiteral("background-color: rgba(15, 23, 42, 0.04); border: 1px solid rgba(15, 23, 42, 0.12); border-radius: 6px; padding: 10px; color: #1e293b;"));
     mainLayout->addWidget(m_lblChangelog);
 
-    m_lblStatus = new QLabel(tr("Ready to update. Existing compilation optimizations will be preserved."), this);
+    m_lblStatus = new QLabel(
+        m_isAppImageMode
+            ? tr("Ready to update portable AppImage in place (shortcuts and Spacebar integration will be preserved).")
+            : tr("Ready to update. Existing compilation optimizations will be preserved."),
+        this);
     m_lblStatus->setStyleSheet(isDark
         ? QStringLiteral("color: #38bdf8; font-size: 11px;")
         : QStringLiteral("color: #0284c7; font-size: 11px;"));
@@ -131,6 +162,9 @@ void UpdateDialog::setupUi()
     m_btnConfig = new QPushButton(tr("⚙️ Customize Modules..."), this);
     m_btnConfig->setCursor(Qt::PointingHandCursor);
     connect(m_btnConfig, &QPushButton::clicked, this, &UpdateDialog::openBuildOptions);
+    if (m_isAppImageMode) {
+        m_btnConfig->hide();
+    }
     btnLayout->addWidget(m_btnConfig);
 
     btnLayout->addStretch();
@@ -166,6 +200,11 @@ void UpdateDialog::toggleDetails()
 
 void UpdateDialog::startUpdate()
 {
+    if (m_isAppImageMode) {
+        startAppImageUpdate(m_appImageTargetPath);
+        return;
+    }
+
     QString scriptPath;
     const QString localInstallDir = QDir::homePath() + "/.local/share/bubezview";
     const QString targetScript = localInstallDir + "/Install";
@@ -254,6 +293,222 @@ void UpdateDialog::onProcessOutput()
     }
 }
 
+void UpdateDialog::startAppImageUpdate(const QString &appImagePath)
+{
+    const QString downloadUrl = !m_info.appImageUrl.isEmpty()
+        ? m_info.appImageUrl
+        : (m_info.downloadUrl.endsWith(QLatin1String(".AppImage"), Qt::CaseInsensitive)
+               ? m_info.downloadUrl
+               : QString());
+
+    if (downloadUrl.isEmpty()) {
+        QMessageBox::information(
+            this,
+            tr("AppImage Update"),
+            tr("No direct AppImage download URL is published for v%1 yet.<br>"
+               "Opening the release download page...").arg(m_info.version));
+        QDesktopServices::openUrl(QUrl(m_info.downloadUrl.isEmpty()
+                                           ? QStringLiteral("https://dawlinshare.web.app/")
+                                           : m_info.downloadUrl));
+        accept();
+        return;
+    }
+
+    const QFileInfo targetInfo(appImagePath);
+    const QFileInfo dirInfo(targetInfo.absolutePath());
+    if (!dirInfo.isWritable()) {
+        QMessageBox::warning(
+            this,
+            tr("AppImage Not Writable"),
+            tr("Cannot update AppImage in place because its folder is not writable:\n%1")
+                .arg(targetInfo.absolutePath()));
+        return;
+    }
+
+    m_appImageTempPath = appImagePath + QStringLiteral(".new");
+    QFile::remove(m_appImageTempPath);
+    m_appImageOutFile = std::make_unique<QFile>(m_appImageTempPath);
+    if (!m_appImageOutFile->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        m_appImageOutFile.reset();
+        QMessageBox::warning(
+            this,
+            tr("AppImage Update Failed"),
+            tr("Unable to create temporary update file:\n%1").arg(m_appImageTempPath));
+        return;
+    }
+
+    m_appImageHasher = std::make_unique<QCryptographicHash>(QCryptographicHash::Sha256);
+
+    m_btnUpdate->setEnabled(false);
+    m_btnCancel->setEnabled(false);
+    m_progressBar->show();
+    m_progressBar->setRange(0, 100);
+    m_progressBar->setValue(0);
+    m_lblStatus->setText(tr("⬇️ Downloading updated AppImage..."));
+    m_txtLog->append(tr("[AppImage] Target: %1").arg(appImagePath));
+    m_txtLog->append(tr("[AppImage] Downloading: %1").arg(downloadUrl));
+
+    if (!m_netManager) {
+        m_netManager = new QNetworkAccessManager(this);
+    }
+
+    QNetworkRequest req{QUrl(downloadUrl)};
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setHeader(QNetworkRequest::UserAgentHeader,
+                  QStringLiteral("BubezView/") + UpdateManager::instance().currentVersion());
+
+    m_appImageReply = m_netManager->get(req);
+
+    connect(m_appImageReply, &QNetworkReply::readyRead, this, [this]() {
+        if (!m_appImageReply || !m_appImageOutFile) return;
+        const QByteArray chunk = m_appImageReply->readAll();
+        if (!chunk.isEmpty()) {
+            m_appImageOutFile->write(chunk);
+            if (m_appImageHasher) {
+                m_appImageHasher->addData(chunk);
+            }
+        }
+    });
+
+    connect(m_appImageReply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
+        if (total > 0) {
+            const int pct = static_cast<int>((received * 100) / total);
+            m_progressBar->setRange(0, 100);
+            m_progressBar->setValue(qBound(0, pct, 100));
+            m_lblStatus->setText(tr("⬇️ Downloading AppImage... %1 / %2 MB (%3%)")
+                .arg(received / (1024.0 * 1024.0), 0, 'f', 1)
+                .arg(total / (1024.0 * 1024.0), 0, 'f', 1)
+                .arg(pct));
+        } else {
+            m_progressBar->setRange(0, 0);
+            m_lblStatus->setText(tr("⬇️ Downloading AppImage... %1 MB")
+                .arg(received / (1024.0 * 1024.0), 0, 'f', 1));
+        }
+    });
+
+    connect(m_appImageReply, &QNetworkReply::finished, this, [this, appImagePath]() {
+        QNetworkReply *reply = m_appImageReply;
+        m_appImageReply = nullptr;
+        if (!reply) return;
+
+        // Flush any remaining buffered bytes
+        if (m_appImageOutFile && reply->bytesAvailable() > 0) {
+            const QByteArray rest = reply->readAll();
+            m_appImageOutFile->write(rest);
+            if (m_appImageHasher) {
+                m_appImageHasher->addData(rest);
+            }
+        }
+        if (m_appImageOutFile) {
+            m_appImageOutFile->flush();
+            m_appImageOutFile->close();
+            m_appImageOutFile.reset();
+        }
+
+        const auto netErr = reply->error();
+        const QString errStr = reply->errorString();
+        reply->deleteLater();
+
+        auto failUpdate = [this](const QString &msg) {
+            if (!m_appImageTempPath.isEmpty()) {
+                QFile::remove(m_appImageTempPath);
+                m_appImageTempPath.clear();
+            }
+            m_appImageHasher.reset();
+            m_progressBar->setRange(0, 100);
+            m_progressBar->setValue(0);
+            m_lblStatus->setText(tr("❌ AppImage update failed."));
+            m_txtLog->append(QStringLiteral("[Error] ") + msg);
+            m_btnDetails->setText(tr("Hide Details ▲"));
+            m_txtLog->show();
+            m_showingDetails = true;
+            m_btnUpdate->setEnabled(true);
+            m_btnCancel->setEnabled(true);
+            m_btnCancel->setText(tr("Close"));
+            adjustSize();
+        };
+
+        if (netErr != QNetworkReply::NoError) {
+            failUpdate(errStr);
+            return;
+        }
+
+        // Verify downloaded payload starts with ELF header (prevents replacing AppImage with an HTML error page)
+        QFile verifyFile(m_appImageTempPath);
+        if (!verifyFile.open(QIODevice::ReadOnly) || verifyFile.size() < 65536) {
+            failUpdate(tr("Downloaded AppImage file is empty or truncated."));
+            return;
+        }
+        const QByteArray magic = verifyFile.read(4);
+        verifyFile.close();
+        if (magic != QByteArray("\x7f""ELF", 4)) {
+            failUpdate(tr("Downloaded payload is not a valid Linux AppImage executable."));
+            return;
+        }
+
+        // Verify SHA-256 checksum when provided by release metadata
+        const QString expectedSha = !m_info.appImageSha256.isEmpty() ? m_info.appImageSha256 : QString();
+        if (!expectedSha.isEmpty() && m_appImageHasher) {
+            const QString actualSha = QString::fromLatin1(m_appImageHasher->result().toHex()).toLower();
+            if (actualSha != expectedSha) {
+                failUpdate(tr("SHA-256 checksum mismatch (expected %1, got %2).").arg(expectedSha, actualSha));
+                return;
+            }
+            m_txtLog->append(tr("[Security] SHA-256 verified: %1").arg(actualSha));
+        }
+        m_appImageHasher.reset();
+
+        QFile::setPermissions(m_appImageTempPath,
+                              QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+                              QFileDevice::ReadGroup | QFileDevice::ExeGroup |
+                              QFileDevice::ReadOther | QFileDevice::ExeOther);
+
+        // Atomically replace the running AppImage file on POSIX (the running process keeps its old inode open)
+        if (std::rename(QFile::encodeName(m_appImageTempPath).constData(),
+                        QFile::encodeName(appImagePath).constData()) != 0) {
+            failUpdate(tr("Failed to atomically replace %1.").arg(appImagePath));
+            return;
+        }
+        m_appImageTempPath.clear();
+
+        m_progressBar->setRange(0, 100);
+        m_progressBar->setValue(100);
+        m_lblStatus->setText(tr("✅ AppImage updated successfully!"));
+        m_txtLog->append(tr("[AppImage] Replaced successfully in place."));
+        showUpdateCompletedPrompt();
+    });
+}
+
+void UpdateDialog::showUpdateCompletedPrompt()
+{
+    // Close the progress dialog automatically
+    accept();
+
+    QWidget *topParent = this->parentWidget();
+    if (!topParent) {
+        topParent = window();
+    }
+
+    QMessageBox msgBox(topParent);
+    msgBox.setWindowTitle(tr("Update Completed"));
+    msgBox.setText(QString("<h3>%1</h3><p>%2 <b>v%3</b>.</p><p>%4</p>")
+        .arg(tr("🎉 BubezView has been updated successfully!"))
+        .arg(tr("Installed version:"))
+        .arg(m_info.version)
+        .arg(tr("Would you like to restart BubezView now to apply the updates, or continue using the current session?")));
+    msgBox.setIcon(QMessageBox::Question);
+
+    QPushButton *btnRestart = msgBox.addButton(tr("🔄 Restart Now"), QMessageBox::AcceptRole);
+    msgBox.addButton(tr("Continue"), QMessageBox::RejectRole);
+    msgBox.setDefaultButton(btnRestart);
+
+    msgBox.exec();
+
+    if (msgBox.clickedButton() == btnRestart) {
+        restartApplication();
+    }
+}
+
 void UpdateDialog::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
     m_progressBar->setRange(0, 100);
@@ -261,34 +516,7 @@ void UpdateDialog::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
     if (exitStatus == QProcess::NormalExit && exitCode == 0) {
         m_progressBar->setValue(100);
         m_lblStatus->setText(tr("✅ Update completed successfully!"));
-
-        // Close the compilation progress dialog automatically
-        accept();
-
-        // Ask the user if they want to restart now or continue their session
-        QWidget *topParent = this->parentWidget();
-        if (!topParent) {
-            topParent = window();
-        }
-
-        QMessageBox msgBox(topParent);
-        msgBox.setWindowTitle(tr("Update Completed"));
-        msgBox.setText(QString("<h3>%1</h3><p>%2 <b>v%3</b>.</p><p>%4</p>")
-            .arg(tr("🎉 BubezView has been updated successfully!"))
-            .arg(tr("Installed version:"))
-            .arg(m_info.version)
-            .arg(tr("Would you like to restart BubezView now to apply the updates, or continue using the current session?")));
-        msgBox.setIcon(QMessageBox::Question);
-
-        QPushButton *btnRestart = msgBox.addButton(tr("🔄 Restart Now"), QMessageBox::AcceptRole);
-        msgBox.addButton(tr("Continue"), QMessageBox::RejectRole);
-        msgBox.setDefaultButton(btnRestart);
-
-        msgBox.exec();
-
-        if (msgBox.clickedButton() == btnRestart) {
-            restartApplication();
-        }
+        showUpdateCompletedPrompt();
     } else {
         m_progressBar->setValue(0);
         m_lblStatus->setText(tr("❌ Update failed. See compiler output details below."));
@@ -303,10 +531,16 @@ void UpdateDialog::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
 
 void UpdateDialog::restartApplication()
 {
-    QString appPath = QApplication::applicationFilePath();
-    const QString installedBin = QDir::homePath() + "/.local/bin/bubezview";
-    if (QFile::exists(installedBin) && (QFile::permissions(installedBin) & QFileDevice::ExeUser)) {
-        appPath = installedBin;
+    QString appPath;
+    const QString appImagePath = qEnvironmentVariable("APPIMAGE");
+    if (!appImagePath.isEmpty() && QFileInfo::exists(appImagePath)) {
+        appPath = QFileInfo(appImagePath).absoluteFilePath();
+    } else {
+        appPath = QApplication::applicationFilePath();
+        const QString installedBin = QDir::homePath() + "/.local/bin/bubezview";
+        if (QFile::exists(installedBin) && (QFile::permissions(installedBin) & QFileDevice::ExeUser)) {
+            appPath = installedBin;
+        }
     }
 
     QStringList args;

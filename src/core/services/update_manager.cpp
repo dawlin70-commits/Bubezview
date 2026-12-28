@@ -242,6 +242,13 @@ void UpdateManager::checkForUpdates(bool silent)
         QString sha256 = bubezObj.value("sha256").toString().trimmed().toLower();
         QString signature = bubezObj.value("signature").toString().trimmed();
         QString installerUrl = bubezObj.value("link_installer").toString().trimmed();
+        QString appImageUrl = bubezObj.value("link_appimage").toString(
+            bubezObj.value("appimage_url").toString()).trimmed();
+        if (appImageUrl.isEmpty() && downloadUrl.endsWith(QLatin1String(".AppImage"), Qt::CaseInsensitive)) {
+            appImageUrl = downloadUrl;
+        }
+        QString appImageSha256 = bubezObj.value("appimage_sha256").toString(
+            bubezObj.value("sha256_appimage").toString()).trimmed().toLower();
 
         bool isAuthentic = false;
         if (!signature.isEmpty()) {
@@ -267,6 +274,8 @@ void UpdateManager::checkForUpdates(bool silent)
             info.changelog = changelog;
             info.downloadUrl = downloadUrl;
             info.installerUrl = installerUrl;
+            info.appImageUrl = appImageUrl;
+            info.appImageSha256 = appImageSha256;
             info.sha256 = sha256;
             info.signature = signature;
             info.isAuthentic = isAuthentic;

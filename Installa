@@ -672,6 +672,19 @@ except Exception:
     # Installazione formale tramite CMake e sincronizzazione dei plugin modulari (.so)
     cmake --install "$build_dir" --prefix "$HOME/.local" >> "$build_log" 2>&1 || true
 
+    # Pulizia residui da aggiornamenti precedenti (plugin obsoleti, .desktop duplicati, file temporanei)
+    local legacy_plugin_dirs=(
+        "$app_install_dir/plugins"
+        "$HOME/.local/lib/$APP_ID/plugins"
+        "$HOME/.local/lib/x86_64-linux-gnu/$APP_ID/plugins"
+        "$HOME/.local/lib64/$APP_ID/plugins"
+    )
+    for lp_dir in "${legacy_plugin_dirs[@]}"; do
+        rm -f "$lp_dir/bubez_media.so" 2>/dev/null || true
+    done
+    rm -f "$user_apps/net.local.$APP_ID.desktop" "$user_apps/net.local.${APP_ID}_compiled.desktop" 2>/dev/null || true
+    rm -f "$app_install_dir"/*.tmp "$app_install_dir"/*.old 2>/dev/null || true
+
     local plugins_dir="$HOME/.local/lib/$APP_ID/plugins"
     local plugins_share_dir="$HOME/.local/share/$APP_ID/plugins"
     mkdir -p "$plugins_dir" "$plugins_share_dir" "$app_install_dir/plugins"
@@ -680,6 +693,21 @@ except Exception:
         find "$build_dir/plugins" -type f -name "*.so" -exec cp -f {} "$plugins_share_dir/" \; 2>/dev/null || true
         find "$build_dir/plugins" -type f -name "*.so" -exec cp -f {} "$app_install_dir/plugins/" \; 2>/dev/null || true
     fi
+
+    # Aggiorna il launcher istantaneo D-Bus-first così punta sempre al binario nativo aggiornato
+    cat <<LAUNCHER_EOF > "$app_install_dir/bubezview-launch.sh"
+#!/bin/sh
+# BubezView instant D-Bus wakeup launcher (native installation)
+if [ "\$#" -ge 1 ] && command -v dbus-send >/dev/null 2>&1; then
+    if dbus-send --session --type=method_call --print-reply=literal --reply-timeout=300 \\
+        --dest=org.bubez.BubezView /org/bubez/BubezView \\
+        org.nemo.Preview.ShowFile "string:\$1" int32:0 boolean:false >/dev/null 2>&1; then
+        exit 0
+    fi
+fi
+exec "$app_install_dir/$final_exe_name" "\$@"
+LAUNCHER_EOF
+    chmod +x "$app_install_dir/bubezview-launch.sh" 2>/dev/null || true
 
     # Salva una copia dell'installer autonomo per futuri aggiornamenti
     if [ -f "$0" ]; then

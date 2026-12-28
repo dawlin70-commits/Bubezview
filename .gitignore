@@ -2,7 +2,10 @@
 build/
 build_deb/
 build_install/
+build_appimage/
 build_*/
+*.AppImage
+*.AppImage.new
 *.o
 *.a
 *.so

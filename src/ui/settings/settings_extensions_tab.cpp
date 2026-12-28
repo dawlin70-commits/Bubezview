@@ -251,7 +251,15 @@ void SettingsExtensionsTab::populateCategoryGrid(const QString &catId)
             });
             btnRow->addWidget(btnInfo);
 
-            if (installed) {
+            const bool isAppImageBundled = !qEnvironmentVariable("APPIMAGE").isEmpty() &&
+                (foundPath.isEmpty() || foundPath.startsWith(QCoreApplication::applicationDirPath()));
+            if (installed && isAppImageBundled) {
+                auto *lblBundled = new QLabel(tr("Included in AppImage"), card);
+                lblBundled->setStyleSheet(QStringLiteral(
+                    "background: transparent; border: none; color: %1; font-size: 11px; font-weight: 500; padding: 0px 4px;")
+                    .arg(subCol));
+                btnRow->addWidget(lblBundled);
+            } else if (installed) {
                 auto *btnRemove = new QPushButton(tr("Uninstall"), card);
                 btnRemove->setCursor(Qt::PointingHandCursor);
                 btnRemove->setFixedHeight(26);
