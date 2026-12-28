@@ -200,9 +200,22 @@ public:
     /** @brief Clears the internal thumbnail pixmap cache. */
     void clearThumbCache() { m_thumbCache.clear(); }
 
+    /**
+     * @brief Checks all recommended duplicate copies across loaded groups (preserving each group's ★ Keep item).
+     * @param includeSimilar When false, checks only Exact and certified SamePhoto copies; when true, checks all groups
+     *                       including Similar Shots, Documents, Media, and Archive equivalents.
+     */
+    void selectRecommended(bool includeSimilar);
+
+    /** @brief Unchecks every duplicate item across all loaded groups. */
+    void deselectAll();
+
 signals:
     /** @brief Emitted whenever the number of checked cards changes. */
     void checkedCountChanged(int checkedCount);
+
+    /** @brief Emitted whenever the number of loaded groups changes (e.g. after ignoring a group). */
+    void groupCountChanged(int groupCount);
 
     /** @brief Emitted to display a transient informational message in the parent's status bar. */
     void statusMessageRequested(const QString &message);

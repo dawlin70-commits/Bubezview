@@ -68,6 +68,20 @@ public:
     static FileCategory categorizeFile(const QString &filePath);
 
     /**
+     * @brief Classifies a file category in O(1) strictly from its lowercase extension (no disk I/O).
+     * @param extLower Lowercase file extension without a leading dot (e.g. "jpg", "pdf", "mp3").
+     * @return Matching FileCategory, or FileCategory::Unknown if the extension is not recognized.
+     */
+    static FileCategory categorizeByExtensionFast(const QString &extLower);
+
+    /**
+     * @brief Checks in O(1) if a file extension has native in-app viewing support without touching disk.
+     * @param extLower Lowercase file extension without a leading dot.
+     * @return True if supported by an internal or active plugin viewer; false otherwise.
+     */
+    static bool isExtensionNativeSupportedFast(const QString &extLower);
+
+    /**
      * @brief Checks if a file has native in-app viewing support in BubezView.
      * @param filePath Target file path.
      * @return True if supported by an internal or active plugin viewer; false otherwise.
@@ -121,22 +135,22 @@ public:
     QList<PluginDescriptor> discoveredPlugins() const;
 
     /**
-     * @brief Returns the loaded modular Folder Studio plugin (bubez_folder.so), or nullptr if not installed.
-     * @return Pointer to IFolderStudioPlugin or nullptr.
+     * @brief Returns the modular Folder Studio plugin (bubez_folder.so), loading it lazily on first use.
+     * @return Pointer to IFolderStudioPlugin or nullptr if not installed or failed to load.
      */
-    IFolderStudioPlugin *folderStudioPlugin() const { return m_folderStudioPlugin; }
+    IFolderStudioPlugin *folderStudioPlugin() const;
 
     /**
-     * @brief Returns the loaded modular Image Studio plugin (bubez_image.so), or nullptr if not installed.
-     * @return Pointer to IImageStudioPlugin or nullptr.
+     * @brief Returns the modular Image Studio plugin (bubez_image.so), loading it lazily on first use.
+     * @return Pointer to IImageStudioPlugin or nullptr if not installed or failed to load.
      */
-    IImageStudioPlugin *imageStudioPlugin() const { return m_imageStudioPlugin; }
+    IImageStudioPlugin *imageStudioPlugin() const;
 
     /**
-     * @brief Returns the loaded modular Video Studio plugin (bubez_video.so), or nullptr if not installed.
-     * @return Pointer to IVideoStudioPlugin or nullptr.
+     * @brief Returns the modular Video Studio plugin (bubez_video.so), loading it lazily on first use.
+     * @return Pointer to IVideoStudioPlugin or nullptr if not installed or failed to load.
      */
-    IVideoStudioPlugin *videoStudioPlugin() const { return m_videoStudioPlugin; }
+    IVideoStudioPlugin *videoStudioPlugin() const;
 
     /**
      * @brief Checks whether a modular Edit Studio .so ("folder", "pdf", "media") is currently loaded.

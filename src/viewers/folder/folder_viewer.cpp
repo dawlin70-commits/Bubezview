@@ -3,6 +3,7 @@
 #include "vector_icons.h"
 #include "plugin_manager.h"
 #include "core/interfaces/i_folder_studio_plugin.h"
+#include "core/services/deep_content_search.h"
 #include "core/services/exif_parser.h"
 
 #include <QVBoxLayout>
@@ -453,7 +454,7 @@ void FolderCardDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
         }
     }
 
-    // 3. Draw Primary Label (File / Folder Name - single line with middle elision)
+    // 3. Draw Primary Label (File / Folder Name - single line with right elision to preserve the filename start)
     int titleTop = isDir ? (rect.top() + 106) : (rect.top() + 101);
     QRect titleArea(rect.left() + 8, titleTop, rect.width() - 16, 20);
     QFont titleFont = option.font;
@@ -464,7 +465,7 @@ void FolderCardDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
 
     QString text = index.data(Qt::DisplayRole).toString();
     QFontMetrics fm(titleFont);
-    QString elidedTitle = fm.elidedText(text, Qt::ElideMiddle, titleArea.width());
+    QString elidedTitle = fm.elidedText(text, Qt::ElideRight, titleArea.width());
     painter->drawText(titleArea, Qt::AlignHCenter | Qt::AlignVCenter, elidedTitle);
 
     // 4. For files, draw subtle secondary metadata (file size) below the filename
@@ -767,7 +768,7 @@ void FolderViewer::setupUi()
     m_listWidget->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_listWidget, &QListWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
         QListWidgetItem *item = m_listWidget->itemAt(pos);
-        if (item) {
+        if (item && !item->isHidden()) {
             m_listWidget->setCurrentItem(item);
         }
         QWidget *vp = m_listWidget->viewport();
@@ -815,7 +816,7 @@ QRect FolderViewer::cardRectForPath(const QString &filePath) const
         if (!item && m_listWidget->count() > 0) {
             item = m_listWidget->currentItem();
         }
-        if (item) {
+        if (item && !item->isHidden()) {
             QRect r = m_listWidget->visualItemRect(item);
             if (r.isValid() && r.width() > 0 && r.height() > 0 && m_listWidget->viewport()) {
                 QPoint localPt = m_listWidget->viewport()->mapTo(const_cast<FolderViewer*>(this), r.topLeft());
@@ -839,7 +840,7 @@ QRect FolderViewer::thumbnailRectForPath(const QString &filePath) const
         if (!item && m_listWidget->count() > 0) {
             item = m_listWidget->currentItem();
         }
-        if (item) {
+        if (item && !item->isHidden()) {
             QVariant thumbVar = item->data(Qt::UserRole + 2);
             if (thumbVar.isValid() && !thumbVar.value<QPixmap>().isNull()) {
                 QPixmap pix = thumbVar.value<QPixmap>();
@@ -896,7 +897,7 @@ void FolderViewer::selectItemByPath(const QString &filePath, bool ensureVisible)
 
     QListWidgetItem *item = lookupItemByPath(m_pathToItem, filePath);
 
-    if (item) {
+    if (item && !item->isHidden()) {
         m_listWidget->blockSignals(true);
         m_listWidget->setCurrentItem(item);
         m_listWidget->blockSignals(false);
@@ -926,7 +927,25 @@ void FolderViewer::setShowFolders(bool show)
     QSettings s("Bubez", "BubezView");
     s.setValue("Gallery/ShowFolders", show);
     if (!m_currentFolder.isEmpty()) {
+        // Preserve active category/text/deep filters across the folder reload
+        const int savedCategoryIdx = m_comboCategoryFilter ? m_comboCategoryFilter->currentIndex() : 0;
+        const QString savedFilterText = m_filterEdit ? m_filterEdit->text() : QString();
+
         loadFolder(m_currentFolder, true);
+
+        if (m_comboCategoryFilter && savedCategoryIdx >= 0 && savedCategoryIdx < m_comboCategoryFilter->count()) {
+            m_comboCategoryFilter->blockSignals(true);
+            m_comboCategoryFilter->setCurrentIndex(savedCategoryIdx);
+            m_comboCategoryFilter->blockSignals(false);
+        }
+        if (m_filterEdit && !savedFilterText.isEmpty()) {
+            m_filterEdit->blockSignals(true);
+            m_filterEdit->setText(savedFilterText);
+            m_filterEdit->blockSignals(false);
+        }
+        if (savedCategoryIdx > 0 || !savedFilterText.isEmpty()) {
+            onFilterTextChanged(savedFilterText);
+        }
     }
 }
 
@@ -1010,6 +1029,9 @@ bool FolderViewer::loadFolder(const QString &folderPath, bool forceReload)
 
     m_itemCount = (m_showFolders ? subdirs.size() : 0) + files.size();
 
+    // Batch widget insertion to avoid per-item layout and repaint overhead on large directories
+    m_listWidget->setUpdatesEnabled(false);
+
     // 1. Add Subfolders (only if enabled)
     if (m_showFolders) {
         for (const QFileInfo &dInfo : subdirs) {
@@ -1028,11 +1050,14 @@ bool FolderViewer::loadFolder(const QString &folderPath, bool forceReload)
     }
 
     // 2. Add Files
-    // Use fast extension-only categorization to avoid opening/reading extensionless binaries on the GUI thread
+    // Use fast O(1) extension-only categorization to avoid stat()/reads on the GUI thread
     auto categorizeFileFast = [](const QFileInfo &fi) -> FileCategory {
         const QString ext = fi.suffix().toLower();
         if (!ext.isEmpty()) {
-            return PluginManager::categorizeFile(fi.absoluteFilePath());
+            const FileCategory byExt = PluginManager::categorizeByExtensionFast(ext);
+            if (byExt != FileCategory::Unknown) {
+                return byExt;
+            }
         }
         if (isPreviewableTextFile(ext, fi.fileName())) {
             return FileCategory::Text;
@@ -1060,6 +1085,8 @@ bool FolderViewer::loadFolder(const QString &folderPath, bool forceReload)
         m_listWidget->addItem(item);
         m_pathToItem.insert(fInfo.absoluteFilePath(), item);
     }
+
+    m_listWidget->setUpdatesEnabled(true);
 
     // Clear filter inputs if any
     if (m_filterEdit && !m_filterEdit->text().isEmpty()) {
@@ -1245,6 +1272,10 @@ void FolderViewer::clear()
     m_cardHiddenForTransition.clear();
     if (m_studioWidget) {
         m_studioWidget->cancelActiveOperations();
+        if (!m_isEditMode) {
+            // Drop cached studio folder state so reopening the same folder after standby rescans disk changes
+            m_studioWidget->setTargetFolder(QString());
+        }
     }
     if (m_worker) {
         ThumbnailWorker *oldWorker = m_worker.data();
@@ -1279,29 +1310,44 @@ QString FolderViewer::formatSize(qint64 bytes) const
     return QString("%1 GB").arg(bytes / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
 }
 
+namespace {
+QIcon cachedVectorIcon(VectorIcons::Type type)
+{
+    static QHash<int, QIcon> s_iconCache;
+    const int key = static_cast<int>(type);
+    auto it = s_iconCache.constFind(key);
+    if (it != s_iconCache.constEnd()) {
+        return it.value();
+    }
+    const QIcon icon = VectorIcons::createIcon(type);
+    s_iconCache.insert(key, icon);
+    return icon;
+}
+} // namespace
+
 QIcon FolderViewer::getFolderIcon(const QString &path) const
 {
     QString name = QFileInfo(path).fileName().toLower();
     if (name == "downloads" || name == "scaricati" || name == "download") {
-        return VectorIcons::createIcon(VectorIcons::Type::FolderDownloads);
+        return cachedVectorIcon(VectorIcons::Type::FolderDownloads);
     } else if (name == "pictures" || name == "immagini" || name == "photos" || name == "foto") {
-        return VectorIcons::createIcon(VectorIcons::Type::FolderPictures);
+        return cachedVectorIcon(VectorIcons::Type::FolderPictures);
     } else if (name == "documents" || name == "documenti" || name == "docs") {
-        return VectorIcons::createIcon(VectorIcons::Type::FolderDocuments);
+        return cachedVectorIcon(VectorIcons::Type::FolderDocuments);
     } else if (name == "music" || name == "musica" || name == "audio") {
-        return VectorIcons::createIcon(VectorIcons::Type::FolderMusic);
+        return cachedVectorIcon(VectorIcons::Type::FolderMusic);
     } else if (name == "videos" || name == "video" || name == "movies" || name == "film") {
-        return VectorIcons::createIcon(VectorIcons::Type::FolderVideos);
+        return cachedVectorIcon(VectorIcons::Type::FolderVideos);
     } else if (name == "desktop" || name == "scrivania") {
-        return VectorIcons::createIcon(VectorIcons::Type::FolderDesktop);
+        return cachedVectorIcon(VectorIcons::Type::FolderDesktop);
     }
-    return VectorIcons::createIcon(VectorIcons::Type::Folder);
+    return cachedVectorIcon(VectorIcons::Type::Folder);
 }
 
 QIcon FolderViewer::getFileIcon(const QString &path) const
 {
-    VectorIcons::Type t = VectorIcons::detectType(path, false);
-    return VectorIcons::createIcon(t);
+    const VectorIcons::Type t = VectorIcons::detectType(path, false);
+    return cachedVectorIcon(t);
 }
 
 void FolderViewer::updateTheme()
@@ -1557,7 +1603,9 @@ bool parseSizeFilterExpr(const QString &query, QString &opOut, qint64 &bytesOut)
 bool matchesCategoryFilter(int filterMode, FileCategory cat, bool isDir)
 {
     if (filterMode == 0) return true; // All Types
-    if (isDir) return false;          // Hide folders when filtering by a specific file category
+    // Keep subfolders visible when "Show Folders" is enabled so directory navigation
+    // never conflicts with file-category filtering.
+    if (isDir) return true;
     switch (filterMode) {
     case 1: return (cat == FileCategory::Pdf || cat == FileCategory::Office);
     case 2: return (cat == FileCategory::Text);
@@ -1566,79 +1614,6 @@ bool matchesCategoryFilter(int filterMode, FileCategory cat, bool isDir)
     case 5: return (cat == FileCategory::Archive);
     default: return true;
     }
-}
-
-bool deepContentMatchesFile(const QString &path, FileCategory cat, const QString &needleLower)
-{
-    if (cat == FileCategory::Text) {
-        QFile f(path);
-        if (f.open(QIODevice::ReadOnly)) {
-            const QString chunk = QString::fromUtf8(f.read(128 * 1024)).toLower();
-            if (chunk.contains(needleLower)) return true;
-        }
-        return false;
-    }
-#ifdef HAVE_POPPLER_QT6
-    if (cat == FileCategory::Pdf) {
-        std::unique_ptr<Poppler::Document> doc = Poppler::Document::load(path);
-        if (doc && !doc->isLocked()) {
-            const QString meta = (doc->info(QStringLiteral("Title")) + QLatin1Char(' ')
-                                + doc->info(QStringLiteral("Author")) + QLatin1Char(' ')
-                                + doc->info(QStringLiteral("Subject"))).toLower();
-            if (meta.contains(needleLower)) return true;
-            const int maxPages = qMin(2, doc->numPages());
-            for (int p = 0; p < maxPages; ++p) {
-                std::unique_ptr<Poppler::Page> page(doc->page(p));
-                if (page && page->text(QRectF()).toLower().contains(needleLower)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-#endif
-#ifdef HAVE_LIBARCHIVE
-    if (cat == FileCategory::Archive) {
-        struct archive *a = archive_read_new();
-        archive_read_support_filter_all(a);
-        archive_read_support_format_all(a);
-        bool matched = false;
-        if (archive_read_open_filename(a, QFile::encodeName(path).constData(), 16384) == ARCHIVE_OK) {
-            struct archive_entry *entry = nullptr;
-            int inspected = 0;
-            while (inspected < 400 && archive_read_next_header(a, &entry) == ARCHIVE_OK) {
-                ++inspected;
-                const char *p = archive_entry_pathname(entry);
-                if (p && QString::fromUtf8(p).toLower().contains(needleLower)) {
-                    matched = true;
-                    break;
-                }
-                archive_read_data_skip(a);
-            }
-        }
-        archive_read_close(a);
-        archive_read_free(a);
-        return matched;
-    }
-#endif
-    if (cat == FileCategory::Image) {
-        const ExifData exif = ExifParser::parseFile(path);
-        if (exif.hasExif) {
-            const QString blob = (exif.make + QLatin1Char(' ')
-                                + exif.model + QLatin1Char(' ')
-                                + exif.lensModel + QLatin1Char(' ')
-                                + exif.software + QLatin1Char(' ')
-                                + exif.dateTimeOriginal + QLatin1Char(' ')
-                                + exif.fNumber + QLatin1Char(' ')
-                                + (exif.isoSpeed > 0 ? QStringLiteral("iso %1").arg(exif.isoSpeed) : QString())
-                                + QLatin1Char(' ')
-                                + (exif.gps.hasGps ? exif.gps.formattedDecimal() : QString())).toLower();
-            if (blob.contains(needleLower)) {
-                return true;
-            }
-        }
-    }
-    return false;
 }
 
 } // namespace
@@ -1755,7 +1730,7 @@ void FolderViewer::triggerAsyncDeepFilter()
             if (genPtr->load(std::memory_order_relaxed) != gen) {
                 return;
             }
-            if (deepContentMatchesFile(c.path, c.cat, needleLower)) {
+            if (BubezDeepSearch::deepContentMatchesFile(c.path, c.cat, needleLower)) {
                 matched.insert(c.path);
             }
         }

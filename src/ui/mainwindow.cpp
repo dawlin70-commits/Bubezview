@@ -149,9 +149,6 @@ MainWindow::MainWindow(QWidget *parent)
         });
     }
 
-    if (qApp) {
-        qApp->installEventFilter(this);
-    }
     setEditMode(false);
     applyCurrentTheme();
 }
@@ -161,9 +158,6 @@ MainWindow::~MainWindow()
     if (m_isBorderCursorSet) {
         QGuiApplication::restoreOverrideCursor();
         m_isBorderCursorSet = false;
-    }
-    if (qApp) {
-        qApp->removeEventFilter(this);
     }
 }
 
@@ -1057,6 +1051,14 @@ void MainWindow::onFileLoaded(const QString &filePath, FileCategory category)
     }
 
     updateStatusBar();
+}
+
+void MainWindow::onSiblingFilesUpdated()
+{
+    if (m_minimalHeaderBar) {
+        m_minimalHeaderBar->setIndexBadge(fileIndexText());
+    }
+    updateWindowTitle();
 }
 
 void MainWindow::updateStatusBar()

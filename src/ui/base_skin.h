@@ -297,6 +297,13 @@ protected:
      */
     virtual void onFileLoaded(const QString &filePath, FileCategory category);
 
+    /**
+     * @brief Hook invoked after a deferred directory scan refreshes the sibling file list.
+     * Derived skins can override this to refresh index badges and window titles without
+     * resetting active viewer zoom or pan state.
+     */
+    virtual void onSiblingFilesUpdated();
+
     void scanDirectory(const QString &currentFilePath);
     void startTransitionAnimation(bool forward);
     QString formatFileSize(qint64 bytes) const;

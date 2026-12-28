@@ -20,6 +20,7 @@
 #include <QCloseEvent>
 #include <QMessageBox>
 #include <QApplication>
+#include <QFile>
 #include <QTextCursor>
 
 #if defined(Q_OS_UNIX)
@@ -364,7 +365,10 @@ void BuildConsoleDialog::cancelBuild()
 
 void BuildConsoleDialog::restartApplication()
 {
-    QString appPath = QApplication::applicationFilePath();
+    QString appPath = qEnvironmentVariable("APPIMAGE");
+    if (appPath.isEmpty() || !QFile::exists(appPath)) {
+        appPath = QApplication::applicationFilePath();
+    }
     QStringList args;
 
     // Detect if there is an active file open to restore it on relaunch

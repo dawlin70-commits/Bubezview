@@ -53,6 +53,13 @@ QString DesktopIntegrator::desktopName()
 
 static QString getAppBinaryPath()
 {
+    // When running inside an AppImage, QCoreApplication::applicationFilePath() resolves to
+    // the ephemeral /tmp/.mount_* FUSE mount. Prefer $APPIMAGE so .desktop entries,
+    // Dolphin service menus, and shortcuts remain valid after exiting.
+    const QString appImagePath = qEnvironmentVariable("APPIMAGE");
+    if (!appImagePath.isEmpty() && QFileInfo::exists(appImagePath)) {
+        return QFileInfo(appImagePath).absoluteFilePath();
+    }
     return QCoreApplication::applicationFilePath();
 }
 
@@ -252,20 +259,24 @@ bool DesktopIntegrator::enableDolphin(const QString &shortcut)
         home + "/.local/share/kservices5/ServiceMenus"
     };
 
-    QString triggerPath = home + "/.local/share/bubezview/trigger_bubez.sh";
-    if (!QFile::exists(triggerPath)) {
-        triggerPath = home + "/.local/share/BubezView/trigger_bubez.sh";
-    }
-    if (!QFile::exists(triggerPath)) {
-        QString appDir = QCoreApplication::applicationDirPath();
-        if (QFile::exists(appDir + "/../trigger_bubez.sh")) {
-            triggerPath = QFileInfo(appDir + "/../trigger_bubez.sh").canonicalFilePath();
-        } else if (QFile::exists(appDir + "/../../trigger_bubez.sh")) {
-            triggerPath = QFileInfo(appDir + "/../../trigger_bubez.sh").canonicalFilePath();
+    QString triggerPath;
+    if (qEnvironmentVariable("APPIMAGE").isEmpty()) {
+        triggerPath = home + "/.local/share/bubezview/trigger_bubez.sh";
+        if (!QFile::exists(triggerPath)) {
+            triggerPath = home + "/.local/share/BubezView/trigger_bubez.sh";
+        }
+        if (!QFile::exists(triggerPath)) {
+            QString appDir = QCoreApplication::applicationDirPath();
+            if (QFile::exists(appDir + "/../trigger_bubez.sh")) {
+                triggerPath = QFileInfo(appDir + "/../trigger_bubez.sh").canonicalFilePath();
+            } else if (QFile::exists(appDir + "/../../trigger_bubez.sh")) {
+                triggerPath = QFileInfo(appDir + "/../../trigger_bubez.sh").canonicalFilePath();
+            }
         }
     }
-    QString execCmd = QFile::exists(triggerPath) ? (QStringLiteral("\"%1\" %F").arg(triggerPath))
-                                                 : (QStringLiteral("\"%1\" %F").arg(appPath));
+    QString execCmd = (!triggerPath.isEmpty() && QFile::exists(triggerPath))
+                          ? (QStringLiteral("\"%1\" %F").arg(triggerPath))
+                          : (QStringLiteral("\"%1\" %F").arg(appPath));
 
     QString desktopContent = QString(
         "[Desktop Entry]\n"

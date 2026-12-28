@@ -14,6 +14,9 @@
 #include <QApplication>
 #include <QIcon>
 #include <QAbstractItemView>
+#include <QAbstractButton>
+#include <QAbstractSlider>
+#include <QAbstractSpinBox>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QTextDocument>
@@ -67,9 +70,11 @@ void FramelessDialog::setupBaseUi()
     containerLayout->setContentsMargins(16, 12, 16, 14);
     containerLayout->setSpacing(10);
 
-    // Draggable custom header bar
+    // Draggable custom header bar (explicitly transparent to avoid opaque QPalette::Window fill under Breeze)
     m_headerBar = new QWidget(m_container);
     m_headerBar->setObjectName("DialogHeaderBar");
+    m_headerBar->setAutoFillBackground(false);
+    m_headerBar->setStyleSheet("QWidget#DialogHeaderBar { background: transparent; border: none; }");
     m_headerBar->setMouseTracking(true);
     m_headerLayout = new QHBoxLayout(m_headerBar);
     m_headerLayout->setContentsMargins(2, 2, 2, 4);
@@ -128,6 +133,13 @@ void FramelessDialog::setCloseButtonVisible(bool visible)
 {
     if (m_btnTitleClose) {
         m_btnTitleClose->setVisible(visible);
+    }
+}
+
+void FramelessDialog::setIconVisible(bool visible)
+{
+    if (m_lblIcon) {
+        m_lblIcon->setVisible(visible);
     }
 }
 
@@ -391,6 +403,25 @@ bool FramelessDialog::eventFilter(QObject *watched, QEvent *event)
     case QEvent::MouseButtonPress: {
         auto *me = static_cast<QMouseEvent*>(event);
         if (me->button() == Qt::LeftButton) {
+            // Never hijack clicks targeting interactive controls inside the header bar (e.g. QComboBox, buttons, edits)
+            auto isInteractiveWidget = [this](QObject *obj) -> bool {
+                QWidget *w = qobject_cast<QWidget *>(obj);
+                while (w && w != this && w != m_headerBar) {
+                    if (qobject_cast<QComboBox *>(w) ||
+                        qobject_cast<QAbstractButton *>(w) ||
+                        qobject_cast<QLineEdit *>(w) ||
+                        qobject_cast<QAbstractSpinBox *>(w) ||
+                        qobject_cast<QAbstractSlider *>(w) ||
+                        qobject_cast<QAbstractItemView *>(w)) {
+                        return true;
+                    }
+                    w = w->parentWidget();
+                }
+                return false;
+            };
+            if (isInteractiveWidget(watched)) {
+                break;
+            }
             if (m_btnTitleClose && (watched == m_btnTitleClose || m_btnTitleClose->geometry().contains(m_headerBar->mapFromGlobal(me->globalPosition().toPoint())))) {
                 break;
             }
@@ -409,6 +440,13 @@ bool FramelessDialog::eventFilter(QObject *watched, QEvent *event)
                     m_resizeStartGeom = geometry();
                     me->accept();
                     return true;
+                }
+            }
+
+            // Also check child widget at cursor position in case the press was delivered to a sub-control
+            if (QWidget *hit = childAt(mapFromGlobal(globalPos))) {
+                if (isInteractiveWidget(hit)) {
+                    break;
                 }
             }
 

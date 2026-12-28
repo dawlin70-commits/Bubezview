@@ -7,6 +7,7 @@
 #include "folder_save_planner_page.h"
 #include "studio_duplicates_gallery.h"
 #include "video_tag_dialog.h"
+#include "core/services/deep_content_search.h"
 #include "core/services/exif_parser.h"
 #include "core/services/geo_locator.h"
 #include "core/audio/audio_processor.h"
@@ -607,8 +608,9 @@ public:
         p->setFont(nf);
         p->setPen(textCol);
         const QString name = idx.data(Qt::DisplayRole).toString();
+        // Elide on the right so the readable start of the filename is preserved instead of truncating it for the extension
         p->drawText(nameR, Qt::AlignHCenter | Qt::AlignVCenter,
-                    p->fontMetrics().elidedText(name, Qt::ElideMiddle, nameR.width()));
+                    p->fontMetrics().elidedText(name, Qt::ElideRight, nameR.width()));
 
         QFont sf = opt.font;
         sf.setPixelSize(10);
@@ -1074,6 +1076,7 @@ FolderOrganizeWizard::FolderOrganizeWizard(QWidget *parent)
     , m_cancelFlag(std::make_shared<std::atomic<bool>>(false))
     , m_dupCancelFlag(std::make_shared<std::atomic<bool>>(false))
     , m_thumbGeneration(std::make_shared<std::atomic<uint64_t>>(0))
+    , m_sidebarDeepGeneration(std::make_shared<std::atomic<quint64>>(0))
 {
     m_planRefreshTimer = new QTimer(this);
     m_planRefreshTimer->setSingleShot(true);
@@ -1160,6 +1163,8 @@ void FolderOrganizeWizard::setTargetFolder(const QString &folderPath)
     }
 
     if (m_groupsSidebar) m_groupsSidebar->setVisible(false);
+    resetSidebarSearch();
+    setSidebarDropHighlight(nullptr);
     if (m_groupsList) m_groupsList->clear();
     if (m_btnSetLocation) m_btnSetLocation->setVisible(false);
     if (m_btnChangeDate) m_btnChangeDate->setVisible(false);
@@ -1355,6 +1360,10 @@ void FolderOrganizeWizard::notifyFileRemoved(const QString &filePath)
         }
     } else if (page == 3) {
         const bool hasGroups = m_dupGallery && !m_dupGallery->groups().isEmpty();
+        if (m_btnDupSelectRec) {
+            m_btnDupSelectRec->setVisible(hasGroups);
+            m_btnDupSelectRec->setEnabled(!m_isBusy && hasGroups);
+        }
         if (m_btnDupTrash) {
             m_btnDupTrash->setVisible(hasGroups);
             m_btnDupTrash->setEnabled(!m_isBusy && m_dupGallery && m_dupGallery->checkedCount() > 0);
@@ -1798,21 +1807,66 @@ QWidget *FolderOrganizeWizard::buildStep2OrganizePage()
         if (m_activeCategory == RenameCategoryFilter::Images) {
             m_photoGroupView = static_cast<PhotoGroupView>(m_comboSidebarView->currentData().toInt());
             m_selectedEventIds.clear();
+            resetCardSubgroupModes();
             rebuildPhotoEvents();
             populatePlanGallery(m_activePlan);
         } else if (m_activeCategory == RenameCategoryFilter::Audio) {
             m_audioGroupView = static_cast<AudioGroupView>(m_comboSidebarView->currentData().toInt());
             m_selectedAudioGroupIds.clear();
+            resetCardSubgroupModes();
             rebuildAudioGroups();
             populatePlanGallery(m_activePlan);
         } else if (usesGenericSidebarCategory()) {
             m_genericGroupView = static_cast<GenericGroupView>(m_comboSidebarView->currentData().toInt());
             m_selectedGenericGroupIds.clear();
+            resetCardSubgroupModes();
             rebuildGenericGroups();
             populatePlanGallery(m_activePlan);
         }
     });
     gsLay->addWidget(m_comboSidebarView);
+
+    // Compact custom search filter row (multi-word AND + "-exclude") with optional Deep content toggle
+    auto *searchRow = new QHBoxLayout();
+    searchRow->setContentsMargins(0, 0, 0, 0);
+    searchRow->setSpacing(4);
+
+    m_editSidebarSearch = new QLineEdit(m_groupsSidebar);
+    m_editSidebarSearch->setPlaceholderText(tr("Filter files, tags…"));
+    m_editSidebarSearch->setClearButtonEnabled(true);
+    m_editSidebarSearch->setFixedHeight(26);
+    m_editSidebarSearch->setToolTip(
+        tr("Filter by filename, folder, or metadata tags.\n"
+           "Supports multiple words (e.g. \"2024 tolmezzo\") and exclusions with '-' (e.g. \"-whatsapp\")."));
+    searchRow->addWidget(m_editSidebarSearch, 1);
+
+    m_btnSidebarDeepSearch = new QPushButton(tr("Deep"), m_groupsSidebar);
+    m_btnSidebarDeepSearch->setObjectName(QStringLiteral("StudioMicroPill"));
+    m_btnSidebarDeepSearch->setCheckable(true);
+    m_btnSidebarDeepSearch->setCursor(Qt::PointingHandCursor);
+    m_btnSidebarDeepSearch->setFixedHeight(26);
+    m_btnSidebarDeepSearch->setToolTip(
+        tr("Deep search inside PDF text, text/code files, archive contents, and EXIF landmarks/descriptions"));
+    m_btnSidebarDeepSearch->setVisible(false);
+    searchRow->addWidget(m_btnSidebarDeepSearch, 0);
+    gsLay->addLayout(searchRow);
+
+    m_sidebarSearchTimer = new QTimer(this);
+    m_sidebarSearchTimer->setSingleShot(true);
+    m_sidebarSearchTimer->setInterval(120);
+    connect(m_sidebarSearchTimer, &QTimer::timeout, this, &FolderOrganizeWizard::onSidebarSearchChanged);
+
+    m_sidebarDeepTimer = new QTimer(this);
+    m_sidebarDeepTimer->setSingleShot(true);
+    m_sidebarDeepTimer->setInterval(220);
+    connect(m_sidebarDeepTimer, &QTimer::timeout, this, &FolderOrganizeWizard::triggerAsyncSidebarDeepSearch);
+
+    connect(m_editSidebarSearch, &QLineEdit::textChanged, this, [this](const QString &) {
+        if (m_sidebarSearchTimer) m_sidebarSearchTimer->start();
+    });
+    connect(m_btnSidebarDeepSearch, &QPushButton::toggled, this, [this](bool) {
+        onSidebarSearchChanged();
+    });
 
     m_chkAudioOnlyIssues = new QCheckBox(tr("Only issues"), m_groupsSidebar);
     m_chkAudioOnlyIssues->setIconSize(QSize(14, 14));
@@ -1836,6 +1890,17 @@ QWidget *FolderOrganizeWizard::buildStep2OrganizePage()
     m_groupsList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_groupsList->setWordWrap(true);
     m_groupsList->setSpacing(2);
+    m_groupsList->setAcceptDrops(true);
+    m_groupsList->viewport()->setAcceptDrops(true);
+    m_groupsList->viewport()->installEventFilter(this);
+
+    // Lightweight translucent drop-target highlight overlay painted above QSS-styled sidebar items
+    m_sidebarDropOverlay = new QFrame(m_groupsList->viewport());
+    m_sidebarDropOverlay->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_sidebarDropOverlay->setStyleSheet(QStringLiteral(
+        "QFrame { background-color: rgba(56, 189, 248, 0.22); "
+        "border: 2px solid #38bdf8; border-radius: 9px; }"));
+    m_sidebarDropOverlay->hide();
     auto handleGroupItemTrigger = [this](QListWidgetItem *item) {
         if (!item) return;
         const QString kind = item->data(Qt::UserRole + 1).toString();
@@ -2103,6 +2168,32 @@ QWidget *FolderOrganizeWizard::buildStep3DuplicatesPage()
     });
     if (rightRow) rightRow->addWidget(m_btnDupScan);
 
+    m_btnDupSelectRec = new QPushButton(tr("Select Recommended"), rightHost);
+    m_btnDupSelectRec->setObjectName(QStringLiteral("StudioSecondaryBtn"));
+    m_btnDupSelectRec->setCursor(Qt::PointingHandCursor);
+    m_btnDupSelectRec->setFixedHeight(26);
+    m_btnDupSelectRec->setVisible(false);
+    m_btnDupSelectRec->setToolTip(tr("Bulk-select recommended copies to trash while keeping each group's ★ Keep original"));
+    connect(m_btnDupSelectRec, &QPushButton::clicked, this, [this]() {
+        if (!m_dupGallery || m_dupGallery->groupCount() == 0) return;
+        QMenu menu(this);
+        QAction *actExact = menu.addAction(tr("Exact && Same Photo only"));
+        connect(actExact, &QAction::triggered, this, [this]() {
+            if (m_dupGallery) m_dupGallery->selectRecommended(false);
+        });
+        QAction *actAll = menu.addAction(tr("All Recommended (incl. Similar Shots)"));
+        connect(actAll, &QAction::triggered, this, [this]() {
+            if (m_dupGallery) m_dupGallery->selectRecommended(true);
+        });
+        menu.addSeparator();
+        QAction *actNone = menu.addAction(tr("Deselect All"));
+        connect(actNone, &QAction::triggered, this, [this]() {
+            if (m_dupGallery) m_dupGallery->deselectAll();
+        });
+        menu.exec(m_btnDupSelectRec->mapToGlobal(QPoint(0, m_btnDupSelectRec->height() + 2)));
+    });
+    if (rightRow) rightRow->addWidget(m_btnDupSelectRec);
+
     m_btnDupTrash = new QPushButton(tr("Trash Checked Duplicates"), rightHost);
     m_btnDupTrash->setObjectName(QStringLiteral("StudioDangerBtn"));
     m_btnDupTrash->setCursor(Qt::PointingHandCursor);
@@ -2114,7 +2205,22 @@ QWidget *FolderOrganizeWizard::buildStep3DuplicatesPage()
 
     m_dupGallery = new StudioDuplicatesGallery(page);
     connect(m_dupGallery, &StudioDuplicatesGallery::checkedCountChanged, this, [this](int count) {
-        if (m_btnDupTrash) m_btnDupTrash->setEnabled(!m_isBusy && count > 0);
+        if (m_btnDupTrash) {
+            m_btnDupTrash->setEnabled(!m_isBusy && count > 0);
+            m_btnDupTrash->setText(count > 0
+                ? tr("Trash Checked (%1)").arg(count)
+                : tr("Trash Checked Duplicates"));
+        }
+    });
+    connect(m_dupGallery, &StudioDuplicatesGallery::groupCountChanged, this, [this](int gCount) {
+        const bool hasGroups = (gCount > 0);
+        if (m_btnDupSelectRec) {
+            m_btnDupSelectRec->setVisible(hasGroups);
+            m_btnDupSelectRec->setEnabled(!m_isBusy && hasGroups);
+        }
+        if (m_btnDupTrash) {
+            m_btnDupTrash->setVisible(hasGroups);
+        }
     });
     connect(m_dupGallery, &StudioDuplicatesGallery::statusMessageRequested, this, [this](const QString &msg) {
         if (!m_isBusy) setWizardStatus(false, msg);
@@ -2598,6 +2704,8 @@ void FolderOrganizeWizard::enterOrganizePage()
     // Clear stale widgets/buttons from any previous category before switching to Page 1
     clearGroupedPhotoSections();
     if (m_planGallery) m_planGallery->clear();
+    resetSidebarSearch();
+    setSidebarDropHighlight(nullptr);
     if (m_groupsList) m_groupsList->clear();
     if (m_btnPlanSelectAll) m_btnPlanSelectAll->setVisible(false);
     if (m_btnPlanTrashSelected) {
@@ -2712,6 +2820,7 @@ void FolderOrganizeWizard::syncSidebarViewCombo()
     } else {
         m_comboSidebarView->addItem(ico(VectorIcons::UiIcon::Calendar), tr("By date (events)"), static_cast<int>(PhotoGroupView::Events));
         m_comboSidebarView->addItem(ico(VectorIcons::UiIcon::MapPin), tr("By location"), static_cast<int>(PhotoGroupView::Location));
+        m_comboSidebarView->addItem(ico(VectorIcons::UiIcon::Folder), tr("By folder"), static_cast<int>(PhotoGroupView::Folder));
         m_comboSidebarView->addItem(ico(VectorIcons::UiIcon::Camera), tr("By camera"), static_cast<int>(PhotoGroupView::Camera));
         m_comboSidebarView->addItem(ico(VectorIcons::UiIcon::HardDrive, false), tr("By file size"), static_cast<int>(PhotoGroupView::Size));
         const int idx = m_comboSidebarView->findData(static_cast<int>(m_photoGroupView));
@@ -2743,7 +2852,8 @@ void FolderOrganizeWizard::rebuildPhotoEvents()
     m_photoEvents.clear();
     if (m_activeCategory != RenameCategoryFilter::Images) return;
 
-    const QSet<QString> workingSet(m_activeWorkingFiles.begin(), m_activeWorkingFiles.end());
+    const QSet<QString> workingSet = filteredWorkingFileSet();
+    const QSet<QString> &activeSet = workingSet;
 
     if (m_photoGroupView == PhotoGroupView::Events) {
         QVector<const WizardFileRecord *> dated;
@@ -2912,6 +3022,39 @@ void FolderOrganizeWizard::rebuildPhotoEvents()
             ev.paths = std::move(small);
             m_photoEvents.append(std::move(ev));
         }
+    } else if (m_photoGroupView == PhotoGroupView::Folder) {
+        const QDir rootDir(m_currentFolder);
+        QHash<QString, PhotoEventCluster> buckets;
+        for (const WizardFileRecord &r : m_categoryRecords) {
+            if (!activeSet.contains(r.path)) continue;
+            const QString rel = rootDir.relativeFilePath(QFileInfo(r.path).absolutePath());
+            QString key, label;
+            if (rel.isEmpty() || rel == QLatin1String(".") || rel.startsWith(QLatin1String(".."))) {
+                key = QStringLiteral("dir:__root__");
+                label = tr("Main folder");
+            } else {
+                key = QStringLiteral("dir:") + rel;
+                label = rel;
+            }
+            auto &ev = buckets[key];
+            if (ev.id.isEmpty()) {
+                ev.id = key;
+                ev.label = label;
+            }
+            ev.paths.append(r.path);
+        }
+        for (auto it = buckets.begin(); it != buckets.end(); ++it) {
+            std::sort(it.value().paths.begin(), it.value().paths.end(), [](const QString &a, const QString &b) {
+                return QFileInfo(a).fileName().localeAwareCompare(QFileInfo(b).fileName()) < 0;
+            });
+            m_photoEvents.append(std::move(it.value()));
+        }
+        std::sort(m_photoEvents.begin(), m_photoEvents.end(), [](const PhotoEventCluster &a, const PhotoEventCluster &b) {
+            const bool aRoot = (a.id == QLatin1String("dir:__root__"));
+            const bool bRoot = (b.id == QLatin1String("dir:__root__"));
+            if (aRoot != bRoot) return aRoot;
+            return a.label.localeAwareCompare(b.label) < 0;
+        });
     }
 
     // Prune stale group selections
@@ -2933,7 +3076,7 @@ void FolderOrganizeWizard::rebuildAudioGroups()
     m_audioGroups.clear();
     if (m_activeCategory != RenameCategoryFilter::Audio) return;
 
-    const QSet<QString> activeSet(m_activeWorkingFiles.begin(), m_activeWorkingFiles.end());
+    const QSet<QString> activeSet = filteredWorkingFileSet();
     QVector<WizardFileRecord> activeRecs;
     activeRecs.reserve(m_activeWorkingFiles.size());
     for (const WizardFileRecord &r : m_categoryRecords) {
@@ -3057,7 +3200,7 @@ void FolderOrganizeWizard::rebuildGenericGroups()
     m_genericGroups.clear();
     if (!usesGenericSidebarCategory()) return;
 
-    const QSet<QString> activeSet(m_activeWorkingFiles.begin(), m_activeWorkingFiles.end());
+    const QSet<QString> activeSet = filteredWorkingFileSet();
     QVector<const WizardFileRecord *> activeRecs;
     activeRecs.reserve(m_activeWorkingFiles.size());
     for (const WizardFileRecord &r : m_categoryRecords) {
@@ -3201,12 +3344,257 @@ void FolderOrganizeWizard::rebuildGenericGroups()
     }
 }
 
+bool FolderOrganizeWizard::isSidebarSearchActive() const
+{
+    return m_editSidebarSearch && !m_editSidebarSearch->text().trimmed().isEmpty();
+}
+
+QString FolderOrganizeWizard::buildSearchCorpusForRecord(const WizardFileRecord &r) const
+{
+    const QFileInfo fi(r.path);
+    QStringList parts;
+    parts.reserve(10);
+    parts << fi.fileName() << r.parentDirName << r.ext;
+    if (!r.location.isEmpty())    parts << r.location;
+    if (!r.camera.isEmpty())      parts << r.camera;
+    if (r.date.isValid())         parts << r.date.toString(QStringLiteral("yyyy-MM-dd yyyy"));
+    if (!r.title.isEmpty())       parts << r.title;
+    if (!r.artist.isEmpty())      parts << r.artist;
+    if (!r.albumArtist.isEmpty()) parts << r.albumArtist;
+    if (!r.album.isEmpty())       parts << r.album;
+    if (!r.genre.isEmpty())       parts << r.genre;
+    if (!r.year.isEmpty())        parts << r.year;
+    return parts.join(QLatin1Char(' ')).toLower();
+}
+
+bool FolderOrganizeWizard::matchesSidebarSearch(const QString &path, const WizardFileRecord *rec) const
+{
+    if (!isSidebarSearchActive()) return true;
+    const QString rawQuery = m_editSidebarSearch->text().trimmed().toLower();
+    const QStringList tokens = rawQuery.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+    if (tokens.isEmpty()) return true;
+
+    QStringList includeTerms;
+    QStringList excludeTerms;
+    for (const QString &tok : tokens) {
+        if (tok.startsWith(QLatin1Char('-')) && tok.size() > 1) {
+            excludeTerms.append(tok.mid(1));
+        } else if (tok != QLatin1String("-")) {
+            includeTerms.append(tok);
+        }
+    }
+
+    const QString corpus = rec
+        ? buildSearchCorpusForRecord(*rec)
+        : (QFileInfo(path).fileName() + QLatin1Char(' ') + QFileInfo(path).dir().dirName()).toLower();
+
+    for (const QString &ex : excludeTerms) {
+        if (corpus.contains(ex)) return false;
+    }
+
+    const bool deepActive = (m_btnSidebarDeepSearch && m_btnSidebarDeepSearch->isVisible() &&
+                             m_btnSidebarDeepSearch->isChecked() && m_sidebarHasDeepResults);
+    if (deepActive && m_sidebarDeepExcludedPaths.contains(path)) {
+        return false;
+    }
+
+    bool allIncluded = true;
+    for (const QString &inc : includeTerms) {
+        if (!corpus.contains(inc)) {
+            allIncluded = false;
+            break;
+        }
+    }
+    if (allIncluded) return true;
+
+    if (deepActive && m_sidebarDeepMatchedPaths.contains(path)) {
+        return true;
+    }
+    return false;
+}
+
+QSet<QString> FolderOrganizeWizard::filteredWorkingFileSet() const
+{
+    if (!isSidebarSearchActive()) {
+        return QSet<QString>(m_activeWorkingFiles.begin(), m_activeWorkingFiles.end());
+    }
+    QHash<QString, const WizardFileRecord *> recByPath;
+    recByPath.reserve(m_categoryRecords.size());
+    for (const WizardFileRecord &r : m_categoryRecords) {
+        recByPath.insert(r.path, &r);
+    }
+    QSet<QString> out;
+    out.reserve(m_activeWorkingFiles.size());
+    for (const QString &p : m_activeWorkingFiles) {
+        if (matchesSidebarSearch(p, recByPath.value(p, nullptr))) {
+            out.insert(p);
+        }
+    }
+    return out;
+}
+
+void FolderOrganizeWizard::resetSidebarSearch()
+{
+    resetCardSubgroupModes();
+    if (m_sidebarSearchTimer) m_sidebarSearchTimer->stop();
+    if (m_sidebarDeepTimer) m_sidebarDeepTimer->stop();
+    if (m_sidebarDeepGeneration) m_sidebarDeepGeneration->fetch_add(1, std::memory_order_relaxed);
+    m_sidebarDeepMatchedPaths.clear();
+    m_sidebarDeepExcludedPaths.clear();
+    m_sidebarHasDeepResults = false;
+    if (m_editSidebarSearch) {
+        m_editSidebarSearch->blockSignals(true);
+        m_editSidebarSearch->clear();
+        m_editSidebarSearch->blockSignals(false);
+    }
+    if (m_btnSidebarDeepSearch) {
+        m_btnSidebarDeepSearch->blockSignals(true);
+        m_btnSidebarDeepSearch->setChecked(false);
+        m_btnSidebarDeepSearch->blockSignals(false);
+    }
+}
+
+void FolderOrganizeWizard::onSidebarSearchChanged()
+{
+    if (m_sidebarDeepGeneration) m_sidebarDeepGeneration->fetch_add(1, std::memory_order_relaxed);
+    if (m_sidebarDeepTimer) m_sidebarDeepTimer->stop();
+    m_sidebarDeepMatchedPaths.clear();
+    m_sidebarDeepExcludedPaths.clear();
+    m_sidebarHasDeepResults = false;
+
+    if (m_activeCategory == RenameCategoryFilter::Images) {
+        rebuildPhotoEvents();
+    } else if (m_activeCategory == RenameCategoryFilter::Audio) {
+        rebuildAudioGroups();
+    } else if (usesGenericSidebarCategory()) {
+        rebuildGenericGroups();
+    }
+    populatePlanGallery(m_activePlan);
+
+    if (isSidebarSearchActive() && m_btnSidebarDeepSearch &&
+        m_btnSidebarDeepSearch->isVisible() && m_btnSidebarDeepSearch->isChecked()) {
+        if (m_sidebarDeepTimer) m_sidebarDeepTimer->start();
+    }
+}
+
+void FolderOrganizeWizard::triggerAsyncSidebarDeepSearch()
+{
+    if (!isSidebarSearchActive() || !m_btnSidebarDeepSearch ||
+        !m_btnSidebarDeepSearch->isVisible() || !m_btnSidebarDeepSearch->isChecked()) {
+        return;
+    }
+
+    const QString rawQuery = m_editSidebarSearch->text().trimmed().toLower();
+    const QStringList tokens = rawQuery.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+    QStringList includeTerms;
+    QStringList excludeTerms;
+    for (const QString &tok : tokens) {
+        if (tok.startsWith(QLatin1Char('-')) && tok.size() > 1) {
+            excludeTerms.append(tok.mid(1));
+        } else if (tok != QLatin1String("-")) {
+            includeTerms.append(tok);
+        }
+    }
+    if (includeTerms.isEmpty() && excludeTerms.isEmpty()) return;
+
+    const quint64 gen = m_sidebarDeepGeneration->fetch_add(1, std::memory_order_relaxed) + 1;
+
+    QHash<QString, const WizardFileRecord *> recByPath;
+    recByPath.reserve(m_categoryRecords.size());
+    for (const WizardFileRecord &r : m_categoryRecords) {
+        recByPath.insert(r.path, &r);
+    }
+
+    struct DeepCandidate {
+        QString path;
+        FileCategory cat;
+        QString baseCorpus;
+        bool alreadyMatchedInMemory = false;
+    };
+    QList<DeepCandidate> candidates;
+    candidates.reserve(m_activeWorkingFiles.size());
+    for (const QString &p : m_activeWorkingFiles) {
+        const WizardFileRecord *rec = recByPath.value(p, nullptr);
+        const bool alreadyMatched = matchesSidebarSearch(p, rec);
+        // When there are no exclusion terms, skip files already matched by fast in-memory metadata
+        // to avoid redundant disk I/O. When excludeTerms are present, still verify deep content so
+        // excluded terms inside PDF/text/EXIF properly filter out filename-matched files.
+        if (alreadyMatched && excludeTerms.isEmpty()) continue;
+        const QString ext = QFileInfo(p).suffix().toLower();
+        FileCategory fcat = PluginManager::categorizeByExtensionFast(ext);
+        if (fcat == FileCategory::Unknown && m_activeCategory == RenameCategoryFilter::Documents) {
+            fcat = FileCategory::Text;
+        }
+        if (fcat != FileCategory::Text && fcat != FileCategory::Pdf &&
+            fcat != FileCategory::Archive && fcat != FileCategory::Image) {
+            continue;
+        }
+        const QString baseCorpus = rec
+            ? buildSearchCorpusForRecord(*rec)
+            : (QFileInfo(p).fileName() + QLatin1Char(' ') + QFileInfo(p).dir().dirName()).toLower();
+        candidates.append({p, fcat, baseCorpus, alreadyMatched});
+    }
+
+    if (candidates.isEmpty()) return;
+
+    auto genPtr = m_sidebarDeepGeneration;
+    auto alive = m_aliveFlag;
+    FolderOrganizeWizard *rawSelf = this;
+    QThreadPool::globalInstance()->start([rawSelf, alive, genPtr, gen, includeTerms, excludeTerms, candidates]() {
+        QSet<QString> matched;
+        QSet<QString> excluded;
+        for (const DeepCandidate &c : candidates) {
+            if (!alive->load(std::memory_order_acquire) || genPtr->load(std::memory_order_relaxed) != gen) {
+                return;
+            }
+            const bool deepOk = BubezDeepSearch::matchesMultiTermDeep(
+                c.baseCorpus, c.path, c.cat, includeTerms, excludeTerms);
+            if (c.alreadyMatchedInMemory) {
+                if (!deepOk) {
+                    excluded.insert(c.path);
+                }
+            } else if (deepOk) {
+                matched.insert(c.path);
+            }
+        }
+        if (!alive->load(std::memory_order_acquire) || genPtr->load(std::memory_order_relaxed) != gen) {
+            return;
+        }
+        if (QCoreApplication *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(app, [rawSelf, alive, genPtr, gen, matched, excluded]() {
+                if (!alive->load(std::memory_order_acquire) || genPtr->load(std::memory_order_relaxed) != gen) return;
+                rawSelf->m_sidebarDeepMatchedPaths = matched;
+                rawSelf->m_sidebarDeepExcludedPaths = excluded;
+                rawSelf->m_sidebarHasDeepResults = true;
+                if (rawSelf->m_activeCategory == RenameCategoryFilter::Images) {
+                    rawSelf->rebuildPhotoEvents();
+                } else if (rawSelf->usesGenericSidebarCategory()) {
+                    rawSelf->rebuildGenericGroups();
+                }
+                rawSelf->populatePlanGallery(rawSelf->m_activePlan);
+            }, Qt::QueuedConnection);
+        }
+    });
+}
+
 void FolderOrganizeWizard::updateLeftSidebarVisibility()
 {
     if (m_comboSidebarView) {
         m_comboSidebarView->setVisible(m_activeCategory == RenameCategoryFilter::Images ||
                                        m_activeCategory == RenameCategoryFilter::Audio ||
                                        usesGenericSidebarCategory());
+    }
+    if (m_btnSidebarDeepSearch) {
+        // Show Deep toggle only where disk content/EXIF adds value beyond already-loaded in-memory tags
+        const bool supportsDeep = (m_activeCategory == RenameCategoryFilter::Documents ||
+                                   m_activeCategory == RenameCategoryFilter::Archives ||
+                                   m_activeCategory == RenameCategoryFilter::Images);
+        m_btnSidebarDeepSearch->setVisible(supportsDeep);
+        if (!supportsDeep && m_btnSidebarDeepSearch->isChecked()) {
+            m_btnSidebarDeepSearch->blockSignals(true);
+            m_btnSidebarDeepSearch->setChecked(false);
+            m_btnSidebarDeepSearch->blockSignals(false);
+        }
     }
     if (m_chkAudioOnlyIssues) {
         m_chkAudioOnlyIssues->setVisible(m_activeCategory == RenameCategoryFilter::Audio);
@@ -3215,7 +3603,8 @@ void FolderOrganizeWizard::updateLeftSidebarVisibility()
         const bool audioFilterActive = (m_activeCategory == RenameCategoryFilter::Audio &&
                                         m_chkAudioOnlyIssues && m_chkAudioOnlyIssues->isChecked() &&
                                         !m_audioGroups.isEmpty());
-        const bool hasGroups = audioFilterActive || (m_groupsList && m_groupsList->count() > 1);
+        const bool hasGroups = isSidebarSearchActive() || audioFilterActive ||
+                               (m_groupsList && m_groupsList->count() > 1);
         m_groupsSidebar->setVisible(hasGroups);
     }
 }
@@ -3315,6 +3704,17 @@ QList<MovePlanItem> FolderOrganizeWizard::visibleActivePlanItems() const
         return out;
     }
 
+    const bool searchActive = isSidebarSearchActive();
+    if (searchActive) {
+        const QSet<QString> matchedSet = filteredWorkingFileSet();
+        QList<MovePlanItem> out;
+        out.reserve(matchedSet.size());
+        for (const MovePlanItem &m : m_activePlan) {
+            if (matchedSet.contains(m.sourcePath)) out.append(m);
+        }
+        return out;
+    }
+
     return m_activePlan;
 }
 
@@ -3373,9 +3773,14 @@ void FolderOrganizeWizard::populatePlanGallery(const QList<MovePlanItem> &plan)
         entries.append({&m, QString()});
     }
 
+    const bool searchActive = isSidebarSearchActive();
+    const QSet<QString> searchMatchedSet = searchActive ? filteredWorkingFileSet() : QSet<QString>();
+    const int displayedTotalCount = searchActive ? searchMatchedSet.size() : plan.size();
+
     // Populate clean scrollable LEFT sidebar (Photo Events, Audio Groups, or Category Groups)
     if (m_groupsList) {
         m_groupsList->setUpdatesEnabled(false);
+        setSidebarDropHighlight(nullptr);
         m_groupsList->clear();
 
         if (usePhotoEvents && !m_photoEvents.isEmpty()) {
@@ -3390,9 +3795,12 @@ void FolderOrganizeWizard::populatePlanGallery(const QList<MovePlanItem> &plan)
             } else if (m_photoGroupView == PhotoGroupView::Size) {
                 groupIcon = QStringLiteral("💾 ");
                 titleText = tr("File Sizes (%1) • Ctrl+Click to combine").arg(m_photoEvents.size());
+            } else if (m_photoGroupView == PhotoGroupView::Folder) {
+                groupIcon = QStringLiteral("📁 ");
+                titleText = tr("Folders (%1) • Ctrl+Click to combine").arg(m_photoEvents.size());
             }
             m_lblGroupsSidebarTitle->setText(titleText);
-            auto *allIt = new QListWidgetItem(tr("All Photos (%1)").arg(plan.size()));
+            auto *allIt = new QListWidgetItem(tr("All Photos (%1)").arg(displayedTotalCount));
             allIt->setData(Qt::UserRole, QString());
             allIt->setData(Qt::UserRole + 1, QStringLiteral("event"));
             m_groupsList->addItem(allIt);
@@ -3476,7 +3884,7 @@ void FolderOrganizeWizard::populatePlanGallery(const QList<MovePlanItem> &plan)
                 titleText = tr("Sizes (%1) • Ctrl+Click").arg(shownGroups.size());
             }
             m_lblGroupsSidebarTitle->setText(titleText);
-            auto *allIt = new QListWidgetItem(QStringLiteral("🎵 ") + tr("All Audio (%1)").arg(plan.size()));
+            auto *allIt = new QListWidgetItem(QStringLiteral("🎵 ") + tr("All Audio (%1)").arg(displayedTotalCount));
             allIt->setData(Qt::UserRole, QString());
             allIt->setData(Qt::UserRole + 1, QStringLiteral("audio_group"));
             m_groupsList->addItem(allIt);
@@ -3526,7 +3934,7 @@ void FolderOrganizeWizard::populatePlanGallery(const QList<MovePlanItem> &plan)
             const QString allIcon = (m_activeCategory == RenameCategoryFilter::Documents) ? QStringLiteral("📄 ")
                                   : (m_activeCategory == RenameCategoryFilter::Video ? QStringLiteral("🎬 ")
                                   : (m_activeCategory == RenameCategoryFilter::Other ? QStringLiteral("🧩 ") : QStringLiteral("📦 ")));
-            auto *allIt = new QListWidgetItem(allIcon + tr("All %1 (%2)").arg(categoryDisplayName(m_activeCategory)).arg(plan.size()));
+            auto *allIt = new QListWidgetItem(allIcon + tr("All %1 (%2)").arg(categoryDisplayName(m_activeCategory)).arg(displayedTotalCount));
             allIt->setData(Qt::UserRole, QString());
             allIt->setData(Qt::UserRole + 1, QStringLiteral("generic_group"));
             m_groupsList->addItem(allIt);
@@ -3541,6 +3949,8 @@ void FolderOrganizeWizard::populatePlanGallery(const QList<MovePlanItem> &plan)
                 m_groupsList->addItem(it);
                 if (sel) it->setSelected(true);
             }
+        } else if (searchActive && displayedTotalCount == 0 && m_lblGroupsSidebarTitle) {
+            m_lblGroupsSidebarTitle->setText(tr("No matches (0)"));
         }
 
         m_groupsList->setUpdatesEnabled(true);
@@ -3566,9 +3976,9 @@ void FolderOrganizeWizard::populatePlanGallery(const QList<MovePlanItem> &plan)
         }
     }
 
-    // Build fast path -> WizardFileRecord lookup for photo/audio card labels
+    // Build fast path -> WizardFileRecord lookup for card labels and per-card secondary subdivisions
     QHash<QString, const WizardFileRecord *> recByPath;
-    if (m_activeCategory == RenameCategoryFilter::Images || m_activeCategory == RenameCategoryFilter::Audio) {
+    if (m_activeCategory == RenameCategoryFilter::Images || m_activeCategory == RenameCategoryFilter::Audio || usesGenericSidebarCategory()) {
         recByPath.reserve(m_categoryRecords.size());
         for (const WizardFileRecord &r : m_categoryRecords) {
             recByPath.insert(r.path, &r);
@@ -3644,6 +4054,7 @@ void FolderOrganizeWizard::populatePlanGallery(const QList<MovePlanItem> &plan)
     m_planGallery->clear();
 
     for (const PlanEntry &e : entries) {
+        if (searchActive && !searchMatchedSet.contains(e.item->sourcePath)) continue;
         if (usePhotoEvents && !allowedEventPaths.isEmpty() && !allowedEventPaths.contains(e.item->sourcePath)) continue;
 
         const MovePlanItem &m = *e.item;
@@ -3736,8 +4147,10 @@ QStringList FolderOrganizeWizard::checkedGalleryPaths() const
 
 void FolderOrganizeWizard::clearGroupedPhotoSections()
 {
+    QSet<QFrame *> removedCards;
     for (const auto &sec : m_groupSections) {
-        if (sec.card) {
+        if (sec.card && !removedCards.contains(sec.card)) {
+            removedCards.insert(sec.card);
             if (m_groupedLayout) m_groupedLayout->removeWidget(sec.card);
             sec.card->hide();
             sec.card->deleteLater();
@@ -3794,6 +4207,355 @@ void FolderOrganizeWizard::reflowGroupedSectionHeights()
     }
 }
 
+void FolderOrganizeWizard::resetCardSubgroupModes()
+{
+    m_cardSubgroupMode.clear();
+    m_globalSubgroupMode = -1;
+}
+
+int FolderOrganizeWizard::effectiveSubgroupModeForCard(const QString &groupId) const
+{
+    const int mode = m_cardSubgroupMode.contains(groupId)
+        ? m_cardSubgroupMode.value(groupId)
+        : m_globalSubgroupMode;
+    if (mode < 0) return -1;
+    if (m_activeCategory == RenameCategoryFilter::Images && mode == static_cast<int>(m_photoGroupView)) return -1;
+    if (m_activeCategory == RenameCategoryFilter::Audio && mode == static_cast<int>(m_audioGroupView)) return -1;
+    if (usesGenericSidebarCategory() && mode == static_cast<int>(m_genericGroupView)) return -1;
+    return mode;
+}
+
+QList<QPair<int, QString>> FolderOrganizeWizard::availableSubgroupModes() const
+{
+    QList<QPair<int, QString>> opts;
+    if (m_activeCategory == RenameCategoryFilter::Images) {
+        const QList<QPair<PhotoGroupView, QString>> all = {
+            {PhotoGroupView::Events,   tr("By date")},
+            {PhotoGroupView::Location, tr("By location")},
+            {PhotoGroupView::Folder,   tr("By folder")},
+            {PhotoGroupView::Camera,   tr("By camera")},
+            {PhotoGroupView::Size,     tr("By file size")}
+        };
+        for (const auto &p : all) {
+            if (p.first != m_photoGroupView) opts.append({static_cast<int>(p.first), p.second});
+        }
+    } else if (m_activeCategory == RenameCategoryFilter::Audio) {
+        const QList<QPair<AudioGroupView, QString>> all = {
+            {AudioGroupView::Folder,         tr("By folder")},
+            {AudioGroupView::AlbumsAndOther, tr("By album")},
+            {AudioGroupView::Artist,         tr("By artist")},
+            {AudioGroupView::Year,           tr("By year")},
+            {AudioGroupView::Format,         tr("By format")},
+            {AudioGroupView::Size,           tr("By file size")}
+        };
+        for (const auto &p : all) {
+            if (p.first == m_audioGroupView) continue;
+            // Artist and Year primary views already group cards by album internally
+            if (p.first == AudioGroupView::AlbumsAndOther &&
+                (m_audioGroupView == AudioGroupView::Artist || m_audioGroupView == AudioGroupView::Year)) {
+                continue;
+            }
+            opts.append({static_cast<int>(p.first), p.second});
+        }
+    } else if (usesGenericSidebarCategory()) {
+        const QString primaryLabel = (m_activeCategory == RenameCategoryFilter::Documents) ? tr("By type")
+                                   : (m_activeCategory == RenameCategoryFilter::Video ? tr("By date")
+                                   : (m_activeCategory == RenameCategoryFilter::Other ? tr("By type") : tr("By format")));
+        const QList<QPair<GenericGroupView, QString>> all = {
+            {GenericGroupView::Primary, primaryLabel},
+            {GenericGroupView::Year,    tr("By year")},
+            {GenericGroupView::Format,  tr("By extension")},
+            {GenericGroupView::Folder,  tr("By folder")},
+            {GenericGroupView::Size,    tr("By file size")}
+        };
+        for (const auto &p : all) {
+            if (p.first != m_genericGroupView) opts.append({static_cast<int>(p.first), p.second});
+        }
+    }
+    return opts;
+}
+
+QVector<FolderOrganizeWizard::SubgroupSlice> FolderOrganizeWizard::splitPathsBySubgroup(
+    const QStringList &paths, int mode, const QHash<QString, const WizardFileRecord *> &recByPath) const
+{
+    if (mode < 0 || paths.size() <= 1) return {};
+
+    const QDir rootDir(m_currentFolder);
+    QHash<QString, SubgroupSlice> buckets;
+
+    for (const QString &p : paths) {
+        const WizardFileRecord *r = recByPath.value(p, nullptr);
+        const QFileInfo fi(p);
+        const qint64 sz = r ? r->sizeBytes : fi.size();
+        const QString ext = r ? r->ext.toLower() : fi.suffix().toLower();
+        QString key, label;
+
+        if (m_activeCategory == RenameCategoryFilter::Images) {
+            const auto pv = static_cast<PhotoGroupView>(mode);
+            if (pv == PhotoGroupView::Events) {
+                if (r && r->date.isValid()) {
+                    key = QStringLiteral("dt:") + r->date.toString(QStringLiteral("yyyy-MM-dd"));
+                    label = QStringLiteral("📅 ") + QLocale().toString(r->date, QStringLiteral("dd MMM yyyy"));
+                } else {
+                    key = QStringLiteral("dt:__none__");
+                    label = QStringLiteral("📅 ") + tr("No date");
+                }
+            } else if (pv == PhotoGroupView::Location) {
+                const QString loc = r ? r->location.trimmed() : QString();
+                if (!loc.isEmpty()) {
+                    key = QStringLiteral("loc:") + loc.toLower();
+                    label = QStringLiteral("📍 ") + loc;
+                } else {
+                    key = QStringLiteral("loc:__none__");
+                    label = QStringLiteral("📍 ") + tr("No location");
+                }
+            } else if (pv == PhotoGroupView::Camera) {
+                const QString cam = r ? r->camera.trimmed() : QString();
+                if (!cam.isEmpty()) {
+                    key = QStringLiteral("cam:") + cam.toLower();
+                    label = QStringLiteral("📷 ") + cam;
+                } else {
+                    key = QStringLiteral("cam:__none__");
+                    label = QStringLiteral("📷 ") + tr("Unknown camera");
+                }
+            } else if (pv == PhotoGroupView::Folder) {
+                const QString rel = rootDir.relativeFilePath(fi.absolutePath());
+                if (rel.isEmpty() || rel == QLatin1String(".") || rel.startsWith(QLatin1String(".."))) {
+                    key = QStringLiteral("dir:__root__");
+                    label = QStringLiteral("📁 ") + tr("Main folder");
+                } else {
+                    key = QStringLiteral("dir:") + rel;
+                    label = QStringLiteral("📁 ") + rel;
+                }
+            } else {
+                constexpr qint64 k10MB = 10LL * 1024 * 1024;
+                constexpr qint64 k2MB = 2LL * 1024 * 1024;
+                if (sz > k10MB)      { key = QStringLiteral("sz:2"); label = QStringLiteral("💾 ") + tr("Large (> 10 MB)"); }
+                else if (sz >= k2MB) { key = QStringLiteral("sz:1"); label = QStringLiteral("💾 ") + tr("Medium (2–10 MB)"); }
+                else                 { key = QStringLiteral("sz:0"); label = QStringLiteral("💾 ") + tr("Small (< 2 MB)"); }
+            }
+        } else if (m_activeCategory == RenameCategoryFilter::Audio) {
+            const auto av = static_cast<AudioGroupView>(mode);
+            if (av == AudioGroupView::Folder) {
+                const QString rel = rootDir.relativeFilePath(fi.absolutePath());
+                if (rel.isEmpty() || rel == QLatin1String(".") || rel.startsWith(QLatin1String(".."))) {
+                    key = QStringLiteral("dir:__root__");
+                    label = QStringLiteral("📁 ") + tr("Main folder");
+                } else {
+                    key = QStringLiteral("dir:") + rel;
+                    label = QStringLiteral("📁 ") + rel;
+                }
+            } else if (av == AudioGroupView::AlbumsAndOther) {
+                const QString alb = r ? r->album.trimmed() : QString();
+                if (!alb.isEmpty()) {
+                    key = QStringLiteral("alb:") + alb.toLower();
+                    label = QStringLiteral("💿 ") + alb;
+                } else {
+                    key = QStringLiteral("alb:__none__");
+                    label = QStringLiteral("💿 ") + tr("No album");
+                }
+            } else if (av == AudioGroupView::Artist) {
+                const QString art = r ? (!r->albumArtist.trimmed().isEmpty() ? r->albumArtist.trimmed() : r->artist.trimmed()) : QString();
+                if (!art.isEmpty()) {
+                    key = QStringLiteral("art:") + art.toLower();
+                    label = QStringLiteral("🎤 ") + art;
+                } else {
+                    key = QStringLiteral("art:__none__");
+                    label = QStringLiteral("🎤 ") + tr("Unknown Artist");
+                }
+            } else if (av == AudioGroupView::Year) {
+                const QString yr = r ? r->year.trimmed() : QString();
+                if (!yr.isEmpty()) {
+                    key = QStringLiteral("yr:") + yr;
+                    label = QStringLiteral("📅 ") + yr;
+                } else {
+                    key = QStringLiteral("yr:__none__");
+                    label = QStringLiteral("📅 ") + tr("No Year");
+                }
+            } else if (av == AudioGroupView::Format) {
+                const QString up = ext.isEmpty() ? tr("Other") : ext.toUpper();
+                key = QStringLiteral("fmt:") + up;
+                label = QStringLiteral("🎵 ") + up;
+            } else {
+                constexpr qint64 k25MB = 25LL * 1024 * 1024;
+                constexpr qint64 k5MB = 5LL * 1024 * 1024;
+                if (sz > k25MB)      { key = QStringLiteral("sz:2"); label = QStringLiteral("💾 ") + tr("Large (> 25 MB)"); }
+                else if (sz >= k5MB) { key = QStringLiteral("sz:1"); label = QStringLiteral("💾 ") + tr("Medium (5–25 MB)"); }
+                else                 { key = QStringLiteral("sz:0"); label = QStringLiteral("💾 ") + tr("Small (< 5 MB)"); }
+            }
+        } else {
+            const auto gv = static_cast<GenericGroupView>(mode);
+            const bool isVid = (m_activeCategory == RenameCategoryFilter::Video);
+            if (gv == GenericGroupView::Primary) {
+                if (isVid) {
+                    if (r && r->date.isValid()) {
+                        key = QStringLiteral("ym:") + r->date.toString(QStringLiteral("yyyy-MM"));
+                        label = QStringLiteral("📅 ") + QLocale().toString(r->date, QStringLiteral("MMM yyyy"));
+                    } else {
+                        key = QStringLiteral("ym:__none__");
+                        label = QStringLiteral("📅 ") + tr("No date");
+                    }
+                } else {
+                    const SubcatDef sd = classifyFileSubcategory(m_activeCategory, ext);
+                    key = QStringLiteral("sub:") + sd.key;
+                    label = sd.label;
+                }
+            } else if (gv == GenericGroupView::Year) {
+                if (r && r->date.isValid()) {
+                    const QString yr = r->date.toString(QStringLiteral("yyyy"));
+                    key = QStringLiteral("yr:") + yr;
+                    label = QStringLiteral("📅 ") + yr;
+                } else {
+                    key = QStringLiteral("yr:__none__");
+                    label = QStringLiteral("📅 ") + tr("No date");
+                }
+            } else if (gv == GenericGroupView::Format) {
+                const QString up = ext.isEmpty() ? tr("Other") : ext.toUpper();
+                key = QStringLiteral("fmt:") + up;
+                label = (isVid ? QStringLiteral("🎬 ") : QStringLiteral("📄 ")) + up;
+            } else if (gv == GenericGroupView::Folder) {
+                const QString rel = rootDir.relativeFilePath(fi.absolutePath());
+                if (rel.isEmpty() || rel == QLatin1String(".") || rel.startsWith(QLatin1String(".."))) {
+                    key = QStringLiteral("dir:__root__");
+                    label = QStringLiteral("📁 ") + tr("Main folder");
+                } else {
+                    key = QStringLiteral("dir:") + rel;
+                    label = QStringLiteral("📁 ") + rel;
+                }
+            } else {
+                const qint64 kLarge = isVid ? (500LL * 1024 * 1024) : (20LL * 1024 * 1024);
+                const qint64 kSmall = isVid ? (50LL * 1024 * 1024) : (2LL * 1024 * 1024);
+                if (sz > kLarge)      { key = QStringLiteral("sz:2"); label = QStringLiteral("💾 ") + (isVid ? tr("Large (> 500 MB)") : tr("Large (> 20 MB)")); }
+                else if (sz >= kSmall){ key = QStringLiteral("sz:1"); label = QStringLiteral("💾 ") + (isVid ? tr("Medium (50–500 MB)") : tr("Medium (2–20 MB)")); }
+                else                  { key = QStringLiteral("sz:0"); label = QStringLiteral("💾 ") + (isVid ? tr("Small (< 50 MB)") : tr("Small (< 2 MB)")); }
+            }
+        }
+
+        auto &sl = buckets[key];
+        if (sl.key.isEmpty()) {
+            sl.key = key;
+            sl.label = label;
+        }
+        sl.paths.append(p);
+    }
+
+    QVector<SubgroupSlice> out;
+    out.reserve(buckets.size());
+    for (auto it = buckets.begin(); it != buckets.end(); ++it) {
+        out.append(std::move(it.value()));
+    }
+    std::sort(out.begin(), out.end(), [](const SubgroupSlice &a, const SubgroupSlice &b) {
+        const bool aNone = a.key.endsWith(QLatin1String("__none__"));
+        const bool bNone = b.key.endsWith(QLatin1String("__none__"));
+        if (aNone != bNone) return !aNone;
+        if (a.key.startsWith(QLatin1String("sz:")) && b.key.startsWith(QLatin1String("sz:"))) return a.key > b.key;
+        if ((a.key.startsWith(QLatin1String("dt:")) && b.key.startsWith(QLatin1String("dt:"))) ||
+            (a.key.startsWith(QLatin1String("ym:")) && b.key.startsWith(QLatin1String("ym:"))) ||
+            (a.key.startsWith(QLatin1String("yr:")) && b.key.startsWith(QLatin1String("yr:")))) {
+            return a.key > b.key;
+        }
+        return a.label.localeAwareCompare(b.label) < 0;
+    });
+    return out;
+}
+
+QPushButton *FolderOrganizeWizard::createCardSubgroupButton(QWidget *card, const QString &groupId,
+                                                            const QColor &neutralCol, const QColor &accentCol)
+{
+    const int activeMode = effectiveSubgroupModeForCard(groupId);
+    auto *btn = new QPushButton(card);
+    btn->setObjectName(QStringLiteral("StudioIconBtn"));
+    if (activeMode >= 0) {
+        btn->setProperty("tone", QStringLiteral("accent"));
+    }
+    btn->setCursor(Qt::PointingHandCursor);
+    btn->setFixedSize(26, 24);
+    btn->setIconSize(QSize(14, 14));
+    btn->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::Grid, activeMode >= 0 ? accentCol : neutralCol, 14));
+    btn->setToolTip(activeMode >= 0
+        ? tr("Subdivided — click to change or clear subdivision for this card")
+        : tr("Subdivide this card by a secondary criterion"));
+
+    connect(btn, &QPushButton::clicked, this, [this, btn, groupId]() {
+        const int curMode = effectiveSubgroupModeForCard(groupId);
+        QMenu menu(this);
+        QAction *actNone = menu.addAction(tr("No subdivision"));
+        actNone->setCheckable(true);
+        actNone->setChecked(curMode < 0);
+        connect(actNone, &QAction::triggered, this, [this, groupId]() {
+            if (m_globalSubgroupMode >= 0) {
+                m_cardSubgroupMode.insert(groupId, -1);
+            } else {
+                m_cardSubgroupMode.remove(groupId);
+            }
+            populatePlanGallery(m_activePlan);
+        });
+
+        menu.addSeparator();
+        const auto modes = availableSubgroupModes();
+        for (const auto &m : modes) {
+            QAction *act = menu.addAction(m.second);
+            act->setCheckable(true);
+            act->setChecked(curMode == m.first);
+            const int modeId = m.first;
+            connect(act, &QAction::triggered, this, [this, groupId, modeId]() {
+                m_cardSubgroupMode.insert(groupId, modeId);
+                populatePlanGallery(m_activePlan);
+            });
+        }
+
+        if (curMode >= 0) {
+            menu.addSeparator();
+            QAction *actAll = menu.addAction(tr("Apply to all groups"));
+            connect(actAll, &QAction::triggered, this, [this, curMode]() {
+                m_cardSubgroupMode.clear();
+                m_globalSubgroupMode = curMode;
+                populatePlanGallery(m_activePlan);
+            });
+        } else if (m_globalSubgroupMode >= 0) {
+            menu.addSeparator();
+            QAction *actClearAll = menu.addAction(tr("Clear subdivision on all groups"));
+            connect(actClearAll, &QAction::triggered, this, [this]() {
+                resetCardSubgroupModes();
+                populatePlanGallery(m_activePlan);
+            });
+        }
+
+        menu.exec(btn->mapToGlobal(QPoint(0, btn->height() + 2)));
+    });
+    return btn;
+}
+
+void FolderOrganizeWizard::toggleGroupSelection(const QString &groupId)
+{
+    const QString prefix = groupId + QLatin1Char('|');
+    bool hasAny = false;
+    bool allChecked = true;
+    for (const auto &sec : m_groupSections) {
+        if (!sec.list) continue;
+        if (sec.groupId != groupId && !sec.groupId.startsWith(prefix)) continue;
+        for (int i = 0; i < sec.list->count(); ++i) {
+            hasAny = true;
+            if (sec.list->item(i)->checkState() != Qt::Checked) {
+                allChecked = false;
+                break;
+            }
+        }
+        if (!allChecked) break;
+    }
+    const Qt::CheckState target = (hasAny && allChecked) ? Qt::Unchecked : Qt::Checked;
+    for (const auto &sec : m_groupSections) {
+        if (!sec.list) continue;
+        if (sec.groupId != groupId && !sec.groupId.startsWith(prefix)) continue;
+        sec.list->setUpdatesEnabled(false);
+        for (int i = 0; i < sec.list->count(); ++i) {
+            sec.list->item(i)->setCheckState(target);
+        }
+        sec.list->setUpdatesEnabled(true);
+    }
+    updatePlanGallerySelectionControls();
+}
+
 void FolderOrganizeWizard::populateGroupedPhotoSections(const QHash<QString, const WizardFileRecord *> &recByPath,
                                                         const QSet<QString> &prevChecked)
 {
@@ -3805,8 +4567,9 @@ void FolderOrganizeWizard::populateGroupedPhotoSections(const QHash<QString, con
     if (m_photoGroupView == PhotoGroupView::Location) groupIcon = QStringLiteral("📍 ");
     else if (m_photoGroupView == PhotoGroupView::Camera) groupIcon = QStringLiteral("📷 ");
     else if (m_photoGroupView == PhotoGroupView::Size) groupIcon = QStringLiteral("💾 ");
+    else if (m_photoGroupView == PhotoGroupView::Folder) groupIcon = QStringLiteral("📁 ");
 
-    const bool dropAllowedView = (m_photoGroupView == PhotoGroupView::Events || m_photoGroupView == PhotoGroupView::Location);
+    const bool dropAllowedView = isDropSupportedInCurrentView();
 
     // Insert each group card above the trailing stretch
     int insertPos = 0;
@@ -3828,12 +4591,12 @@ void FolderOrganizeWizard::populateGroupedPhotoSections(const QHash<QString, con
         const QColor neutralCol = isDark ? QColor("#cbd5e1") : QColor("#334155");
         const QColor blueAccent = isDark ? QColor("#38bdf8") : QColor("#0284c7");
         const QColor tealAccent = isDark ? QColor("#2dd4bf") : QColor("#0d9488");
-        const QColor redAccent = isDark ? QColor("#fb7185") : QColor("#e11d48");
 
         const QString evId = ev.id;
         const QStringList evPaths = ev.paths;
 
-        // Row 1: Full-width group title + primary Next button on right
+        // Single compact header row: group title (left) + category pills + icon-only Select All (right).
+        // Trash and Next live in the top action bar once files are selected.
         auto *hdr = new QHBoxLayout();
         hdr->setContentsMargins(2, 0, 2, 0);
         hdr->setSpacing(6);
@@ -3847,246 +4610,223 @@ void FolderOrganizeWizard::populateGroupedPhotoSections(const QHash<QString, con
         lblTitle->setToolTip(lblTitle->text());
         hdr->addWidget(lblTitle, 1);
 
-        auto *btnSaveGroup = new QPushButton(tr("Next (%1)").arg(ev.paths.size()), card);
-        btnSaveGroup->setObjectName(QStringLiteral("StudioSecondaryBtn"));
-        btnSaveGroup->setCursor(Qt::PointingHandCursor);
-        btnSaveGroup->setFixedHeight(25);
-        btnSaveGroup->setIconSize(QSize(14, 14));
-        btnSaveGroup->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::ArrowRight, neutralCol, 14));
-        btnSaveGroup->setLayoutDirection(Qt::RightToLeft);
-        connect(btnSaveGroup, &QPushButton::clicked, this, [this, evPaths, evId]() {
-            openSavePlannerStep(evPaths, evId);
-        });
-        hdr->addWidget(btnSaveGroup);
-        cLay->addLayout(hdr);
-
-        // Row 2: Compact Set-3 micro-pills (Location, Date, All, icon-only Trash)
-        auto *actRow = new QHBoxLayout();
-        actRow->setContentsMargins(2, 0, 2, 0);
-        actRow->setSpacing(6);
-        actRow->addStretch(1);
-
         auto *btnLoc = new QPushButton(tr("Location"), card);
         btnLoc->setObjectName(QStringLiteral("StudioMicroPill"));
         btnLoc->setProperty("tone", QStringLiteral("teal"));
         btnLoc->setCursor(Qt::PointingHandCursor);
-        btnLoc->setFixedHeight(25);
+        btnLoc->setFixedHeight(24);
         btnLoc->setIconSize(QSize(14, 14));
         btnLoc->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::MapPin, tealAccent, 14));
         btnLoc->setToolTip(tr("Set location / GPS metadata for photos in this group"));
         connect(btnLoc, &QPushButton::clicked, this, [this, evPaths]() {
             openSetLocationDialog(evPaths);
         });
-        actRow->addWidget(btnLoc);
+        hdr->addWidget(btnLoc);
 
         auto *btnDate = new QPushButton(tr("Date"), card);
         btnDate->setObjectName(QStringLiteral("StudioMicroPill"));
         btnDate->setProperty("tone", QStringLiteral("accent"));
         btnDate->setCursor(Qt::PointingHandCursor);
-        btnDate->setFixedHeight(25);
+        btnDate->setFixedHeight(24);
         btnDate->setIconSize(QSize(14, 14));
         btnDate->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::Calendar, blueAccent, 14));
         btnDate->setToolTip(tr("Change date / event for photos in this group"));
         connect(btnDate, &QPushButton::clicked, this, [this, evPaths]() {
             openChangeDateEventDialog(evPaths);
         });
-        actRow->addWidget(btnDate);
+        hdr->addWidget(btnDate);
 
-        auto *btnSelect = new QPushButton(tr("All"), card);
-        btnSelect->setObjectName(QStringLiteral("StudioMicroPill"));
+        hdr->addWidget(createCardSubgroupButton(card, evId, neutralCol, blueAccent));
+
+        auto *btnSelect = new QPushButton(card);
+        btnSelect->setObjectName(QStringLiteral("StudioIconBtn"));
         btnSelect->setCursor(Qt::PointingHandCursor);
-        btnSelect->setFixedHeight(25);
-        btnSelect->setIconSize(QSize(14, 14));
-        btnSelect->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::CheckList, neutralCol, 14));
+        btnSelect->setFixedSize(26, 24);
+        btnSelect->setIconSize(QSize(15, 15));
+        btnSelect->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::CheckList, neutralCol, 15));
         btnSelect->setToolTip(tr("Select / deselect all files in this group"));
         connect(btnSelect, &QPushButton::clicked, this, [this, evId]() {
-            for (const auto &sec : m_groupSections) {
-                if (sec.groupId != evId || !sec.list) continue;
-                bool allChecked = (sec.list->count() > 0);
-                for (int i = 0; i < sec.list->count(); ++i) {
-                    if (sec.list->item(i)->checkState() != Qt::Checked) { allChecked = false; break; }
-                }
-                const Qt::CheckState target = allChecked ? Qt::Unchecked : Qt::Checked;
-                sec.list->setUpdatesEnabled(false);
-                for (int i = 0; i < sec.list->count(); ++i) sec.list->item(i)->setCheckState(target);
-                sec.list->setUpdatesEnabled(true);
-                break;
-            }
-            updatePlanGallerySelectionControls();
+            toggleGroupSelection(evId);
         });
-        actRow->addWidget(btnSelect);
+        hdr->addWidget(btnSelect);
+        cLay->addLayout(hdr);
 
-        auto *btnTrash = new QPushButton(card);
-        btnTrash->setObjectName(QStringLiteral("StudioIconBtn"));
-        btnTrash->setProperty("tone", QStringLiteral("danger"));
-        btnTrash->setCursor(Qt::PointingHandCursor);
-        btnTrash->setFixedSize(26, 25);
-        btnTrash->setIconSize(QSize(16, 16));
-        btnTrash->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::Trash, redAccent, 16));
-        btnTrash->setToolTip(tr("Move checked files in this group to Trash"));
-        connect(btnTrash, &QPushButton::clicked, this, [this, evId]() {
-            QStringList checkedInGroup;
-            for (const auto &sec : m_groupSections) {
-                if (sec.groupId != evId || !sec.list) continue;
-                for (int i = 0; i < sec.list->count(); ++i) {
-                    if (QListWidgetItem *it = sec.list->item(i); it && it->checkState() == Qt::Checked) {
-                        checkedInGroup.append(it->data(WizardGalleryDelegate::kRolePath).toString());
-                    }
-                }
-                break;
+        const int subMode = effectiveSubgroupModeForCard(evId);
+        QVector<SubgroupSlice> slices = splitPathsBySubgroup(ev.paths, subMode, recByPath);
+        const bool isSubdivided = !slices.isEmpty();
+        if (!isSubdivided) {
+            slices.append({QString(), QString(), ev.paths});
+        }
+
+        const QStringList groupPaths = ev.paths;
+        for (int sliceIdx = 0; sliceIdx < slices.size(); ++sliceIdx) {
+            const SubgroupSlice &slice = slices.at(sliceIdx);
+            const QString secId = isSubdivided ? (evId + QLatin1Char('|') + slice.key) : evId;
+
+            if (isSubdivided) {
+                auto *subHdr = new QHBoxLayout();
+                subHdr->setContentsMargins(4, sliceIdx > 0 ? 4 : 0, 2, 0);
+                subHdr->setSpacing(6);
+                auto *lblSub = new QLabel(QStringLiteral("%1 (%2)").arg(slice.label).arg(slice.paths.size()), card);
+                lblSub->setObjectName(QStringLiteral("StudioHintLabel"));
+                subHdr->addWidget(lblSub, 1);
+
+                auto *btnSubSel = new QPushButton(card);
+                btnSubSel->setObjectName(QStringLiteral("StudioIconBtn"));
+                btnSubSel->setCursor(Qt::PointingHandCursor);
+                btnSubSel->setFixedSize(22, 20);
+                btnSubSel->setIconSize(QSize(13, 13));
+                btnSubSel->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::CheckList, neutralCol, 13));
+                btnSubSel->setToolTip(tr("Select / deselect all files in this subgroup"));
+                connect(btnSubSel, &QPushButton::clicked, this, [this, secId]() {
+                    toggleGroupSelection(secId);
+                });
+                subHdr->addWidget(btnSubSel);
+                cLay->addLayout(subHdr);
             }
-            if (checkedInGroup.isEmpty()) {
-                showThemedMessage(this, tr("Trash Files"),
-                    tr("Check the files you want to trash in this group (or click 'Select All' first)."), false);
-                return;
-            }
-            trashWorkingFiles(checkedInGroup);
-        });
-        actRow->addWidget(btnTrash);
-        cLay->addLayout(actRow);
 
-        auto *lw = new QListWidget(card);
-        lw->setObjectName(QStringLiteral("StudioWizardGallery"));
-        lw->setViewMode(QListView::IconMode);
-        lw->setResizeMode(QListView::Adjust);
-        lw->setMovement(QListView::Static);
-        lw->setWrapping(true);
-        lw->setUniformItemSizes(true);
-        lw->setSpacing(8);
-        lw->setSelectionMode(QAbstractItemView::NoSelection);
-        lw->setFocusPolicy(Qt::NoFocus);
-        lw->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        lw->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        lw->setProperty("groupId", ev.id);
-        lw->viewport()->setProperty("groupId", ev.id);
-        lw->viewport()->setMouseTracking(true);
-        lw->viewport()->setAcceptDrops(dropAllowedView);
-        lw->setAcceptDrops(dropAllowedView);
-        lw->viewport()->installEventFilter(this);
-        lw->setContextMenuPolicy(Qt::CustomContextMenu);
+            auto *lw = new QListWidget(card);
+            lw->setObjectName(QStringLiteral("StudioWizardGallery"));
+            lw->setViewMode(QListView::IconMode);
+            lw->setResizeMode(QListView::Adjust);
+            lw->setMovement(QListView::Static);
+            lw->setWrapping(true);
+            lw->setUniformItemSizes(true);
+            lw->setSpacing(8);
+            lw->setSelectionMode(QAbstractItemView::NoSelection);
+            lw->setFocusPolicy(Qt::NoFocus);
+            lw->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            lw->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            lw->setProperty("groupId", secId);
+            lw->viewport()->setProperty("groupId", secId);
+            lw->viewport()->setMouseTracking(true);
+            lw->viewport()->setAcceptDrops(dropAllowedView);
+            lw->setAcceptDrops(dropAllowedView);
+            lw->viewport()->installEventFilter(this);
+            lw->setContextMenuPolicy(Qt::CustomContextMenu);
 
-        connect(lw, &QListWidget::customContextMenuRequested, this, [this, lw](const QPoint &pt) {
-            if (m_isBusy) return;
-            QListWidgetItem *hit = lw->itemAt(pt);
-            if (!hit) return;
-            const QString hitPath = hit->data(WizardGalleryDelegate::kRolePath).toString();
-            if (hitPath.isEmpty()) return;
+            connect(lw, &QListWidget::customContextMenuRequested, this, [this, lw](const QPoint &pt) {
+                if (m_isBusy) return;
+                QListWidgetItem *hit = lw->itemAt(pt);
+                if (!hit) return;
+                const QString hitPath = hit->data(WizardGalleryDelegate::kRolePath).toString();
+                if (hitPath.isEmpty()) return;
 
-            QStringList targets;
-            if (hit->checkState() == Qt::Checked) {
-                for (QListWidget *anyLw : activeGalleryLists()) {
-                    if (!anyLw) continue;
-                    for (int i = 0; i < anyLw->count(); ++i) {
-                        if (QListWidgetItem *it = anyLw->item(i)) {
-                            if (it->checkState() == Qt::Checked) {
-                                targets.append(it->data(WizardGalleryDelegate::kRolePath).toString());
+                QStringList targets;
+                if (hit->checkState() == Qt::Checked) {
+                    for (QListWidget *anyLw : activeGalleryLists()) {
+                        if (!anyLw) continue;
+                        for (int i = 0; i < anyLw->count(); ++i) {
+                            if (QListWidgetItem *it = anyLw->item(i)) {
+                                if (it->checkState() == Qt::Checked) {
+                                    targets.append(it->data(WizardGalleryDelegate::kRolePath).toString());
+                                }
                             }
                         }
                     }
                 }
-            }
-            if (targets.isEmpty()) targets.append(hitPath);
+                if (targets.isEmpty()) targets.append(hitPath);
 
-            QMenu menu(this);
-            auto addLocationAct = [&]() {
-                QAction *actLoc = menu.addAction(
+                QMenu menu(this);
+                auto addLocationAct = [&]() {
+                    QAction *actLoc = menu.addAction(
+                        targets.size() > 1
+                            ? tr("📍 Set Location for %1 photos...").arg(targets.size())
+                            : tr("📍 Set Location..."));
+                    connect(actLoc, &QAction::triggered, this, [this, targets]() {
+                        openSetLocationDialog(targets);
+                    });
+                };
+                auto addDateAct = [&]() {
+                    QAction *actDate = menu.addAction(
+                        targets.size() > 1
+                            ? tr("📅 Move %1 photos to another event / Change date...").arg(targets.size())
+                            : tr("📅 Move to another event / Change date..."));
+                    connect(actDate, &QAction::triggered, this, [this, targets]() {
+                        openChangeDateEventDialog(targets);
+                    });
+                };
+                if (m_photoGroupView == PhotoGroupView::Location) {
+                    addLocationAct();
+                    addDateAct();
+                } else {
+                    addDateAct();
+                    addLocationAct();
+                }
+                if (hit->data(WizardGalleryDelegate::kRoleCanRotate).toBool() && targets.size() == 1) {
+                    QAction *actRot = menu.addAction(tr("↻ Rotate 90° Clockwise"));
+                    connect(actRot, &QAction::triggered, this, [this, hitPath]() {
+                        rotateWorkingPhoto(hitPath);
+                    });
+                }
+                menu.addSeparator();
+                QAction *actTrash = menu.addAction(
                     targets.size() > 1
-                        ? tr("📍 Set Location for %1 photos...").arg(targets.size())
-                        : tr("📍 Set Location..."));
-                connect(actLoc, &QAction::triggered, this, [this, targets]() {
-                    openSetLocationDialog(targets);
+                        ? tr("🗑 Move %1 photos to Trash").arg(targets.size())
+                        : tr("🗑 Move to Trash"));
+                connect(actTrash, &QAction::triggered, this, [this, targets]() {
+                    trashWorkingFiles(targets);
                 });
-            };
-            auto addDateAct = [&]() {
-                QAction *actDate = menu.addAction(
-                    targets.size() > 1
-                        ? tr("📅 Move %1 photos to another event / Change date...").arg(targets.size())
-                        : tr("📅 Move to another event / Change date..."));
-                connect(actDate, &QAction::triggered, this, [this, targets]() {
-                    openChangeDateEventDialog(targets);
-                });
-            };
-            if (m_photoGroupView == PhotoGroupView::Location) {
-                addLocationAct();
-                addDateAct();
-            } else {
-                addDateAct();
-                addLocationAct();
-            }
-            if (hit->data(WizardGalleryDelegate::kRoleCanRotate).toBool() && targets.size() == 1) {
-                QAction *actRot = menu.addAction(tr("↻ Rotate 90° Clockwise"));
-                connect(actRot, &QAction::triggered, this, [this, hitPath]() {
-                    rotateWorkingPhoto(hitPath);
-                });
-            }
-            menu.addSeparator();
-            QAction *actTrash = menu.addAction(
-                targets.size() > 1
-                    ? tr("🗑 Move %1 photos to Trash").arg(targets.size())
-                    : tr("🗑 Move to Trash"));
-            connect(actTrash, &QAction::triggered, this, [this, targets]() {
-                trashWorkingFiles(targets);
+                menu.exec(lw->viewport()->mapToGlobal(pt));
             });
-            menu.exec(lw->viewport()->mapToGlobal(pt));
-        });
 
-        auto *del = new WizardGalleryDelegate(lw);
-        del->hideThumbnails = m_chkHideThumbs && m_chkHideThumbs->isChecked();
-        del->onCheckChanged = [this]() { updatePlanGallerySelectionControls(); };
-        del->onRotateSingle = [this](const QString &path) {
-            if (!path.isEmpty()) {
-                QTimer::singleShot(0, this, [this, path]() { rotateWorkingPhoto(path); });
-            }
-        };
-        del->onTrashSingle = [this](const QString &path) {
-            if (!path.isEmpty()) {
-                QTimer::singleShot(0, this, [this, path]() { trashWorkingFiles({path}); });
-            }
-        };
-        const QStringList groupPaths = ev.paths;
-        del->onPreview = [this, groupPaths](const QString &path) {
-            openPreviewForPath(path, groupPaths);
-        };
-        lw->setItemDelegate(del);
+            auto *del = new WizardGalleryDelegate(lw);
+            del->hideThumbnails = m_chkHideThumbs && m_chkHideThumbs->isChecked();
+            del->onCheckChanged = [this]() { updatePlanGallerySelectionControls(); };
+            del->onRotateSingle = [this](const QString &path) {
+                if (!path.isEmpty()) {
+                    QTimer::singleShot(0, this, [this, path]() { rotateWorkingPhoto(path); });
+                }
+            };
+            del->onTrashSingle = [this](const QString &path) {
+                if (!path.isEmpty()) {
+                    QTimer::singleShot(0, this, [this, path]() { trashWorkingFiles({path}); });
+                }
+            };
+            del->onPreview = [this, groupPaths](const QString &path) {
+                openPreviewForPath(path, groupPaths);
+            };
+            lw->setItemDelegate(del);
 
-        lw->setUpdatesEnabled(false);
-        for (const QString &p : ev.paths) {
-            const QFileInfo srcFi(p);
-            const WizardFileRecord *rec = recByPath.value(p, nullptr);
-            QString cleanLoc;
-            if (rec && !rec->location.isEmpty()) {
-                cleanLoc = rec->location;
-                const int paren = cleanLoc.indexOf(QLatin1String(" ("));
-                if (paren > 0) cleanLoc = cleanLoc.left(paren);
-            }
-            const QString dateStr = (rec && rec->date.isValid())
-                ? QLocale().toString(rec->date, QStringLiteral("dd MMM yyyy"))
-                : tr("No date");
-            const QString primaryTitle = cleanLoc.isEmpty() ? tr("No location") : cleanLoc;
-            const qint64 sz = rec ? rec->sizeBytes : srcFi.size();
-            const QString tooltipMeta = QStringLiteral("\n%1 • %2 (%3)")
-                .arg(primaryTitle, dateStr, FolderStudioEngine::formatBytes(sz));
-            const bool canRotate = isSupportedImagePath(p) && !ExifParser::isReadOnlyImageFormat(p);
+            lw->setUpdatesEnabled(false);
+            for (const QString &p : slice.paths) {
+                const QFileInfo srcFi(p);
+                const WizardFileRecord *rec = recByPath.value(p, nullptr);
+                QString cleanLoc;
+                if (rec && !rec->location.isEmpty()) {
+                    cleanLoc = rec->location;
+                    const int paren = cleanLoc.indexOf(QLatin1String(" ("));
+                    if (paren > 0) cleanLoc = cleanLoc.left(paren);
+                }
+                const QString dateStr = (rec && rec->date.isValid())
+                    ? QLocale().toString(rec->date, QStringLiteral("dd MMM yyyy"))
+                    : tr("No date");
+                const QString primaryTitle = cleanLoc.isEmpty() ? tr("No location") : cleanLoc;
+                const qint64 sz = rec ? rec->sizeBytes : srcFi.size();
+                const QString tooltipMeta = QStringLiteral("\n%1 • %2 (%3)")
+                    .arg(primaryTitle, dateStr, FolderStudioEngine::formatBytes(sz));
+                const bool canRotate = isSupportedImagePath(p) && !ExifParser::isReadOnlyImageFormat(p);
 
-            auto *it = new QListWidgetItem(primaryTitle);
-            it->setData(WizardGalleryDelegate::kRolePath, p);
-            it->setData(WizardGalleryDelegate::kRoleSubtitle, dateStr);
-            it->setData(WizardGalleryDelegate::kRoleExt, srcFi.suffix().toUpper());
-            it->setData(WizardGalleryDelegate::kRoleCanRotate, canRotate);
-            it->setCheckState(prevChecked.contains(p) ? Qt::Checked : Qt::Unchecked);
-            it->setToolTip(tr("%1%2\nDouble-click to preview").arg(srcFi.fileName(), tooltipMeta));
+                auto *it = new QListWidgetItem(primaryTitle);
+                it->setData(WizardGalleryDelegate::kRolePath, p);
+                it->setData(WizardGalleryDelegate::kRoleSubtitle, dateStr);
+                it->setData(WizardGalleryDelegate::kRoleExt, srcFi.suffix().toUpper());
+                it->setData(WizardGalleryDelegate::kRoleCanRotate, canRotate);
+                it->setCheckState(prevChecked.contains(p) ? Qt::Checked : Qt::Unchecked);
+                it->setToolTip(tr("%1%2\nDouble-click to preview").arg(srcFi.fileName(), tooltipMeta));
 
-            auto cacheIt = m_thumbCache.constFind(p);
-            if (cacheIt != m_thumbCache.constEnd() && !cacheIt.value().isNull()) {
-                it->setData(WizardGalleryDelegate::kRoleThumb, cacheIt.value());
+                auto cacheIt = m_thumbCache.constFind(p);
+                if (cacheIt != m_thumbCache.constEnd() && !cacheIt.value().isNull()) {
+                    it->setData(WizardGalleryDelegate::kRoleThumb, cacheIt.value());
+                }
+                lw->addItem(it);
             }
-            lw->addItem(it);
+            lw->setUpdatesEnabled(true);
+
+            cLay->addWidget(lw);
+            m_groupSections.append({secId, card, lw});
         }
-        lw->setUpdatesEnabled(true);
-
-        cLay->addWidget(lw);
         m_groupedLayout->insertWidget(insertPos++, card);
-        m_groupSections.append({ev.id, card, lw});
     }
 
     reflowGroupedSectionHeights();
@@ -4220,6 +4960,7 @@ void FolderOrganizeWizard::populateGroupedAudioSections(const QHash<QString, con
         }
     }
 
+    const bool dropAllowedView = isDropSupportedInCurrentView();
     int insertPos = 0;
     for (const AudioGroupCluster &grp : displayGroups) {
         if (grp.paths.isEmpty()) continue;
@@ -4227,11 +4968,13 @@ void FolderOrganizeWizard::populateGroupedAudioSections(const QHash<QString, con
         auto *card = new QFrame(m_groupedContainer);
         card->setObjectName(QStringLiteral("StudioCard"));
         card->setProperty("audioGroupId", grp.id);
+        card->setAcceptDrops(dropAllowedView);
+        card->installEventFilter(this);
         auto *cLay = new QVBoxLayout(card);
         cLay->setContentsMargins(10, 8, 10, 10);
         cLay->setSpacing(6);
 
-        // Row 1: Full-width group title + compact action buttons (Tags, All, Trash, Next) on right
+        // Single compact header row: group title (left) + clickable diagnostic pills + Select-All icon (right)
         auto *hdr = new QHBoxLayout();
         hdr->setContentsMargins(2, 0, 2, 0);
         hdr->setSpacing(6);
@@ -4247,96 +4990,12 @@ void FolderOrganizeWizard::populateGroupedAudioSections(const QHash<QString, con
 
         const bool isDark = ThemeManager::isDark(ThemeManager::effectivePreset(ThemeManager::currentPreset()));
         const QColor neutralCol = isDark ? QColor("#cbd5e1") : QColor("#334155");
-        const QColor blueAccent = isDark ? QColor("#38bdf8") : QColor("#0284c7");
-        const QColor redAccent = isDark ? QColor("#fb7185") : QColor("#e11d48");
 
         const QStringList grpPaths = grp.paths;
         const QString grpId = grp.id;
 
-        auto *btnTags = new QPushButton(tr("Tags"), card);
-        btnTags->setObjectName(QStringLiteral("StudioMicroPill"));
-        btnTags->setProperty("tone", QStringLiteral("accent"));
-        btnTags->setCursor(Qt::PointingHandCursor);
-        btnTags->setFixedHeight(24);
-        btnTags->setIconSize(QSize(14, 14));
-        btnTags->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::Tag, blueAccent, 14));
-        btnTags->setToolTip(tr("Open album Info, Tags, Files, and Cover editor for this group"));
-        connect(btnTags, &QPushButton::clicked, this, [this, grpPaths]() {
-            openAudioTagEditor(grpPaths, false, 0);
-        });
-        hdr->addWidget(btnTags);
-
-        auto *btnSelect = new QPushButton(tr("All"), card);
-        btnSelect->setObjectName(QStringLiteral("StudioMicroPill"));
-        btnSelect->setCursor(Qt::PointingHandCursor);
-        btnSelect->setFixedHeight(24);
-        btnSelect->setIconSize(QSize(14, 14));
-        btnSelect->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::CheckList, neutralCol, 14));
-        btnSelect->setToolTip(tr("Select / deselect all files in this group"));
-        connect(btnSelect, &QPushButton::clicked, this, [this, grpId]() {
-            for (const auto &sec : m_groupSections) {
-                if (sec.groupId != grpId || !sec.list) continue;
-                bool allChecked = (sec.list->count() > 0);
-                for (int i = 0; i < sec.list->count(); ++i) {
-                    if (sec.list->item(i)->checkState() != Qt::Checked) { allChecked = false; break; }
-                }
-                const Qt::CheckState target = allChecked ? Qt::Unchecked : Qt::Checked;
-                sec.list->setUpdatesEnabled(false);
-                for (int i = 0; i < sec.list->count(); ++i) sec.list->item(i)->setCheckState(target);
-                sec.list->setUpdatesEnabled(true);
-                break;
-            }
-            updatePlanGallerySelectionControls();
-        });
-        hdr->addWidget(btnSelect);
-
-        auto *btnTrash = new QPushButton(card);
-        btnTrash->setObjectName(QStringLiteral("StudioIconBtn"));
-        btnTrash->setProperty("tone", QStringLiteral("danger"));
-        btnTrash->setCursor(Qt::PointingHandCursor);
-        btnTrash->setFixedSize(26, 24);
-        btnTrash->setIconSize(QSize(15, 15));
-        btnTrash->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::Trash, redAccent, 15));
-        btnTrash->setToolTip(tr("Move checked files in this group to Trash"));
-        connect(btnTrash, &QPushButton::clicked, this, [this, grpId]() {
-            QStringList checkedInGroup;
-            for (const auto &sec : m_groupSections) {
-                if (sec.groupId != grpId || !sec.list) continue;
-                for (int i = 0; i < sec.list->count(); ++i) {
-                    if (QListWidgetItem *it = sec.list->item(i); it && it->checkState() == Qt::Checked) {
-                        checkedInGroup.append(it->data(WizardGalleryDelegate::kRolePath).toString());
-                    }
-                }
-                break;
-            }
-            if (checkedInGroup.isEmpty()) {
-                showThemedMessage(this, tr("Trash Files"),
-                    tr("Check the files you want to trash in this group (or click 'Select All' first)."), false);
-                return;
-            }
-            trashWorkingFiles(checkedInGroup);
-        });
-        hdr->addWidget(btnTrash);
-
-        auto *btnSaveGroup = new QPushButton(tr("Next (%1)").arg(grp.paths.size()), card);
-        btnSaveGroup->setObjectName(QStringLiteral("StudioSecondaryBtn"));
-        btnSaveGroup->setCursor(Qt::PointingHandCursor);
-        btnSaveGroup->setFixedHeight(25);
-        btnSaveGroup->setIconSize(QSize(14, 14));
-        btnSaveGroup->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::ArrowRight, neutralCol, 14));
-        btnSaveGroup->setLayoutDirection(Qt::RightToLeft);
-        connect(btnSaveGroup, &QPushButton::clicked, this, [this, grpPaths, grpId]() {
-            openSavePlannerStep(grpPaths, grpId);
-        });
-        hdr->addWidget(btnSaveGroup);
-        cLay->addLayout(hdr);
-
-        // Row 2: Compact, fixed-width diagnostic pills (Tag, File/Folder, Cover, Extra, Dup)
+        // Compact diagnostic pills (Tag, File/Folder, Cover, Extra, Dup) inline in the header row.
         // Detailed explanations live in tooltips and inside the Info tab.
-        auto *pillsRow = new QHBoxLayout();
-        pillsRow->setContentsMargins(2, 0, 2, 0);
-        pillsRow->setSpacing(6);
-
         auto *pillTag = new QPushButton(QStringLiteral("%1 %2").arg(audioHealthDot(grp.tagHealth), tr("Tags")), card);
         pillTag->setStyleSheet(audioHealthPillStyle(grp.tagHealth, true));
         pillTag->setCursor(Qt::PointingHandCursor);
@@ -4348,7 +5007,7 @@ void FolderOrganizeWizard::populateGroupedAudioSections(const QHash<QString, con
         connect(pillTag, &QPushButton::clicked, this, [this, grpPaths]() {
             openAudioTagEditor(grpPaths, false, 0);
         });
-        pillsRow->addWidget(pillTag);
+        hdr->addWidget(pillTag);
 
         auto *pillFiles = new QPushButton(QStringLiteral("%1 %2").arg(audioHealthDot(grp.fileHealth), tr("Files")), card);
         pillFiles->setStyleSheet(audioHealthPillStyle(grp.fileHealth, true));
@@ -4361,7 +5020,7 @@ void FolderOrganizeWizard::populateGroupedAudioSections(const QHash<QString, con
         connect(pillFiles, &QPushButton::clicked, this, [this, grpPaths]() {
             openAudioTagEditor(grpPaths, false, 0);
         });
-        pillsRow->addWidget(pillFiles);
+        hdr->addWidget(pillFiles);
 
         auto *pillCover = new QPushButton(QStringLiteral("%1 %2").arg(audioHealthDot(grp.coverHealth), tr("Cover")), card);
         pillCover->setStyleSheet(audioHealthPillStyle(grp.coverHealth, true));
@@ -4370,7 +5029,7 @@ void FolderOrganizeWizard::populateGroupedAudioSections(const QHash<QString, con
         connect(pillCover, &QPushButton::clicked, this, [this, grpPaths]() {
             openAudioTagEditor(grpPaths, false, 3);
         });
-        pillsRow->addWidget(pillCover);
+        hdr->addWidget(pillCover);
 
         // Extra non-audio files pill: green when only useful extras (booklets/CUE/log/m3u),
         // yellow & clickable to trash junk files (.nfo, .sfv, .url, .htm, .tmp, .bak, .txt) when present.
@@ -4450,7 +5109,7 @@ void FolderOrganizeWizard::populateGroupedAudioSections(const QHash<QString, con
                         }
                     }
                 });
-                pillsRow->addWidget(pillExtras);
+                hdr->addWidget(pillExtras);
             } else {
                 auto *pillExtras = new QLabel(
                     QStringLiteral("📎 +%1").arg(grp.extraFolderPaths.size()), card);
@@ -4458,7 +5117,7 @@ void FolderOrganizeWizard::populateGroupedAudioSections(const QHash<QString, con
                 pillExtras->setToolTip(
                     tr("Useful non-audio files in this folder (preserved):\n%1")
                         .arg(previewNames.join(QLatin1Char('\n'))));
-                pillsRow->addWidget(pillExtras);
+                hdr->addWidget(pillExtras);
             }
         }
 
@@ -4488,12 +5147,27 @@ void FolderOrganizeWizard::populateGroupedAudioSections(const QHash<QString, con
                     updateHeaderBreadcrumb();
                     populateWizardDuplicatesTable(cardDups, false);
                 });
-                pillsRow->addWidget(pillDup);
+                hdr->addWidget(pillDup);
             }
         }
-        pillsRow->addStretch(1);
 
-        cLay->addLayout(pillsRow);
+        const QColor blueAccent = isDark ? QColor("#38bdf8") : QColor("#0284c7");
+        hdr->addWidget(createCardSubgroupButton(card, grpId, neutralCol, blueAccent));
+
+        // Icon-only Select / Deselect All button; Trash and Next live in the top action bar once selected.
+        auto *btnSelect = new QPushButton(card);
+        btnSelect->setObjectName(QStringLiteral("StudioIconBtn"));
+        btnSelect->setCursor(Qt::PointingHandCursor);
+        btnSelect->setFixedSize(26, 24);
+        btnSelect->setIconSize(QSize(15, 15));
+        btnSelect->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::CheckList, neutralCol, 15));
+        btnSelect->setToolTip(tr("Select / deselect all files in this group"));
+        connect(btnSelect, &QPushButton::clicked, this, [this, grpId]() {
+            toggleGroupSelection(grpId);
+        });
+        hdr->addWidget(btnSelect);
+
+        cLay->addLayout(hdr);
 
         const bool showExtraFilesInline = (m_audioGroupView == AudioGroupView::Folder && !grp.extraFolderPaths.isEmpty());
         QStringList sectionPreviewPaths = grpPaths;
@@ -4501,158 +5175,195 @@ void FolderOrganizeWizard::populateGroupedAudioSections(const QHash<QString, con
             sectionPreviewPaths.append(grp.extraFolderPaths);
         }
 
-        // Inner icon grid matching Photo Organize card styling
-        auto *lw = new QListWidget(card);
-        lw->setObjectName(QStringLiteral("StudioWizardGallery"));
-        lw->setViewMode(QListView::IconMode);
-        lw->setResizeMode(QListView::Adjust);
-        lw->setMovement(QListView::Static);
-        lw->setWrapping(true);
-        lw->setUniformItemSizes(true);
-        lw->setSpacing(8);
-        lw->setSelectionMode(QAbstractItemView::NoSelection);
-        lw->setFocusPolicy(Qt::NoFocus);
-        lw->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        lw->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        lw->viewport()->setMouseTracking(true);
-        lw->setContextMenuPolicy(Qt::CustomContextMenu);
-        connect(lw, &QListWidget::customContextMenuRequested, this, [this, lw, sectionPreviewPaths](const QPoint &pt) {
-            if (m_isBusy) return;
-            QListWidgetItem *hit = lw->itemAt(pt);
-            if (!hit) return;
-            const QString hitPath = hit->data(WizardGalleryDelegate::kRolePath).toString();
-            if (hitPath.isEmpty()) return;
-
-            QStringList targets = (hit->checkState() == Qt::Checked) ? checkedGalleryPaths() : QStringList{};
-            if (targets.isEmpty()) targets.append(hitPath);
-
-            QStringList audioTargets;
-            for (const QString &t : targets) {
-                if (FolderStudioEngine::isAudioExtension(QFileInfo(t).suffix().toLower())) {
-                    audioTargets.append(t);
-                }
-            }
-
-            QMenu menu(this);
-            QAction *actPreview = menu.addAction(tr("▶ Preview"));
-            connect(actPreview, &QAction::triggered, this, [this, hitPath, sectionPreviewPaths]() {
-                openPreviewForPath(hitPath, sectionPreviewPaths);
-            });
-            if (!audioTargets.isEmpty()) {
-                QAction *actTags = menu.addAction(
-                    audioTargets.size() > 1
-                        ? tr("🏷 Edit Tags & Cover (%1 tracks)...").arg(audioTargets.size())
-                        : tr("🏷 Edit Tags & Cover..."));
-                connect(actTags, &QAction::triggered, this, [this, audioTargets]() {
-                    openAudioTagEditor(audioTargets);
-                });
-            }
-            menu.addSeparator();
-            QAction *actTrash = menu.addAction(
-                targets.size() > 1
-                    ? tr("🗑 Move %1 files to Trash").arg(targets.size())
-                    : tr("🗑 Move to Trash"));
-            connect(actTrash, &QAction::triggered, this, [this, targets]() {
-                trashWorkingFiles(targets);
-            });
-            menu.exec(lw->viewport()->mapToGlobal(pt));
-        });
-
-        auto *del = new WizardGalleryDelegate(lw);
-        del->hideThumbnails = m_chkHideThumbs && m_chkHideThumbs->isChecked();
-        del->onCheckChanged = [this]() { updatePlanGallerySelectionControls(); };
-        del->onTrashSingle = [this](const QString &path) {
-            if (!path.isEmpty()) {
-                QTimer::singleShot(0, this, [this, path]() { trashWorkingFiles({path}); });
-            }
-        };
-        del->onPreview = [this, sectionPreviewPaths](const QString &path) {
-            openPreviewForPath(path, sectionPreviewPaths);
-        };
-        lw->setItemDelegate(del);
-
-        lw->setUpdatesEnabled(false);
-        for (const QString &p : grp.paths) {
-            const QFileInfo srcFi(p);
-            const WizardFileRecord *rec = recByPath.value(p, nullptr);
-
-            QString primaryTitle = srcFi.completeBaseName();
-            QString subtitle = QStringLiteral("%1 • %2")
-                .arg(srcFi.suffix().toUpper(), FolderStudioEngine::formatBytes(rec ? rec->sizeBytes : srcFi.size()));
-            QString tooltipExtra;
-
-            if (rec) {
-                if (!rec->title.isEmpty()) {
-                    primaryTitle = rec->trackNumber > 0
-                        ? QStringLiteral("%1 · %2").arg(rec->trackNumber, 2, 10, QLatin1Char('0')).arg(rec->title)
-                        : rec->title;
-                }
-                const QString dispArtist = !rec->artist.isEmpty() ? rec->artist : rec->albumArtist;
-                if (!dispArtist.isEmpty()) {
-                    subtitle = QStringLiteral("%1 • %2").arg(dispArtist, rec->ext.toUpper());
-                } else {
-                    subtitle = QStringLiteral("%1 • %2 • %3")
-                        .arg(tr("No tags"), rec->ext.toUpper(), FolderStudioEngine::formatBytes(rec->sizeBytes));
-                }
-                QStringList metaParts;
-                if (!dispArtist.isEmpty()) metaParts << dispArtist;
-                if (!rec->album.isEmpty()) metaParts << rec->album;
-                if (!rec->year.isEmpty()) metaParts << rec->year;
-                metaParts << FolderStudioEngine::formatBytes(rec->sizeBytes);
-                tooltipExtra = QStringLiteral("\n") + metaParts.join(QStringLiteral(" • "));
-            }
-
-            auto *it = new QListWidgetItem(primaryTitle);
-            it->setData(WizardGalleryDelegate::kRolePath, p);
-            it->setData(WizardGalleryDelegate::kRoleSubtitle, subtitle);
-            it->setData(WizardGalleryDelegate::kRoleExt, srcFi.suffix().toUpper());
-            it->setData(WizardGalleryDelegate::kRoleCanRotate, false);
-            it->setCheckState(prevChecked.contains(p) ? Qt::Checked : Qt::Unchecked);
-            it->setToolTip(tr("%1%2\nDouble-click to play preview").arg(srcFi.fileName(), tooltipExtra));
-
-            auto cacheIt = m_thumbCache.constFind(p);
-            if (cacheIt != m_thumbCache.constEnd() && !cacheIt.value().isNull()) {
-                it->setData(WizardGalleryDelegate::kRoleThumb, cacheIt.value());
-            }
-            lw->addItem(it);
+        const int subMode = effectiveSubgroupModeForCard(grpId);
+        QVector<SubgroupSlice> slices = splitPathsBySubgroup(grp.paths, subMode, recByPath);
+        const bool isSubdivided = !slices.isEmpty();
+        if (!isSubdivided) {
+            slices.append({QString(), QString(), grp.paths});
         }
 
-        // In "By folder" view, also display EVERY non-audio file inside the folder (covers, booklet PDFs,
-        // cue/log/txt/nfo, scans) with real thumbnails so the user sees 100% of what lives in that folder.
-        if (showExtraFilesInline) {
-            const QDir srcDir(grp.sourceFolder);
-            for (const QString &ep : grp.extraFolderPaths) {
-                const QFileInfo eFi(ep);
-                const QString relName = !grp.sourceFolder.isEmpty()
-                    ? srcDir.relativeFilePath(ep)
-                    : eFi.fileName();
-                const QString extUp = eFi.suffix().toUpper();
-                const QString sub = QStringLiteral("📎 %1 • %2 • %3")
-                    .arg(tr("Folder file"),
-                         extUp.isEmpty() ? tr("FILE") : extUp,
-                         FolderStudioEngine::formatBytes(eFi.size()));
+        for (int sliceIdx = 0; sliceIdx < slices.size(); ++sliceIdx) {
+            const SubgroupSlice &slice = slices.at(sliceIdx);
+            const QString secId = isSubdivided ? (grpId + QLatin1Char('|') + slice.key) : grpId;
 
-                auto *it = new QListWidgetItem(relName);
-                it->setData(WizardGalleryDelegate::kRolePath, ep);
-                it->setData(WizardGalleryDelegate::kRoleSubtitle, sub);
-                it->setData(WizardGalleryDelegate::kRoleExt, extUp);
+            if (isSubdivided) {
+                auto *subHdr = new QHBoxLayout();
+                subHdr->setContentsMargins(4, sliceIdx > 0 ? 4 : 0, 2, 0);
+                subHdr->setSpacing(6);
+                auto *lblSub = new QLabel(QStringLiteral("%1 (%2)").arg(slice.label).arg(slice.paths.size()), card);
+                lblSub->setObjectName(QStringLiteral("StudioHintLabel"));
+                subHdr->addWidget(lblSub, 1);
+
+                auto *btnSubSel = new QPushButton(card);
+                btnSubSel->setObjectName(QStringLiteral("StudioIconBtn"));
+                btnSubSel->setCursor(Qt::PointingHandCursor);
+                btnSubSel->setFixedSize(22, 20);
+                btnSubSel->setIconSize(QSize(13, 13));
+                btnSubSel->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::CheckList, neutralCol, 13));
+                btnSubSel->setToolTip(tr("Select / deselect all files in this subgroup"));
+                connect(btnSubSel, &QPushButton::clicked, this, [this, secId]() {
+                    toggleGroupSelection(secId);
+                });
+                subHdr->addWidget(btnSubSel);
+                cLay->addLayout(subHdr);
+            }
+
+            // Inner icon grid matching Photo Organize card styling
+            auto *lw = new QListWidget(card);
+            lw->setObjectName(QStringLiteral("StudioWizardGallery"));
+            lw->setViewMode(QListView::IconMode);
+            lw->setResizeMode(QListView::Adjust);
+            lw->setMovement(QListView::Static);
+            lw->setWrapping(true);
+            lw->setUniformItemSizes(true);
+            lw->setSpacing(8);
+            lw->setSelectionMode(QAbstractItemView::NoSelection);
+            lw->setFocusPolicy(Qt::NoFocus);
+            lw->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            lw->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            lw->viewport()->setMouseTracking(true);
+            lw->setAcceptDrops(dropAllowedView);
+            lw->viewport()->setAcceptDrops(dropAllowedView);
+            lw->viewport()->installEventFilter(this);
+            lw->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(lw, &QListWidget::customContextMenuRequested, this, [this, lw, sectionPreviewPaths](const QPoint &pt) {
+                if (m_isBusy) return;
+                QListWidgetItem *hit = lw->itemAt(pt);
+                if (!hit) return;
+                const QString hitPath = hit->data(WizardGalleryDelegate::kRolePath).toString();
+                if (hitPath.isEmpty()) return;
+
+                QStringList targets = (hit->checkState() == Qt::Checked) ? checkedGalleryPaths() : QStringList{};
+                if (targets.isEmpty()) targets.append(hitPath);
+
+                QStringList audioTargets;
+                for (const QString &t : targets) {
+                    if (FolderStudioEngine::isAudioExtension(QFileInfo(t).suffix().toLower())) {
+                        audioTargets.append(t);
+                    }
+                }
+
+                QMenu menu(this);
+                QAction *actPreview = menu.addAction(tr("▶ Preview"));
+                connect(actPreview, &QAction::triggered, this, [this, hitPath, sectionPreviewPaths]() {
+                    openPreviewForPath(hitPath, sectionPreviewPaths);
+                });
+                if (!audioTargets.isEmpty()) {
+                    QAction *actTags = menu.addAction(
+                        audioTargets.size() > 1
+                            ? tr("🏷 Edit Tags & Cover (%1 tracks)...").arg(audioTargets.size())
+                            : tr("🏷 Edit Tags & Cover..."));
+                    connect(actTags, &QAction::triggered, this, [this, audioTargets]() {
+                        openAudioTagEditor(audioTargets);
+                    });
+                }
+                menu.addSeparator();
+                QAction *actTrash = menu.addAction(
+                    targets.size() > 1
+                        ? tr("🗑 Move %1 files to Trash").arg(targets.size())
+                        : tr("🗑 Move to Trash"));
+                connect(actTrash, &QAction::triggered, this, [this, targets]() {
+                    trashWorkingFiles(targets);
+                });
+                menu.exec(lw->viewport()->mapToGlobal(pt));
+            });
+
+            auto *del = new WizardGalleryDelegate(lw);
+            del->hideThumbnails = m_chkHideThumbs && m_chkHideThumbs->isChecked();
+            del->onCheckChanged = [this]() { updatePlanGallerySelectionControls(); };
+            del->onTrashSingle = [this](const QString &path) {
+                if (!path.isEmpty()) {
+                    QTimer::singleShot(0, this, [this, path]() { trashWorkingFiles({path}); });
+                }
+            };
+            del->onPreview = [this, sectionPreviewPaths](const QString &path) {
+                openPreviewForPath(path, sectionPreviewPaths);
+            };
+            lw->setItemDelegate(del);
+
+            lw->setUpdatesEnabled(false);
+            for (const QString &p : slice.paths) {
+                const QFileInfo srcFi(p);
+                const WizardFileRecord *rec = recByPath.value(p, nullptr);
+
+                QString primaryTitle = srcFi.completeBaseName();
+                QString subtitle = QStringLiteral("%1 • %2")
+                    .arg(srcFi.suffix().toUpper(), FolderStudioEngine::formatBytes(rec ? rec->sizeBytes : srcFi.size()));
+                QString tooltipExtra;
+
+                if (rec) {
+                    if (!rec->title.isEmpty()) {
+                        primaryTitle = rec->trackNumber > 0
+                            ? QStringLiteral("%1 · %2").arg(rec->trackNumber, 2, 10, QLatin1Char('0')).arg(rec->title)
+                            : rec->title;
+                    }
+                    const QString dispArtist = !rec->artist.isEmpty() ? rec->artist : rec->albumArtist;
+                    if (!dispArtist.isEmpty()) {
+                        subtitle = QStringLiteral("%1 • %2").arg(dispArtist, rec->ext.toUpper());
+                    } else {
+                        subtitle = QStringLiteral("%1 • %2 • %3")
+                            .arg(tr("No tags"), rec->ext.toUpper(), FolderStudioEngine::formatBytes(rec->sizeBytes));
+                    }
+                    QStringList metaParts;
+                    if (!dispArtist.isEmpty()) metaParts << dispArtist;
+                    if (!rec->album.isEmpty()) metaParts << rec->album;
+                    if (!rec->year.isEmpty()) metaParts << rec->year;
+                    metaParts << FolderStudioEngine::formatBytes(rec->sizeBytes);
+                    tooltipExtra = QStringLiteral("\n") + metaParts.join(QStringLiteral(" • "));
+                }
+
+                auto *it = new QListWidgetItem(primaryTitle);
+                it->setData(WizardGalleryDelegate::kRolePath, p);
+                it->setData(WizardGalleryDelegate::kRoleSubtitle, subtitle);
+                it->setData(WizardGalleryDelegate::kRoleExt, srcFi.suffix().toUpper());
                 it->setData(WizardGalleryDelegate::kRoleCanRotate, false);
-                it->setCheckState(prevChecked.contains(ep) ? Qt::Checked : Qt::Unchecked);
-                it->setToolTip(tr("%1\nNon-audio file inside this folder (%2)\nDouble-click to preview")
-                    .arg(relName, FolderStudioEngine::formatBytes(eFi.size())));
+                it->setCheckState(prevChecked.contains(p) ? Qt::Checked : Qt::Unchecked);
+                it->setToolTip(tr("%1%2\nDouble-click to play preview").arg(srcFi.fileName(), tooltipExtra));
 
-                auto cacheIt = m_thumbCache.constFind(ep);
+                auto cacheIt = m_thumbCache.constFind(p);
                 if (cacheIt != m_thumbCache.constEnd() && !cacheIt.value().isNull()) {
                     it->setData(WizardGalleryDelegate::kRoleThumb, cacheIt.value());
                 }
                 lw->addItem(it);
             }
-        }
-        lw->setUpdatesEnabled(true);
 
-        cLay->addWidget(lw);
+            // In "By folder" view, also display EVERY non-audio file inside the folder (covers, booklet PDFs,
+            // cue/log/txt/nfo, scans) with real thumbnails so the user sees 100% of what lives in that folder.
+            if (showExtraFilesInline && sliceIdx == slices.size() - 1) {
+                const QDir srcDir(grp.sourceFolder);
+                for (const QString &ep : grp.extraFolderPaths) {
+                    const QFileInfo eFi(ep);
+                    const QString relName = !grp.sourceFolder.isEmpty()
+                        ? srcDir.relativeFilePath(ep)
+                        : eFi.fileName();
+                    const QString extUp = eFi.suffix().toUpper();
+                    const QString sub = QStringLiteral("📎 %1 • %2 • %3")
+                        .arg(tr("Folder file"),
+                             extUp.isEmpty() ? tr("FILE") : extUp,
+                             FolderStudioEngine::formatBytes(eFi.size()));
+
+                    auto *it = new QListWidgetItem(relName);
+                    it->setData(WizardGalleryDelegate::kRolePath, ep);
+                    it->setData(WizardGalleryDelegate::kRoleSubtitle, sub);
+                    it->setData(WizardGalleryDelegate::kRoleExt, extUp);
+                    it->setData(WizardGalleryDelegate::kRoleCanRotate, false);
+                    it->setCheckState(prevChecked.contains(ep) ? Qt::Checked : Qt::Unchecked);
+                    it->setToolTip(tr("%1\nNon-audio file inside this folder (%2)\nDouble-click to preview")
+                        .arg(relName, FolderStudioEngine::formatBytes(eFi.size())));
+
+                    auto cacheIt = m_thumbCache.constFind(ep);
+                    if (cacheIt != m_thumbCache.constEnd() && !cacheIt.value().isNull()) {
+                        it->setData(WizardGalleryDelegate::kRoleThumb, cacheIt.value());
+                    }
+                    lw->addItem(it);
+                }
+            }
+            lw->setUpdatesEnabled(true);
+
+            cLay->addWidget(lw);
+            m_groupSections.append({secId, card, lw});
+        }
         m_groupedLayout->insertWidget(insertPos++, card);
-        m_groupSections.append({grp.id, card, lw});
     }
 
     reflowGroupedSectionHeights();
@@ -4666,6 +5377,7 @@ void FolderOrganizeWizard::populateGroupedGenericSections(const QHash<QString, c
 
     clearGroupedPhotoSections();
 
+    const bool dropAllowedView = isDropSupportedInCurrentView();
     int insertPos = 0;
     for (const GenericGroupCluster &grp : m_genericGroups) {
         if (!m_selectedGenericGroupIds.isEmpty() && !m_selectedGenericGroupIds.contains(grp.id)) {
@@ -4675,11 +5387,14 @@ void FolderOrganizeWizard::populateGroupedGenericSections(const QHash<QString, c
 
         auto *card = new QFrame(m_groupedContainer);
         card->setObjectName(QStringLiteral("StudioCard"));
+        card->setAcceptDrops(dropAllowedView);
+        card->installEventFilter(this);
         auto *cLay = new QVBoxLayout(card);
         cLay->setContentsMargins(10, 8, 10, 10);
         cLay->setSpacing(6);
 
-        // Row 1: Full-width group title + primary Next button on right
+        // Single compact header row: group title (left) + optional category pills + icon-only Select All (right).
+        // Trash and Next live in the top action bar once files are selected.
         auto *hdr = new QHBoxLayout();
         hdr->setContentsMargins(2, 0, 2, 0);
         hdr->setSpacing(6);
@@ -4698,25 +5413,6 @@ void FolderOrganizeWizard::populateGroupedGenericSections(const QHash<QString, c
         const bool isDark = ThemeManager::isDark(ThemeManager::effectivePreset(ThemeManager::currentPreset()));
         const QColor neutralCol = isDark ? QColor("#cbd5e1") : QColor("#334155");
         const QColor blueAccent = isDark ? QColor("#38bdf8") : QColor("#0284c7");
-        const QColor redAccent = isDark ? QColor("#fb7185") : QColor("#e11d48");
-
-        auto *btnSaveGroup = new QPushButton(tr("Next (%1)").arg(grp.paths.size()), card);
-        btnSaveGroup->setObjectName(QStringLiteral("StudioSecondaryBtn"));
-        btnSaveGroup->setCursor(Qt::PointingHandCursor);
-        btnSaveGroup->setFixedHeight(25);
-        btnSaveGroup->setIconSize(QSize(14, 14));
-        btnSaveGroup->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::ArrowRight, neutralCol, 14));
-        btnSaveGroup->setLayoutDirection(Qt::RightToLeft);
-        connect(btnSaveGroup, &QPushButton::clicked, this, [this, grpPaths, grpId]() {
-            openSavePlannerStep(grpPaths, grpId);
-        });
-        hdr->addWidget(btnSaveGroup);
-        cLay->addLayout(hdr);
-
-        // Row 2: Status caption on left (Video) + Set-3 compact micro-pills on right
-        auto *actRow = new QHBoxLayout();
-        actRow->setContentsMargins(2, 0, 2, 0);
-        actRow->setSpacing(6);
 
         if (m_activeCategory == RenameCategoryFilter::Video) {
             int taggedCount = 0;
@@ -4732,12 +5428,8 @@ void FolderOrganizeWizard::populateGroupedGenericSections(const QHash<QString, c
                 : tr("Untagged");
             auto *lblTagSummary = new QLabel(tagSummary, card);
             lblTagSummary->setObjectName(QStringLiteral("StudioHintLabel"));
-            actRow->addWidget(lblTagSummary);
-        }
+            hdr->addWidget(lblTagSummary);
 
-        actRow->addStretch(1);
-
-        if (m_activeCategory == RenameCategoryFilter::Video) {
             auto *btnVidTags = new QPushButton(tr("Tags"), card);
             btnVidTags->setObjectName(QStringLiteral("StudioMicroPill"));
             btnVidTags->setProperty("tone", QStringLiteral("accent"));
@@ -4748,190 +5440,190 @@ void FolderOrganizeWizard::populateGroupedGenericSections(const QHash<QString, c
             btnVidTags->setToolTip(tr("Edit metadata tags for checked videos (or pick a single video from this group)"));
             connect(btnVidTags, &QPushButton::clicked, this, [this, grpId, grpPaths]() {
                 QStringList checkedInGroup;
+                const QString prefix = grpId + QLatin1Char('|');
                 for (const auto &sec : m_groupSections) {
-                    if (sec.groupId != grpId || !sec.list) continue;
+                    if (!sec.list) continue;
+                    if (sec.groupId != grpId && !sec.groupId.startsWith(prefix)) continue;
                     for (int i = 0; i < sec.list->count(); ++i) {
                         if (QListWidgetItem *it = sec.list->item(i); it && it->checkState() == Qt::Checked) {
                             checkedInGroup.append(it->data(WizardGalleryDelegate::kRolePath).toString());
                         }
                     }
-                    break;
                 }
                 openVideoTagDialog(checkedInGroup.isEmpty() ? grpPaths : checkedInGroup);
             });
-            actRow->addWidget(btnVidTags);
+            hdr->addWidget(btnVidTags);
         }
 
-        auto *btnSelect = new QPushButton(tr("All"), card);
-        btnSelect->setObjectName(QStringLiteral("StudioMicroPill"));
+        hdr->addWidget(createCardSubgroupButton(card, grpId, neutralCol, blueAccent));
+
+        auto *btnSelect = new QPushButton(card);
+        btnSelect->setObjectName(QStringLiteral("StudioIconBtn"));
         btnSelect->setCursor(Qt::PointingHandCursor);
-        btnSelect->setFixedHeight(24);
-        btnSelect->setIconSize(QSize(14, 14));
-        btnSelect->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::CheckList, neutralCol, 14));
+        btnSelect->setFixedSize(26, 24);
+        btnSelect->setIconSize(QSize(15, 15));
+        btnSelect->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::CheckList, neutralCol, 15));
         btnSelect->setToolTip(tr("Select / deselect all files in this group"));
         connect(btnSelect, &QPushButton::clicked, this, [this, grpId]() {
-            for (const auto &sec : m_groupSections) {
-                if (sec.groupId != grpId || !sec.list) continue;
-                bool allChecked = (sec.list->count() > 0);
-                for (int i = 0; i < sec.list->count(); ++i) {
-                    if (sec.list->item(i)->checkState() != Qt::Checked) { allChecked = false; break; }
-                }
-                const Qt::CheckState target = allChecked ? Qt::Unchecked : Qt::Checked;
-                sec.list->setUpdatesEnabled(false);
-                for (int i = 0; i < sec.list->count(); ++i) sec.list->item(i)->setCheckState(target);
-                sec.list->setUpdatesEnabled(true);
-                break;
-            }
-            updatePlanGallerySelectionControls();
+            toggleGroupSelection(grpId);
         });
-        actRow->addWidget(btnSelect);
+        hdr->addWidget(btnSelect);
+        cLay->addLayout(hdr);
 
-        auto *btnTrash = new QPushButton(card);
-        btnTrash->setObjectName(QStringLiteral("StudioIconBtn"));
-        btnTrash->setProperty("tone", QStringLiteral("danger"));
-        btnTrash->setCursor(Qt::PointingHandCursor);
-        btnTrash->setFixedSize(26, 24);
-        btnTrash->setIconSize(QSize(15, 15));
-        btnTrash->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::Trash, redAccent, 15));
-        btnTrash->setToolTip(tr("Move checked files in this group to Trash"));
-        connect(btnTrash, &QPushButton::clicked, this, [this, grpId]() {
-            QStringList checkedInGroup;
-            for (const auto &sec : m_groupSections) {
-                if (sec.groupId != grpId || !sec.list) continue;
-                for (int i = 0; i < sec.list->count(); ++i) {
-                    if (QListWidgetItem *it = sec.list->item(i); it && it->checkState() == Qt::Checked) {
-                        checkedInGroup.append(it->data(WizardGalleryDelegate::kRolePath).toString());
-                    }
-                }
-                break;
-            }
-            if (checkedInGroup.isEmpty()) {
-                showThemedMessage(this, tr("Trash Files"),
-                    tr("Check the files you want to trash in this group (or click 'Select All' first)."), false);
-                return;
-            }
-            trashWorkingFiles(checkedInGroup);
-        });
-        actRow->addWidget(btnTrash);
-        cLay->addLayout(actRow);
-
-        auto *lw = new QListWidget(card);
-        lw->setObjectName(QStringLiteral("StudioWizardGallery"));
-        lw->setViewMode(QListView::IconMode);
-        lw->setResizeMode(QListView::Adjust);
-        lw->setMovement(QListView::Static);
-        lw->setWrapping(true);
-        lw->setUniformItemSizes(true);
-        lw->setSpacing(8);
-        lw->setSelectionMode(QAbstractItemView::NoSelection);
-        lw->setFocusPolicy(Qt::NoFocus);
-        lw->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        lw->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        lw->viewport()->setMouseTracking(true);
-
-        lw->setContextMenuPolicy(Qt::CustomContextMenu);
-        connect(lw, &QListWidget::customContextMenuRequested, this, [this, lw, grpPaths](const QPoint &pt) {
-            if (m_isBusy) return;
-            QListWidgetItem *hit = lw->itemAt(pt);
-            if (!hit) return;
-            const QString hitPath = hit->data(WizardGalleryDelegate::kRolePath).toString();
-            if (hitPath.isEmpty()) return;
-
-            QStringList targets = (hit->checkState() == Qt::Checked) ? checkedGalleryPaths() : QStringList{};
-            if (targets.isEmpty()) targets.append(hitPath);
-
-            QMenu menu(this);
-            QAction *actPreview = menu.addAction(tr("👁 Preview"));
-            connect(actPreview, &QAction::triggered, this, [this, hitPath, grpPaths]() {
-                openPreviewForPath(hitPath, grpPaths);
-            });
-            if (m_activeCategory == RenameCategoryFilter::Video) {
-                QAction *actVTags = menu.addAction(
-                    targets.size() > 1
-                        ? tr("🏷 Edit Video Tags (%1 videos)...").arg(targets.size())
-                        : tr("🏷 Edit Video Tags..."));
-                connect(actVTags, &QAction::triggered, this, [this, targets]() {
-                    openVideoTagDialog(targets);
-                });
-            }
-            menu.addSeparator();
-            QAction *actTrash = menu.addAction(
-                targets.size() > 1
-                    ? tr("🗑 Move %1 files to Trash").arg(targets.size())
-                    : tr("🗑 Move to Trash"));
-            connect(actTrash, &QAction::triggered, this, [this, targets]() {
-                trashWorkingFiles(targets);
-            });
-            menu.exec(lw->viewport()->mapToGlobal(pt));
-        });
-
-        auto *del = new WizardGalleryDelegate(lw);
-        del->hideThumbnails = m_chkHideThumbs && m_chkHideThumbs->isChecked();
-        del->onCheckChanged = [this]() { updatePlanGallerySelectionControls(); };
-        del->onTrashSingle = [this](const QString &path) {
-            if (!path.isEmpty()) {
-                QTimer::singleShot(0, this, [this, path]() { trashWorkingFiles({path}); });
-            }
-        };
-        del->onPreview = [this, grpPaths](const QString &path) {
-            openPreviewForPath(path, grpPaths);
-        };
-        lw->setItemDelegate(del);
-
-        lw->setUpdatesEnabled(false);
-        for (const QString &p : grp.paths) {
-            const QFileInfo srcFi(p);
-            const WizardFileRecord *rec = recByPath.value(p, nullptr);
-            const qint64 sz = rec ? rec->sizeBytes : srcFi.size();
-            const QString dateStr = (rec && rec->date.isValid())
-                ? QLocale().toString(rec->date, QStringLiteral("dd MMM yyyy"))
-                : QString();
-            const bool isVid = (m_activeCategory == RenameCategoryFilter::Video);
-            const bool vidHasTags = isVid && rec &&
-                (!rec->title.trimmed().isEmpty() || !rec->artist.trimmed().isEmpty() ||
-                 !rec->genre.trimmed().isEmpty() || !rec->year.trimmed().isEmpty());
-            const QString primaryTitle = (isVid && rec && !rec->title.isEmpty())
-                ? rec->title
-                : srcFi.fileName();
-            QString subtitle;
-            if (isVid) {
-                const QString tagBadge = vidHasTags ? tr("🏷 Tagged") : tr("Untagged");
-                subtitle = QStringLiteral("%1 • %2").arg(tagBadge, FolderStudioEngine::formatBytes(sz));
-            } else {
-                subtitle = dateStr.isEmpty()
-                    ? QStringLiteral("%1 • %2").arg(srcFi.suffix().toUpper(), FolderStudioEngine::formatBytes(sz))
-                    : QStringLiteral("%1 • %2").arg(FolderStudioEngine::formatBytes(sz), dateStr);
-            }
-
-            auto *it = new QListWidgetItem(primaryTitle);
-            it->setData(WizardGalleryDelegate::kRolePath, p);
-            it->setData(WizardGalleryDelegate::kRoleSubtitle, subtitle);
-            it->setData(WizardGalleryDelegate::kRoleExt, srcFi.suffix().toUpper());
-            it->setData(WizardGalleryDelegate::kRoleCanRotate, false);
-            it->setCheckState(prevChecked.contains(p) ? Qt::Checked : Qt::Unchecked);
-            if (isVid && vidHasTags && rec) {
-                QStringList tagLines;
-                if (!rec->title.trimmed().isEmpty())  tagLines << tr("Title: %1").arg(rec->title.trimmed());
-                if (!rec->artist.trimmed().isEmpty()) tagLines << tr("Subject / Author: %1").arg(rec->artist.trimmed());
-                if (!rec->year.trimmed().isEmpty())   tagLines << tr("Year: %1").arg(rec->year.trimmed());
-                if (!rec->genre.trimmed().isEmpty())  tagLines << tr("Category / Genre: %1").arg(rec->genre.trimmed());
-                it->setToolTip(tr("%1\n%2\n%3\nDouble-click to preview")
-                    .arg(srcFi.fileName(), tagLines.join(QLatin1Char('\n')), FolderStudioEngine::formatBytes(sz)));
-            } else {
-                it->setToolTip(tr("%1\n%2\nDouble-click to preview").arg(srcFi.fileName(), subtitle));
-            }
-
-            auto cacheIt = m_thumbCache.constFind(p);
-            if (cacheIt != m_thumbCache.constEnd() && !cacheIt.value().isNull()) {
-                it->setData(WizardGalleryDelegate::kRoleThumb, cacheIt.value());
-            }
-            lw->addItem(it);
+        const int subMode = effectiveSubgroupModeForCard(grpId);
+        QVector<SubgroupSlice> slices = splitPathsBySubgroup(grp.paths, subMode, recByPath);
+        const bool isSubdivided = !slices.isEmpty();
+        if (!isSubdivided) {
+            slices.append({QString(), QString(), grp.paths});
         }
-        lw->setUpdatesEnabled(true);
 
-        cLay->addWidget(lw);
+        for (int sliceIdx = 0; sliceIdx < slices.size(); ++sliceIdx) {
+            const SubgroupSlice &slice = slices.at(sliceIdx);
+            const QString secId = isSubdivided ? (grpId + QLatin1Char('|') + slice.key) : grpId;
+
+            if (isSubdivided) {
+                auto *subHdr = new QHBoxLayout();
+                subHdr->setContentsMargins(4, sliceIdx > 0 ? 4 : 0, 2, 0);
+                subHdr->setSpacing(6);
+                auto *lblSub = new QLabel(QStringLiteral("%1 (%2)").arg(slice.label).arg(slice.paths.size()), card);
+                lblSub->setObjectName(QStringLiteral("StudioHintLabel"));
+                subHdr->addWidget(lblSub, 1);
+
+                auto *btnSubSel = new QPushButton(card);
+                btnSubSel->setObjectName(QStringLiteral("StudioIconBtn"));
+                btnSubSel->setCursor(Qt::PointingHandCursor);
+                btnSubSel->setFixedSize(22, 20);
+                btnSubSel->setIconSize(QSize(13, 13));
+                btnSubSel->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::CheckList, neutralCol, 13));
+                btnSubSel->setToolTip(tr("Select / deselect all files in this subgroup"));
+                connect(btnSubSel, &QPushButton::clicked, this, [this, secId]() {
+                    toggleGroupSelection(secId);
+                });
+                subHdr->addWidget(btnSubSel);
+                cLay->addLayout(subHdr);
+            }
+
+            auto *lw = new QListWidget(card);
+            lw->setObjectName(QStringLiteral("StudioWizardGallery"));
+            lw->setViewMode(QListView::IconMode);
+            lw->setResizeMode(QListView::Adjust);
+            lw->setMovement(QListView::Static);
+            lw->setWrapping(true);
+            lw->setUniformItemSizes(true);
+            lw->setSpacing(8);
+            lw->setSelectionMode(QAbstractItemView::NoSelection);
+            lw->setFocusPolicy(Qt::NoFocus);
+            lw->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            lw->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            lw->viewport()->setMouseTracking(true);
+            lw->setAcceptDrops(dropAllowedView);
+            lw->viewport()->setAcceptDrops(dropAllowedView);
+            lw->viewport()->installEventFilter(this);
+
+            lw->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(lw, &QListWidget::customContextMenuRequested, this, [this, lw, grpPaths](const QPoint &pt) {
+                if (m_isBusy) return;
+                QListWidgetItem *hit = lw->itemAt(pt);
+                if (!hit) return;
+                const QString hitPath = hit->data(WizardGalleryDelegate::kRolePath).toString();
+                if (hitPath.isEmpty()) return;
+
+                QStringList targets = (hit->checkState() == Qt::Checked) ? checkedGalleryPaths() : QStringList{};
+                if (targets.isEmpty()) targets.append(hitPath);
+
+                QMenu menu(this);
+                QAction *actPreview = menu.addAction(tr("👁 Preview"));
+                connect(actPreview, &QAction::triggered, this, [this, hitPath, grpPaths]() {
+                    openPreviewForPath(hitPath, grpPaths);
+                });
+                if (m_activeCategory == RenameCategoryFilter::Video) {
+                    QAction *actVTags = menu.addAction(
+                        targets.size() > 1
+                            ? tr("🏷 Edit Video Tags (%1 videos)...").arg(targets.size())
+                            : tr("🏷 Edit Video Tags..."));
+                    connect(actVTags, &QAction::triggered, this, [this, targets]() {
+                        openVideoTagDialog(targets);
+                    });
+                }
+                menu.addSeparator();
+                QAction *actTrash = menu.addAction(
+                    targets.size() > 1
+                        ? tr("🗑 Move %1 files to Trash").arg(targets.size())
+                        : tr("🗑 Move to Trash"));
+                connect(actTrash, &QAction::triggered, this, [this, targets]() {
+                    trashWorkingFiles(targets);
+                });
+                menu.exec(lw->viewport()->mapToGlobal(pt));
+            });
+
+            auto *del = new WizardGalleryDelegate(lw);
+            del->hideThumbnails = m_chkHideThumbs && m_chkHideThumbs->isChecked();
+            del->onCheckChanged = [this]() { updatePlanGallerySelectionControls(); };
+            del->onTrashSingle = [this](const QString &path) {
+                if (!path.isEmpty()) {
+                    QTimer::singleShot(0, this, [this, path]() { trashWorkingFiles({path}); });
+                }
+            };
+            del->onPreview = [this, grpPaths](const QString &path) {
+                openPreviewForPath(path, grpPaths);
+            };
+            lw->setItemDelegate(del);
+
+            lw->setUpdatesEnabled(false);
+            for (const QString &p : slice.paths) {
+                const QFileInfo srcFi(p);
+                const WizardFileRecord *rec = recByPath.value(p, nullptr);
+                const qint64 sz = rec ? rec->sizeBytes : srcFi.size();
+                const QString dateStr = (rec && rec->date.isValid())
+                    ? QLocale().toString(rec->date, QStringLiteral("dd MMM yyyy"))
+                    : QString();
+                const bool isVid = (m_activeCategory == RenameCategoryFilter::Video);
+                const bool vidHasTags = isVid && rec &&
+                    (!rec->title.trimmed().isEmpty() || !rec->artist.trimmed().isEmpty() ||
+                     !rec->genre.trimmed().isEmpty() || !rec->year.trimmed().isEmpty());
+                const QString primaryTitle = (isVid && rec && !rec->title.isEmpty())
+                    ? rec->title
+                    : srcFi.fileName();
+                QString subtitle;
+                if (isVid) {
+                    const QString tagBadge = vidHasTags ? tr("🏷 Tagged") : tr("Untagged");
+                    subtitle = QStringLiteral("%1 • %2").arg(tagBadge, FolderStudioEngine::formatBytes(sz));
+                } else {
+                    subtitle = dateStr.isEmpty()
+                        ? QStringLiteral("%1 • %2").arg(srcFi.suffix().toUpper(), FolderStudioEngine::formatBytes(sz))
+                        : QStringLiteral("%1 • %2").arg(FolderStudioEngine::formatBytes(sz), dateStr);
+                }
+
+                auto *it = new QListWidgetItem(primaryTitle);
+                it->setData(WizardGalleryDelegate::kRolePath, p);
+                it->setData(WizardGalleryDelegate::kRoleSubtitle, subtitle);
+                it->setData(WizardGalleryDelegate::kRoleExt, srcFi.suffix().toUpper());
+                it->setData(WizardGalleryDelegate::kRoleCanRotate, false);
+                it->setCheckState(prevChecked.contains(p) ? Qt::Checked : Qt::Unchecked);
+                if (isVid && vidHasTags && rec) {
+                    QStringList tagLines;
+                    if (!rec->title.trimmed().isEmpty())  tagLines << tr("Title: %1").arg(rec->title.trimmed());
+                    if (!rec->artist.trimmed().isEmpty()) tagLines << tr("Subject / Author: %1").arg(rec->artist.trimmed());
+                    if (!rec->year.trimmed().isEmpty())   tagLines << tr("Year: %1").arg(rec->year.trimmed());
+                    if (!rec->genre.trimmed().isEmpty())  tagLines << tr("Category / Genre: %1").arg(rec->genre.trimmed());
+                    it->setToolTip(tr("%1\n%2\n%3\nDouble-click to preview")
+                        .arg(srcFi.fileName(), tagLines.join(QLatin1Char('\n')), FolderStudioEngine::formatBytes(sz)));
+                } else {
+                    it->setToolTip(tr("%1\n%2\nDouble-click to preview").arg(srcFi.fileName(), subtitle));
+                }
+
+                auto cacheIt = m_thumbCache.constFind(p);
+                if (cacheIt != m_thumbCache.constEnd() && !cacheIt.value().isNull()) {
+                    it->setData(WizardGalleryDelegate::kRoleThumb, cacheIt.value());
+                }
+                lw->addItem(it);
+            }
+            lw->setUpdatesEnabled(true);
+
+            cLay->addWidget(lw);
+            m_groupSections.append({secId, card, lw});
+        }
         m_groupedLayout->insertWidget(insertPos++, card);
-        m_groupSections.append({grp.id, card, lw});
     }
 
     reflowGroupedSectionHeights();
@@ -5175,6 +5867,10 @@ QString FolderOrganizeWizard::suggestedFolderNameForSelection(const QStringList 
     }
     if (m_photoGroupView == PhotoGroupView::Size) {
         return {};
+    }
+    if (m_photoGroupView == PhotoGroupView::Folder) {
+        if (primary->id == QLatin1String("dir:__root__")) return {};
+        return QFileInfo(primary->label).fileName();
     }
 
     QString cleanLoc = primary->topLocation;
@@ -5478,16 +6174,10 @@ void FolderOrganizeWizard::applyLocationToPhotos(const QStringList &paths, const
 {
     if (paths.isEmpty() || (finalCity.isEmpty() && finalLandmark.isEmpty())) return;
 
-    const QString displayLoc = !finalCity.isEmpty()
-        ? ((!finalCountry.isEmpty() && finalCountry.size() <= 3)
-            ? QStringLiteral("%1 (%2)").arg(finalCity, finalCountry.toUpper())
-            : finalCity)
-        : finalLandmark;
-
     // Write EXIF GPS + XMP City/Country/Location losslessly while preserving each photo's capture date and other fields
     int updated = 0;
     int skipped = 0;
-    QSet<QString> updatedSet;
+    QHash<QString, QString> updatedDisplayLoc;
 
     for (const QString &p : paths) {
         if (!ExifParser::isPhotoExifFormat(p)) {
@@ -5526,7 +6216,19 @@ void FolderOrganizeWizard::applyLocationToPhotos(const QStringList &paths, const
 
         if (ExifParser::writeMetadataLossless(p, meta)) {
             ++updated;
-            updatedSet.insert(p);
+            // Match FolderStudioEngine::scanCategoryFileRecords priority: keep City (CC) if present,
+            // falling back to specific landmark only when no City exists.
+            QString effectiveLoc;
+            const QString c = meta.city.trimmed();
+            const QString cc = meta.country.trimmed();
+            if (!c.isEmpty()) {
+                effectiveLoc = (!cc.isEmpty() && cc.size() <= 3)
+                    ? QStringLiteral("%1 (%2)").arg(c, cc.toUpper())
+                    : c;
+            } else if (!meta.location.trimmed().isEmpty()) {
+                effectiveLoc = meta.location.trimmed();
+            }
+            updatedDisplayLoc.insert(p, effectiveLoc);
         } else {
             ++skipped;
         }
@@ -5535,8 +6237,11 @@ void FolderOrganizeWizard::applyLocationToPhotos(const QStringList &paths, const
     if (updated > 0) {
         // Update in-memory records immediately so groups, cards, and Folder name suggestion refresh without rescanning
         for (WizardFileRecord &rec : m_categoryRecords) {
-            if (!updatedSet.contains(rec.path)) continue;
-            rec.location = displayLoc;
+            auto it = updatedDisplayLoc.constFind(rec.path);
+            if (it == updatedDisplayLoc.constEnd()) continue;
+            if (!it.value().isEmpty()) {
+                rec.location = it.value();
+            }
             if (hasSelectedGps) {
                 rec.hasGps = true;
                 rec.gpsLat = selectedLat;
@@ -5593,7 +6298,7 @@ void FolderOrganizeWizard::openChangeDateEventDialog(const QStringList &explicit
             if (ev.startDate.isValid()) datedEvents.append(ev);
         }
     } else {
-        const QSet<QString> workingSet(m_activeWorkingFiles.begin(), m_activeWorkingFiles.end());
+        const QSet<QString> workingSet = filteredWorkingFileSet();
         QVector<const WizardFileRecord *> dated;
         for (const WizardFileRecord &r : m_categoryRecords) {
             if (workingSet.contains(r.path) && r.date.isValid()) dated.append(&r);
@@ -5856,8 +6561,71 @@ bool FolderOrganizeWizard::eventFilter(QObject *watched, QEvent *event)
         }
     }
 
-    const bool dropSupportedView = (m_photoGroupView == PhotoGroupView::Events || m_photoGroupView == PhotoGroupView::Location);
-    if (m_activeCategory != RenameCategoryFilter::Images || m_isBusy || !dropSupportedView) {
+    if (m_isBusy || !isDropSupportedInCurrentView()) {
+        return QWidget::eventFilter(watched, event);
+    }
+
+    // 1. Accept direct drop onto left sidebar group items (m_groupsList) with live visual hover highlight
+    if (m_groupsList && watched == m_groupsList->viewport()) {
+        if (event->type() == QEvent::DragEnter) {
+            auto *de = static_cast<QDragEnterEvent *>(event);
+            if (de->mimeData() && de->mimeData()->hasFormat(QString::fromLatin1(kMimePhotoPaths))) {
+                // Always accept DragEnter for valid MIME so Qt keeps delivering DragMove as the cursor
+                // moves past "All ...", gaps, or the source group toward valid target items.
+                const QString fromGroup = QString::fromUtf8(de->mimeData()->data(QString::fromLatin1(kMimeSourceGroup)));
+                QListWidgetItem *hoverIt = m_groupsList->itemAt(de->position().toPoint());
+                const QString targetId = hoverIt ? hoverIt->data(Qt::UserRole).toString() : QString();
+                setSidebarDropHighlight((hoverIt && canDropOnGroup(targetId, fromGroup)) ? hoverIt : nullptr);
+                de->acceptProposedAction();
+                return true;
+            }
+            setSidebarDropHighlight(nullptr);
+            de->ignore();
+            return true;
+        }
+        if (event->type() == QEvent::DragMove) {
+            auto *de = static_cast<QDragMoveEvent *>(event);
+            if (de->mimeData() && de->mimeData()->hasFormat(QString::fromLatin1(kMimePhotoPaths))) {
+                const QString fromGroup = QString::fromUtf8(de->mimeData()->data(QString::fromLatin1(kMimeSourceGroup)));
+                QListWidgetItem *hoverIt = m_groupsList->itemAt(de->position().toPoint());
+                const QString targetId = hoverIt ? hoverIt->data(Qt::UserRole).toString() : QString();
+                if (hoverIt && canDropOnGroup(targetId, fromGroup)) {
+                    setSidebarDropHighlight(hoverIt);
+                    de->acceptProposedAction();
+                    return true;
+                }
+            }
+            setSidebarDropHighlight(nullptr);
+            de->ignore();
+            return true;
+        }
+        if (event->type() == QEvent::DragLeave) {
+            setSidebarDropHighlight(nullptr);
+            return true;
+        }
+        if (event->type() == QEvent::Drop) {
+            auto *de = static_cast<QDropEvent *>(event);
+            setSidebarDropHighlight(nullptr);
+            if (de->mimeData() && de->mimeData()->hasFormat(QString::fromLatin1(kMimePhotoPaths))) {
+                const QString fromGroup = QString::fromUtf8(de->mimeData()->data(QString::fromLatin1(kMimeSourceGroup)));
+                QListWidgetItem *dropIt = m_groupsList->itemAt(de->position().toPoint());
+                const QString targetId = dropIt ? dropIt->data(Qt::UserRole).toString() : QString();
+                if (dropIt && canDropOnGroup(targetId, fromGroup)) {
+                    const QString raw = QString::fromUtf8(de->mimeData()->data(QString::fromLatin1(kMimePhotoPaths)));
+                    const QStringList paths = raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+                    de->acceptProposedAction();
+                    if (!paths.isEmpty()) {
+                        // Defer modal confirmation until QDrag::exec() unwinds so the pointer grab is released cleanly
+                        QTimer::singleShot(0, this, [this, paths, targetId]() {
+                            handleGroupDrop(paths, targetId);
+                        });
+                    }
+                    return true;
+                }
+            }
+            de->ignore();
+            return true;
+        }
         return QWidget::eventFilter(watched, event);
     }
 
@@ -5876,7 +6644,7 @@ bool FolderOrganizeWizard::eventFilter(QObject *watched, QEvent *event)
         }
     }
 
-    // 1. Start drag directly from a photo thumbnail inside a group section
+    // 2. Start drag directly from a file thumbnail inside any group section
     if (srcList) {
         if (event->type() == QEvent::MouseButtonPress) {
             auto *me = static_cast<QMouseEvent *>(event);
@@ -5941,10 +6709,51 @@ bool FolderOrganizeWizard::eventFilter(QObject *watched, QEvent *event)
                 mime->setData(QString::fromLatin1(kMimeSourceGroup), fromGroup.toUtf8());
                 auto *drag = new QDrag(srcList);
                 drag->setMimeData(mime);
-                if (m_thumbCache.contains(dragPaths.first())) {
-                    drag->setPixmap(m_thumbCache.value(dragPaths.first()).scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+
+                // Build drag preview pixmap with optional multi-file count badge
+                QPixmap dragPix;
+                if (m_thumbCache.contains(dragPaths.first()) && !m_thumbCache.value(dragPaths.first()).isNull()) {
+                    dragPix = m_thumbCache.value(dragPaths.first()).scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                } else {
+                    dragPix = QPixmap(64, 48);
+                    dragPix.fill(Qt::transparent);
+                    QPainter dp(&dragPix);
+                    dp.setRenderHint(QPainter::Antialiasing, true);
+                    dp.setPen(QPen(QColor(56, 189, 248, 200), 1.5));
+                    dp.setBrush(QColor(15, 23, 42, 220));
+                    dp.drawRoundedRect(dragPix.rect().adjusted(1, 1, -1, -1), 8, 8);
+                    QFont df = font();
+                    df.setBold(true);
+                    df.setPixelSize(11);
+                    dp.setFont(df);
+                    dp.setPen(Qt::white);
+                    const QString ext = QFileInfo(dragPaths.first()).suffix().toUpper();
+                    dp.drawText(dragPix.rect(), Qt::AlignCenter, ext.isEmpty() ? QStringLiteral("FILE") : ext);
                 }
+                if (dragPaths.size() > 1) {
+                    const int pad = 10;
+                    QPixmap badged(dragPix.width() + pad, dragPix.height() + pad);
+                    badged.fill(Qt::transparent);
+                    QPainter bp(&badged);
+                    bp.setRenderHint(QPainter::Antialiasing, true);
+                    bp.drawPixmap(0, pad / 2, dragPix);
+                    const QString cntStr = QString::number(dragPaths.size());
+                    QFont bf = font();
+                    bf.setBold(true);
+                    bf.setPixelSize(11);
+                    bp.setFont(bf);
+                    const int bw = qMax(20, bp.fontMetrics().horizontalAdvance(cntStr) + 10);
+                    const QRect badgeR(badged.width() - bw - 1, 1, bw, 20);
+                    bp.setPen(QPen(Qt::white, 1.5));
+                    bp.setBrush(QColor(2, 132, 199));
+                    bp.drawRoundedRect(badgeR, 10, 10);
+                    bp.setPen(Qt::white);
+                    bp.drawText(badgeR, Qt::AlignCenter, cntStr);
+                    dragPix = badged;
+                }
+                drag->setPixmap(dragPix);
                 drag->exec(Qt::MoveAction);
+                setSidebarDropHighlight(nullptr);
                 return true;
             }
         } else if (event->type() == QEvent::MouseButtonRelease) {
@@ -5954,13 +6763,13 @@ bool FolderOrganizeWizard::eventFilter(QObject *watched, QEvent *event)
         }
     }
 
-    // 2. Accept direct drop onto ANY OTHER valid group card or its thumbnail area
-    if (!watchedGroupId.isEmpty() && watchedGroupId != QLatin1String("no_date") && watchedGroupId != QLatin1String("loc:__none__")) {
+    // 3. Accept direct drop onto ANY OTHER valid group card or its thumbnail area
+    if (!watchedGroupId.isEmpty()) {
         if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove) {
             auto *de = static_cast<QDragMoveEvent *>(event);
             if (de->mimeData() && de->mimeData()->hasFormat(QString::fromLatin1(kMimePhotoPaths))) {
                 const QString fromGroup = QString::fromUtf8(de->mimeData()->data(QString::fromLatin1(kMimeSourceGroup)));
-                if (fromGroup != watchedGroupId) {
+                if (canDropOnGroup(watchedGroupId, fromGroup)) {
                     de->acceptProposedAction();
                     return true;
                 }
@@ -5972,45 +6781,628 @@ bool FolderOrganizeWizard::eventFilter(QObject *watched, QEvent *event)
             auto *de = static_cast<QDropEvent *>(event);
             if (de->mimeData() && de->mimeData()->hasFormat(QString::fromLatin1(kMimePhotoPaths))) {
                 const QString fromGroup = QString::fromUtf8(de->mimeData()->data(QString::fromLatin1(kMimeSourceGroup)));
-                if (fromGroup == watchedGroupId) return true;
-                const QString raw = QString::fromUtf8(de->mimeData()->data(QString::fromLatin1(kMimePhotoPaths)));
-                const QStringList paths = raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-                for (const auto &ev : m_photoEvents) {
-                    if (ev.id != watchedGroupId) continue;
-                    bool hasEvGps = false;
-                    double evLat = 0.0, evLon = 0.0;
-                    const QSet<QString> evPaths(ev.paths.begin(), ev.paths.end());
-                    for (const WizardFileRecord &r : m_categoryRecords) {
-                        if (evPaths.contains(r.path) && r.hasGps) {
-                            hasEvGps = true;
-                            evLat = r.gpsLat;
-                            evLon = r.gpsLon;
-                            break;
-                        }
+                if (canDropOnGroup(watchedGroupId, fromGroup)) {
+                    const QString raw = QString::fromUtf8(de->mimeData()->data(QString::fromLatin1(kMimePhotoPaths)));
+                    const QStringList paths = raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+                    de->acceptProposedAction();
+                    if (!paths.isEmpty()) {
+                        QTimer::singleShot(0, this, [this, paths, watchedGroupId]() {
+                            handleGroupDrop(paths, watchedGroupId);
+                        });
                     }
-                    if (m_photoGroupView == PhotoGroupView::Events && ev.startDate.isValid()) {
-                        applyDateAndEventToPhotos(paths, ev.startDate, ev.topLocation, hasEvGps, evLat, evLon);
-                        de->acceptProposedAction();
-                        return true;
-                    }
-                    if (m_photoGroupView == PhotoGroupView::Location && !ev.topLocation.isEmpty()) {
-                        QString city = ev.topLocation.trimmed();
-                        QString country;
-                        const int paren = city.lastIndexOf(QLatin1String(" ("));
-                        if (paren > 0 && city.endsWith(QLatin1Char(')'))) {
-                            country = city.mid(paren + 2, city.size() - paren - 3).trimmed();
-                            city = city.left(paren).trimmed();
-                        }
-                        applyLocationToPhotos(paths, city, country, QString(), hasEvGps, evLat, evLon);
-                        de->acceptProposedAction();
-                        return true;
-                    }
+                    return true;
                 }
             }
+            de->ignore();
+            return true;
         }
     }
 
     return QWidget::eventFilter(watched, event);
+}
+
+namespace {
+QString normalizeTopLevelGroupId(const QString &groupId)
+{
+    const int pipe = groupId.indexOf(QLatin1Char('|'));
+    return (pipe >= 0) ? groupId.left(pipe) : groupId;
+}
+} // namespace
+
+bool FolderOrganizeWizard::isDropSupportedInCurrentView() const
+{
+    if (m_activeCategory == RenameCategoryFilter::Images) {
+        return m_photoGroupView == PhotoGroupView::Events
+            || m_photoGroupView == PhotoGroupView::Location
+            || m_photoGroupView == PhotoGroupView::Folder;
+    }
+    if (m_activeCategory == RenameCategoryFilter::Audio) {
+        return m_audioGroupView == AudioGroupView::Folder
+            || m_audioGroupView == AudioGroupView::AlbumsAndOther
+            || m_audioGroupView == AudioGroupView::Artist
+            || m_audioGroupView == AudioGroupView::Year;
+    }
+    if (m_activeCategory == RenameCategoryFilter::Video) {
+        return m_genericGroupView == GenericGroupView::Folder
+            || m_genericGroupView == GenericGroupView::Year
+            || m_genericGroupView == GenericGroupView::Primary;
+    }
+    if (usesGenericSidebarCategory()) {
+        return m_genericGroupView == GenericGroupView::Folder;
+    }
+    return false;
+}
+
+bool FolderOrganizeWizard::canDropOnGroup(const QString &targetGroupId, const QString &sourceGroupId) const
+{
+    if (!isDropSupportedInCurrentView()) return false;
+    const QString target = normalizeTopLevelGroupId(targetGroupId);
+    const QString source = normalizeTopLevelGroupId(sourceGroupId);
+    if (target.isEmpty() || target == source) return false;
+
+    if (m_activeCategory == RenameCategoryFilter::Images) {
+        if (target == QLatin1String("no_date") || target == QLatin1String("loc:__none__")) return false;
+        for (const auto &ev : m_photoEvents) {
+            if (ev.id != target) continue;
+            if (m_photoGroupView == PhotoGroupView::Events) return ev.startDate.isValid();
+            if (m_photoGroupView == PhotoGroupView::Location) return !ev.topLocation.isEmpty();
+            if (m_photoGroupView == PhotoGroupView::Folder) {
+                return ev.id == QLatin1String("dir:__root__") || ev.id.startsWith(QLatin1String("dir:"));
+            }
+        }
+        return false;
+    }
+
+    if (m_activeCategory == RenameCategoryFilter::Audio) {
+        if (target.endsWith(QLatin1String("__none__")) || target.startsWith(QLatin1String("noalb:"))) {
+            return false;
+        }
+        for (const auto &grp : m_audioGroups) {
+            if (grp.id != target) continue;
+            if (m_audioGroupView == AudioGroupView::Folder) return !grp.sourceFolder.isEmpty();
+            if (m_audioGroupView == AudioGroupView::AlbumsAndOther) return grp.id.startsWith(QLatin1String("alb:"));
+            if (m_audioGroupView == AudioGroupView::Artist) return grp.id.startsWith(QLatin1String("art:"));
+            if (m_audioGroupView == AudioGroupView::Year) return grp.id.startsWith(QLatin1String("yr:"));
+        }
+        return false;
+    }
+
+    if (usesGenericSidebarCategory()) {
+        if (target.endsWith(QLatin1String("__none__"))) return false;
+        for (const auto &grp : m_genericGroups) {
+            if (grp.id != target) continue;
+            if (m_genericGroupView == GenericGroupView::Folder) {
+                return grp.id == QLatin1String("dir:__root__") || grp.id.startsWith(QLatin1String("dir:"));
+            }
+            if (m_activeCategory == RenameCategoryFilter::Video) {
+                if (m_genericGroupView == GenericGroupView::Year) return grp.id.startsWith(QLatin1String("yr:"));
+                if (m_genericGroupView == GenericGroupView::Primary) return grp.id.startsWith(QLatin1String("ym:"));
+            }
+        }
+        return false;
+    }
+
+    return false;
+}
+
+void FolderOrganizeWizard::setSidebarDropHighlight(QListWidgetItem *item)
+{
+    m_dragHoverSidebarItem = item;
+    if (!m_sidebarDropOverlay || !m_groupsList) return;
+    if (!item) {
+        m_sidebarDropOverlay->hide();
+        return;
+    }
+    const QRect r = m_groupsList->visualItemRect(item).adjusted(0, 0, -2, -3);
+    if (r.isValid() && !r.isEmpty()) {
+        m_sidebarDropOverlay->setGeometry(r);
+        m_sidebarDropOverlay->raise();
+        m_sidebarDropOverlay->show();
+    } else {
+        m_sidebarDropOverlay->hide();
+    }
+}
+
+void FolderOrganizeWizard::handleGroupDrop(const QStringList &paths, const QString &targetGroupId)
+{
+    if (m_isBusy || paths.isEmpty() || !isDropSupportedInCurrentView()) return;
+    const QString target = normalizeTopLevelGroupId(targetGroupId);
+    if (target.isEmpty()) return;
+
+    // 1. Photos (Events / Location)
+    if (m_activeCategory == RenameCategoryFilter::Images) {
+        for (const auto &ev : m_photoEvents) {
+            if (ev.id != target) continue;
+            bool hasEvGps = false;
+            double evLat = 0.0, evLon = 0.0;
+            const QSet<QString> evPaths(ev.paths.begin(), ev.paths.end());
+            for (const WizardFileRecord &r : m_categoryRecords) {
+                if (evPaths.contains(r.path) && r.hasGps) {
+                    hasEvGps = true;
+                    evLat = r.gpsLat;
+                    evLon = r.gpsLon;
+                    break;
+                }
+            }
+            if (m_photoGroupView == PhotoGroupView::Events && ev.startDate.isValid()) {
+                QString cleanLabel = ev.label;
+                cleanLabel.replace(QLatin1Char('\n'), QStringLiteral(" • "));
+                const QString msg = tr("Change date / event for %n photo(s) to \"%1\"?", "", paths.size()).arg(cleanLabel);
+                if (!FramelessDialog::askConfirmation(this, tr("Change Photo Event"), msg)) return;
+                applyDateAndEventToPhotos(paths, ev.startDate, ev.topLocation, hasEvGps, evLat, evLon);
+                return;
+            }
+            if (m_photoGroupView == PhotoGroupView::Location && !ev.topLocation.isEmpty()) {
+                const QString msg = tr("Change location for %n photo(s) to \"%1\"?", "", paths.size()).arg(ev.topLocation);
+                if (!FramelessDialog::askConfirmation(this, tr("Change Photo Location"), msg)) return;
+                QString city = ev.topLocation.trimmed();
+                QString country;
+                const int paren = city.lastIndexOf(QLatin1String(" ("));
+                if (paren > 0 && city.endsWith(QLatin1Char(')'))) {
+                    country = city.mid(paren + 2, city.size() - paren - 3).trimmed();
+                    city = city.left(paren).trimmed();
+                }
+                applyLocationToPhotos(paths, city, country, QString(), hasEvGps, evLat, evLon);
+                return;
+            }
+            if (m_photoGroupView == PhotoGroupView::Folder) {
+                const QString destFolder = (ev.id == QLatin1String("dir:__root__"))
+                    ? m_currentFolder
+                    : QDir(m_currentFolder).filePath(ev.id.mid(4));
+                const QString msg = tr("Move %n file(s) into folder \"%1\"?", "", paths.size()).arg(ev.label);
+                if (!FramelessDialog::askConfirmation(this, tr("Move Files to Folder"), msg)) return;
+                moveFilesToFolderOnDrop(paths, destFolder, ev.label);
+                return;
+            }
+        }
+        return;
+    }
+
+    // 2. Audio (Folder / Album / Artist / Year)
+    if (m_activeCategory == RenameCategoryFilter::Audio) {
+        for (const auto &grp : m_audioGroups) {
+            if (grp.id != target) continue;
+            if (m_audioGroupView == AudioGroupView::Folder && !grp.sourceFolder.isEmpty()) {
+                const QString msg = tr("Move %n file(s) into folder \"%1\"?", "", paths.size()).arg(grp.label);
+                if (!FramelessDialog::askConfirmation(this, tr("Move Files to Folder"), msg)) return;
+                moveFilesToFolderOnDrop(paths, grp.sourceFolder, grp.label);
+                return;
+            }
+            if (m_audioGroupView == AudioGroupView::AlbumsAndOther && grp.id.startsWith(QLatin1String("alb:"))) {
+                const QString targetAlbum = !grp.album.trimmed().isEmpty() ? grp.album.trimmed() : grp.label.trimmed();
+                // Inherit albumArtist and year only if homogeneous across the target album's existing tracks
+                QSet<QString> artists, years;
+                const QSet<QString> grpSet(grp.paths.begin(), grp.paths.end());
+                for (const WizardFileRecord &r : m_categoryRecords) {
+                    if (!grpSet.contains(r.path)) continue;
+                    const QString aa = !r.albumArtist.trimmed().isEmpty() ? r.albumArtist.trimmed() : r.artist.trimmed();
+                    if (!aa.isEmpty()) artists.insert(aa);
+                    if (!r.year.trimmed().isEmpty()) years.insert(r.year.trimmed());
+                }
+                const QString homoArtist = (artists.size() == 1) ? *artists.constBegin() : QString();
+                const QString homoYear = (years.size() == 1) ? *years.constBegin() : QString();
+                const QString msg = tr("Set Album tag to \"%1\" for %n track(s)?", "", paths.size()).arg(targetAlbum);
+                if (!FramelessDialog::askConfirmation(this, tr("Change Album Tag"), msg)) return;
+                applyAudioTagOnDrop(paths, QStringLiteral("album"), targetAlbum, homoArtist, homoYear);
+                return;
+            }
+            if (m_audioGroupView == AudioGroupView::Artist && grp.id.startsWith(QLatin1String("art:"))) {
+                const QString targetArtist = grp.label.trimmed();
+                const QString msg = tr("Set Artist tag to \"%1\" for %n track(s)?", "", paths.size()).arg(targetArtist);
+                if (!FramelessDialog::askConfirmation(this, tr("Change Artist Tag"), msg)) return;
+                applyAudioTagOnDrop(paths, QStringLiteral("artist"), targetArtist);
+                return;
+            }
+            if (m_audioGroupView == AudioGroupView::Year && grp.id.startsWith(QLatin1String("yr:"))) {
+                const QString targetYear = grp.label.trimmed();
+                const QString msg = tr("Set Year tag to \"%1\" for %n track(s)?", "", paths.size()).arg(targetYear);
+                if (!FramelessDialog::askConfirmation(this, tr("Change Year Tag"), msg)) return;
+                applyAudioTagOnDrop(paths, QStringLiteral("year"), targetYear);
+                return;
+            }
+        }
+        return;
+    }
+
+    // 3. Generic categories (Documents / Video / Archives / Other)
+    if (usesGenericSidebarCategory()) {
+        for (const auto &grp : m_genericGroups) {
+            if (grp.id != target) continue;
+            if (m_genericGroupView == GenericGroupView::Folder) {
+                const QString destFolder = (grp.id == QLatin1String("dir:__root__"))
+                    ? m_currentFolder
+                    : QDir(m_currentFolder).filePath(grp.id.mid(4));
+                const QString msg = tr("Move %n file(s) into folder \"%1\"?", "", paths.size()).arg(grp.label);
+                if (!FramelessDialog::askConfirmation(this, tr("Move Files to Folder"), msg)) return;
+                moveFilesToFolderOnDrop(paths, destFolder, grp.label);
+                return;
+            }
+            if (m_activeCategory == RenameCategoryFilter::Video) {
+                if (m_genericGroupView == GenericGroupView::Year && grp.id.startsWith(QLatin1String("yr:"))) {
+                    const QString yrStr = grp.id.mid(3).trimmed();
+                    const int yr = yrStr.toInt();
+                    if (yr <= 0) return;
+                    const QString msg = tr("Set release year to \"%1\" for %n video(s)?\n\nThis will remux the video metadata using FFmpeg.", "", paths.size()).arg(yrStr);
+                    if (!FramelessDialog::askConfirmation(this, tr("Change Video Year"), msg)) return;
+                    applyVideoYearOnDrop(paths, yrStr, QDate(yr, 1, 1));
+                    return;
+                }
+                if (m_genericGroupView == GenericGroupView::Primary && grp.id.startsWith(QLatin1String("ym:"))) {
+                    const QString ymStr = grp.id.mid(3).trimmed();
+                    const QDate dt = QDate::fromString(ymStr + QStringLiteral("-01"), QStringLiteral("yyyy-MM-dd"));
+                    if (!dt.isValid()) return;
+                    const QString msg = tr("Set date to \"%1\" for %n video(s)?\n\nThis will remux the video metadata using FFmpeg.", "", paths.size()).arg(grp.label);
+                    if (!FramelessDialog::askConfirmation(this, tr("Change Video Date"), msg)) return;
+                    applyVideoYearOnDrop(paths, QString::number(dt.year()), dt);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+void FolderOrganizeWizard::moveFilesToFolderOnDrop(const QStringList &paths, const QString &destFolder, const QString &destLabel)
+{
+    if (paths.isEmpty() || destFolder.isEmpty()) return;
+
+    QDir destDir(destFolder);
+    if (!destDir.exists() && !QDir().mkpath(destFolder)) {
+        showThemedMessage(this, tr("Move Files Failed"),
+            tr("Could not create destination folder:\n%1").arg(destFolder), true);
+        return;
+    }
+
+    QString destCanon = QFileInfo(destFolder).canonicalFilePath();
+    if (destCanon.isEmpty()) destCanon = QDir::cleanPath(destFolder);
+
+    QHash<QString, QString> movedMap;
+    QStringList errors;
+
+    for (const QString &srcPath : paths) {
+        const QFileInfo srcFi(srcPath);
+        if (!srcFi.exists()) continue;
+
+        QString srcDirCanon = QFileInfo(srcFi.absolutePath()).canonicalFilePath();
+        if (srcDirCanon.isEmpty()) srcDirCanon = QDir::cleanPath(srcFi.absolutePath());
+        if (srcDirCanon == destCanon) continue;
+
+        // Pick a collision-safe filename inside destFolder
+        QString candidate = destDir.filePath(srcFi.fileName());
+        if (QFileInfo::exists(candidate)) {
+            const QString base = srcFi.completeBaseName();
+            const QString ext = srcFi.suffix();
+            for (int n = 1; n < 10000; ++n) {
+                const QString altName = ext.isEmpty()
+                    ? QStringLiteral("%1 (%2)").arg(base).arg(n)
+                    : QStringLiteral("%1 (%2).%3").arg(base).arg(n).arg(ext);
+                const QString altPath = destDir.filePath(altName);
+                if (!QFileInfo::exists(altPath)) {
+                    candidate = altPath;
+                    break;
+                }
+            }
+        }
+
+        bool ok = QFile::rename(srcPath, candidate);
+        if (!ok) {
+            if (QFile::copy(srcPath, candidate)) {
+                if (QFile::remove(srcPath)) {
+                    ok = true;
+                } else {
+                    QFile::remove(candidate);
+                }
+            }
+        }
+
+        if (ok) {
+            movedMap.insert(srcPath, candidate);
+        } else {
+            errors << srcFi.fileName();
+        }
+    }
+
+    if (movedMap.isEmpty()) {
+        if (!errors.isEmpty()) {
+            showThemedMessage(this, tr("Move Files Failed"),
+                tr("Could not move %1 file(s) to \"%2\":\n• %3")
+                    .arg(errors.size()).arg(destLabel, errors.mid(0, 8).join(QStringLiteral("\n• "))),
+                true);
+        }
+        return;
+    }
+
+    // Re-key all in-memory records, active working lists, inventory, and thumbnail cache
+    auto remapList = [&movedMap](QStringList &list) {
+        for (QString &p : list) {
+            auto it = movedMap.constFind(p);
+            if (it != movedMap.constEnd()) p = it.value();
+        }
+    };
+    remapList(m_activeWorkingFiles);
+    remapList(m_activeCategoryAllFiles);
+    remapList(m_activeSubcatFiles);
+    for (auto it = m_inventoryByCategory.begin(); it != m_inventoryByCategory.end(); ++it) {
+        remapList(it.value());
+    }
+    for (WizardFileRecord &rec : m_categoryRecords) {
+        auto it = movedMap.constFind(rec.path);
+        if (it != movedMap.constEnd()) {
+            rec.path = it.value();
+            const QFileInfo nfi(rec.path);
+            rec.parentDirPath = QDir::cleanPath(nfi.absolutePath());
+            rec.parentDirName = QFileInfo(rec.parentDirPath).fileName();
+        }
+    }
+    for (auto it = movedMap.constBegin(); it != movedMap.constEnd(); ++it) {
+        auto cacheIt = m_thumbCache.find(it.key());
+        if (cacheIt != m_thumbCache.end()) {
+            const QPixmap pix = cacheIt.value();
+            m_thumbCache.erase(cacheIt);
+            m_thumbCache.insert(it.value(), pix);
+        }
+    }
+
+    if (m_activeCategory == RenameCategoryFilter::Images) {
+        rebuildPhotoEvents();
+    } else if (m_activeCategory == RenameCategoryFilter::Audio) {
+        rebuildAudioGroups();
+    } else if (usesGenericSidebarCategory()) {
+        rebuildGenericGroups();
+    }
+    refreshGroupSavePreview();
+    if (m_onFolderModified) m_onFolderModified();
+
+    if (!errors.isEmpty()) {
+        showThemedMessage(this, tr("Move Completed with Warnings"),
+            tr("Moved %1 file(s) to \"%2\", but %3 failed:\n• %4")
+                .arg(movedMap.size()).arg(destLabel).arg(errors.size())
+                .arg(errors.mid(0, 8).join(QStringLiteral("\n• "))),
+            true);
+    }
+}
+
+void FolderOrganizeWizard::applyAudioTagOnDrop(const QStringList &paths, const QString &fieldKind,
+                                               const QString &primaryValue,
+                                               const QString &extraAlbumArtist,
+                                               const QString &extraYear)
+{
+    if (paths.isEmpty() || primaryValue.isEmpty()) return;
+
+    // Filter to actual audio files (skip non-audio extras if any)
+    QStringList audioPaths;
+    audioPaths.reserve(paths.size());
+    for (const QString &p : paths) {
+        if (FolderStudioEngine::isAudioExtension(QFileInfo(p).suffix().toLower())) {
+            audioPaths.append(p);
+        }
+    }
+    if (audioPaths.isEmpty()) return;
+
+    if (m_cancelFlag) m_cancelFlag->store(true, std::memory_order_relaxed);
+    m_cancelFlag = std::make_shared<std::atomic<bool>>(false);
+    auto cancel = m_cancelFlag;
+    auto alive = m_aliveFlag;
+    m_isBusy = true;
+    updatePlanSummary();
+    setWizardStatus(true, tr("Updating audio tags (0/%1)...").arg(audioPaths.size()));
+
+    FolderOrganizeWizard *rawSelf = this;
+    QThreadPool::globalInstance()->start([rawSelf, alive, cancel, audioPaths, fieldKind, primaryValue, extraAlbumArtist, extraYear]() {
+        QStringList updatedPaths;
+        QStringList errors;
+        const int total = audioPaths.size();
+
+        for (int idx = 0; idx < total; ++idx) {
+            if (!alive->load(std::memory_order_acquire) || cancel->load(std::memory_order_relaxed)) break;
+            const QString &p = audioPaths.at(idx);
+
+            if (QCoreApplication *app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(app, [rawSelf, alive, cancel, idx, total]() {
+                    if (!alive->load(std::memory_order_acquire) || cancel != rawSelf->m_cancelFlag) return;
+                    rawSelf->setWizardStatus(true, tr("Updating audio tags (%1/%2)...").arg(idx + 1).arg(total));
+                }, Qt::QueuedConnection);
+            }
+
+            AudioMetadata meta = AudioProcessor::readMetadata(p);
+            if (fieldKind == QLatin1String("album")) {
+                meta.album = primaryValue;
+                if (!extraAlbumArtist.isEmpty()) meta.albumArtist = extraAlbumArtist;
+                if (!extraYear.isEmpty()) meta.year = extraYear;
+            } else if (fieldKind == QLatin1String("artist")) {
+                meta.artist = primaryValue;
+                meta.albumArtist = primaryValue;
+            } else if (fieldKind == QLatin1String("year")) {
+                meta.year = primaryValue;
+            }
+
+            if (AudioProcessor::writeMetadata(p, meta)) {
+                updatedPaths.append(p);
+            } else {
+                errors << QFileInfo(p).fileName();
+            }
+        }
+
+        QVector<WizardFileRecord> rescanned;
+        if (!updatedPaths.isEmpty() && alive->load(std::memory_order_acquire) && !cancel->load(std::memory_order_relaxed)) {
+            rescanned = FolderStudioEngine::scanCategoryFileRecords(updatedPaths, RenameCategoryFilter::Audio, *cancel);
+        }
+
+        if (QCoreApplication *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(app, [rawSelf, alive, cancel, updatedPaths, errors, rescanned]() {
+                if (!alive->load(std::memory_order_acquire) || cancel != rawSelf->m_cancelFlag) return;
+                rawSelf->m_isBusy = false;
+                rawSelf->setWizardStatus(false, QString());
+                if (!rawSelf->m_pages || rawSelf->m_pages->currentIndex() != 1) return;
+
+                if (!updatedPaths.isEmpty()) {
+                    QHash<QString, WizardFileRecord> byPath;
+                    for (const WizardFileRecord &r : rescanned) byPath.insert(r.path, r);
+                    for (WizardFileRecord &r : rawSelf->m_categoryRecords) {
+                        auto it = byPath.constFind(r.path);
+                        if (it != byPath.constEnd()) r = it.value();
+                    }
+                    rawSelf->rebuildAudioGroups();
+                    rawSelf->refreshGroupSavePreview();
+                    if (rawSelf->m_onFolderModified) rawSelf->m_onFolderModified();
+                } else {
+                    rawSelf->updatePlanSummary();
+                }
+
+                if (!errors.isEmpty()) {
+                    showThemedMessage(rawSelf, tr("Audio Tagging Warnings"),
+                        tr("Updated %1 track(s), but %2 failed:\n• %3")
+                            .arg(updatedPaths.size()).arg(errors.size())
+                            .arg(errors.mid(0, 6).join(QStringLiteral("\n• "))),
+                        true);
+                }
+            }, Qt::QueuedConnection);
+        }
+    });
+}
+
+void FolderOrganizeWizard::applyVideoYearOnDrop(const QStringList &paths, const QString &targetYear, const QDate &targetDate)
+{
+    if (paths.isEmpty() || targetYear.isEmpty() || !targetDate.isValid()) return;
+
+    if (!AudioProcessor::isFfmpegAvailable()) {
+        showThemedMessage(this, tr("FFmpeg Required"),
+            tr("Writing video metadata requires FFmpeg.\n\nInstall it with your package manager:\n"
+               "• Debian/Ubuntu: sudo apt install ffmpeg\n"
+               "• Arch Linux: sudo pacman -S ffmpeg\n"
+               "• Fedora: sudo dnf install ffmpeg\n"
+               "• openSUSE: sudo zypper install ffmpeg"), true);
+        return;
+    }
+
+    if (m_cancelFlag) m_cancelFlag->store(true, std::memory_order_relaxed);
+    m_cancelFlag = std::make_shared<std::atomic<bool>>(false);
+    auto cancel = m_cancelFlag;
+    auto alive = m_aliveFlag;
+    m_isBusy = true;
+    if (m_btnEditVideoTags) m_btnEditVideoTags->setEnabled(false);
+    updatePlanSummary();
+    setWizardStatus(true, tr("Updating video date (0/%1)...").arg(paths.size()));
+
+    const QString metaDateStr = (m_genericGroupView == GenericGroupView::Primary)
+        ? targetDate.toString(QStringLiteral("yyyy-MM-dd"))
+        : targetYear;
+    const QString creationTimeStr = targetDate.toString(QStringLiteral("yyyy-MM-dd")) + QStringLiteral("T12:00:00Z");
+
+    FolderOrganizeWizard *rawSelf = this;
+    QThreadPool::globalInstance()->start([rawSelf, alive, cancel, paths, metaDateStr, creationTimeStr]() {
+        int updated = 0;
+        QStringList errors;
+        const int total = paths.size();
+
+        for (int idx = 0; idx < total; ++idx) {
+            if (!alive->load(std::memory_order_acquire) || cancel->load(std::memory_order_relaxed)) break;
+            const QString &srcPath = paths.at(idx);
+            const QFileInfo fi(srcPath);
+            if (!fi.exists()) continue;
+
+            if (QCoreApplication *app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(app, [rawSelf, alive, cancel, idx, total]() {
+                    if (!alive->load(std::memory_order_acquire) || cancel != rawSelf->m_cancelFlag) return;
+                    rawSelf->setWizardStatus(true, tr("Updating video date (%1/%2)...").arg(idx + 1).arg(total));
+                }, Qt::QueuedConnection);
+            }
+
+            const QDateTime origMtime = fi.lastModified();
+            const QString tmpPath = fi.absolutePath() + QStringLiteral("/.bubez_vdate_%1_%2.%3")
+                .arg(QCoreApplication::applicationPid()).arg(idx).arg(fi.suffix());
+
+            const QStringList args = {
+                QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("error"),
+                QStringLiteral("-i"), srcPath,
+                QStringLiteral("-map"), QStringLiteral("0"),
+                QStringLiteral("-c"), QStringLiteral("copy"),
+                QStringLiteral("-metadata"), QStringLiteral("date=%1").arg(metaDateStr),
+                QStringLiteral("-metadata"), QStringLiteral("creation_time=%1").arg(creationTimeStr),
+                tmpPath
+            };
+
+            QProcess proc;
+            proc.start(QStringLiteral("ffmpeg"), args);
+            bool finished = false;
+            bool aborted = false;
+            for (int waitMs = 0; waitMs < 30000; waitMs += 250) {
+                if (proc.waitForFinished(250)) { finished = true; break; }
+                if (!alive->load(std::memory_order_acquire) || cancel->load(std::memory_order_relaxed)) {
+                    aborted = true;
+                    break;
+                }
+            }
+            if (!finished) {
+                proc.kill();
+                proc.waitForFinished(1000);
+                QFile::remove(tmpPath);
+                if (aborted) break;
+                errors << tr("%1: %2").arg(fi.fileName(), tr("ffmpeg timed out"));
+                continue;
+            }
+            if (!alive->load(std::memory_order_acquire) || cancel->load(std::memory_order_relaxed)) {
+                QFile::remove(tmpPath);
+                break;
+            }
+
+            if (proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0 &&
+                QFileInfo::exists(tmpPath) && QFileInfo(tmpPath).size() > 0) {
+                if (origMtime.isValid()) {
+                    QFile tf(tmpPath);
+                    if (tf.open(QIODevice::ReadWrite)) {
+                        tf.setFileTime(origMtime, QFileDevice::FileModificationTime);
+                        tf.close();
+                    }
+                }
+                const QByteArray tmpEnc = QFile::encodeName(tmpPath);
+                const QByteArray srcEnc = QFile::encodeName(srcPath);
+                if (::rename(tmpEnc.constData(), srcEnc.constData()) == 0) {
+                    ++updated;
+                } else {
+                    QFile::remove(tmpPath);
+                    errors << tr("Could not replace %1").arg(fi.fileName());
+                }
+            } else {
+                QFile::remove(tmpPath);
+                const QString stderrStr = QString::fromUtf8(proc.readAllStandardError()).trimmed();
+                errors << tr("%1: %2").arg(fi.fileName(), stderrStr.isEmpty() ? tr("ffmpeg failed") : stderrStr.left(120));
+            }
+        }
+
+        QVector<WizardFileRecord> rescanned;
+        if (updated > 0 && alive->load(std::memory_order_acquire) && !cancel->load(std::memory_order_relaxed)) {
+            rescanned = FolderStudioEngine::scanCategoryFileRecords(paths, RenameCategoryFilter::Video, *cancel);
+        }
+
+        if (QCoreApplication *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(app, [rawSelf, alive, cancel, updated, errors, rescanned]() {
+                if (!alive->load(std::memory_order_acquire) || cancel != rawSelf->m_cancelFlag) return;
+                rawSelf->m_isBusy = false;
+                rawSelf->setWizardStatus(false, QString());
+                if (rawSelf->m_btnEditVideoTags) rawSelf->m_btnEditVideoTags->setEnabled(true);
+                if (!rawSelf->m_pages || rawSelf->m_pages->currentIndex() != 1) return;
+
+                if (updated > 0) {
+                    QHash<QString, WizardFileRecord> byPath;
+                    for (const WizardFileRecord &r : rescanned) byPath.insert(r.path, r);
+                    for (WizardFileRecord &r : rawSelf->m_categoryRecords) {
+                        auto it = byPath.constFind(r.path);
+                        if (it != byPath.constEnd()) r = it.value();
+                    }
+                    rawSelf->rebuildGenericGroups();
+                    rawSelf->refreshGroupSavePreview();
+                    if (rawSelf->m_onFolderModified) rawSelf->m_onFolderModified();
+                } else {
+                    rawSelf->updatePlanSummary();
+                }
+
+                if (!errors.isEmpty()) {
+                    showThemedMessage(rawSelf, tr("Video Tagging Warnings"),
+                        tr("Updated %1 video(s).\n\nErrors:\n%2").arg(updated).arg(errors.mid(0, 6).join(QLatin1Char('\n'))), true);
+                }
+            }, Qt::QueuedConnection);
+        }
+    });
 }
 
 void FolderOrganizeWizard::trashWorkingFiles(const QStringList &paths)
@@ -7354,15 +8746,22 @@ void FolderOrganizeWizard::openVideoTagDialog(const QStringList &explicitPaths)
     const QString origArtist = activeRec ? activeRec->artist.trimmed() : QString();
     const QString origGenre  = activeRec ? activeRec->genre.trimmed()  : QString();
 
-    const QString newTitle  = dlg.titleValue();
-    const QString newYear   = dlg.yearValue();
-    const QString newArtist = dlg.artistValue();
-    const QString newGenre  = dlg.genreValue();
+    const QString newTitle    = dlg.titleValue();
+    const QString newYear     = dlg.yearValue();
+    const QString newArtist   = dlg.artistValue();
+    const QString newCast     = dlg.castValue();
+    const QString newGenre    = dlg.genreValue();
+    const QString newSynopsis = dlg.synopsisValue();
+    const bool wantPoster     = dlg.embedPoster() && !dlg.posterPixmap().isNull();
+    // Convert QPixmap to QImage on GUI thread before handing off to QThreadPool
+    const QImage posterImage  = wantPoster ? dlg.posterPixmap().toImage() : QImage();
+
     const bool clearTitle = newTitle.isEmpty() && !origTitle.isEmpty();
     const bool clearYear = newYear.isEmpty() && !origYear.isEmpty();
     const bool clearArtist = newArtist.isEmpty() && !origArtist.isEmpty();
     const bool clearGenre = newGenre.isEmpty() && !origGenre.isEmpty();
-    if (newTitle.isEmpty() && newYear.isEmpty() && newArtist.isEmpty() && newGenre.isEmpty() &&
+    if (newTitle.isEmpty() && newYear.isEmpty() && newArtist.isEmpty() && newCast.isEmpty() &&
+        newGenre.isEmpty() && newSynopsis.isEmpty() && !wantPoster &&
         !clearTitle && !clearYear && !clearArtist && !clearGenre) {
         return;
     }
@@ -7387,11 +8786,22 @@ void FolderOrganizeWizard::openVideoTagDialog(const QStringList &explicitPaths)
     setWizardStatus(true, tr("Updating video tags (0/%1)...").arg(targets.size()));
 
     FolderOrganizeWizard *rawSelf = this;
-    QThreadPool::globalInstance()->start([rawSelf, alive, cancel, targets, newTitle, newYear, newArtist, newGenre,
+    QThreadPool::globalInstance()->start([rawSelf, alive, cancel, targets, newTitle, newYear, newArtist, newCast,
+                                          newGenre, newSynopsis, posterImage,
                                           clearTitle, clearYear, clearArtist, clearGenre]() {
         int updated = 0;
         QStringList errors;
         const int total = targets.size();
+
+        QString tempPosterPath;
+        if (!posterImage.isNull()) {
+            tempPosterPath = QDir::tempPath() + QStringLiteral("/.bubez_vposter_%1.jpg")
+                .arg(QCoreApplication::applicationPid());
+            if (!posterImage.save(tempPosterPath, "JPG", 90)) {
+                tempPosterPath.clear();
+            }
+        }
+
         for (int idx = 0; idx < total; ++idx) {
             if (!alive->load(std::memory_order_acquire) || cancel->load(std::memory_order_relaxed)) break;
             const QString &srcPath = targets.at(idx);
@@ -7406,19 +8816,43 @@ void FolderOrganizeWizard::openVideoTagDialog(const QStringList &explicitPaths)
             }
 
             const QDateTime origMtime = fi.lastModified();
+            const QString ext = fi.suffix().toLower();
             const QString tmpPath = fi.absolutePath() + QStringLiteral("/.bubez_vtag_%1_%2.%3")
                 .arg(QCoreApplication::applicationPid()).arg(idx).arg(fi.suffix());
 
             QStringList args = {
                 QStringLiteral("-y"), QStringLiteral("-v"), QStringLiteral("error"),
-                QStringLiteral("-i"), srcPath,
-                QStringLiteral("-map"), QStringLiteral("0"),
-                QStringLiteral("-c"), QStringLiteral("copy")
+                QStringLiteral("-i"), srcPath
             };
+            const bool attachPoster = !tempPosterPath.isEmpty() && VideoTagDialog::supportsEmbeddedPoster(srcPath);
+            if (attachPoster && ext == QStringLiteral("mkv")) {
+                args << QStringLiteral("-map") << QStringLiteral("0")
+                     << QStringLiteral("-c") << QStringLiteral("copy")
+                     << QStringLiteral("-attach") << tempPosterPath
+                     << QStringLiteral("-metadata:s:t") << QStringLiteral("mimetype=image/jpeg")
+                     << QStringLiteral("-metadata:s:t") << QStringLiteral("filename=cover.jpg");
+            } else if (attachPoster) {
+                // Map primary video + optional audio/subtitles + new poster so stale cover art is cleanly replaced
+                args << QStringLiteral("-i") << tempPosterPath
+                     << QStringLiteral("-map") << QStringLiteral("0:v:0")
+                     << QStringLiteral("-map") << QStringLiteral("0:a?")
+                     << QStringLiteral("-map") << QStringLiteral("0:s?")
+                     << QStringLiteral("-map") << QStringLiteral("1:v:0")
+                     << QStringLiteral("-c") << QStringLiteral("copy")
+                     << QStringLiteral("-disposition:v:1") << QStringLiteral("attached_pic");
+            } else {
+                args << QStringLiteral("-map") << QStringLiteral("0")
+                     << QStringLiteral("-c") << QStringLiteral("copy");
+            }
             if (!newTitle.isEmpty() || clearTitle)   args << QStringLiteral("-metadata") << QStringLiteral("title=%1").arg(newTitle);
             if (!newYear.isEmpty() || clearYear)     args << QStringLiteral("-metadata") << QStringLiteral("date=%1").arg(newYear);
             if (!newArtist.isEmpty() || clearArtist) args << QStringLiteral("-metadata") << QStringLiteral("artist=%1").arg(newArtist);
+            if (!newCast.isEmpty())                  args << QStringLiteral("-metadata") << QStringLiteral("performer=%1").arg(newCast);
             if (!newGenre.isEmpty() || clearGenre)   args << QStringLiteral("-metadata") << QStringLiteral("genre=%1").arg(newGenre);
+            if (!newSynopsis.isEmpty()) {
+                args << QStringLiteral("-metadata") << QStringLiteral("description=%1").arg(newSynopsis);
+                args << QStringLiteral("-metadata") << QStringLiteral("comment=%1").arg(newSynopsis);
+            }
             args << tmpPath;
 
             QProcess proc;
@@ -7471,6 +8905,10 @@ void FolderOrganizeWizard::openVideoTagDialog(const QStringList &explicitPaths)
                 const QString stderrStr = QString::fromUtf8(proc.readAllStandardError()).trimmed();
                 errors << tr("%1: %2").arg(fi.fileName(), stderrStr.isEmpty() ? tr("ffmpeg failed") : stderrStr.left(120));
             }
+        }
+
+        if (!tempPosterPath.isEmpty()) {
+            QFile::remove(tempPosterPath);
         }
 
         QVector<WizardFileRecord> rescanned;
@@ -8346,6 +9784,7 @@ void FolderOrganizeWizard::populateWizardDuplicatesTable(const QList<DuplicateGr
         if (m_dupGallery) {
             m_dupGallery->setGroups({}, tr("✓ No duplicates found in these %1 file(s)!").arg(m_activeWorkingFiles.size()));
         }
+        if (m_btnDupSelectRec) m_btnDupSelectRec->setVisible(false);
         m_btnDupTrash->setVisible(false);
         if (m_pages && m_pages->currentIndex() == 3) {
             setWizardStatus(false, tr("No duplicates found."));
@@ -8357,8 +9796,16 @@ void FolderOrganizeWizard::populateWizardDuplicatesTable(const QList<DuplicateGr
         m_dupGallery->setBaseFolder(m_currentFolder);
         m_dupGallery->setGroups(groups, QString(), m_activeCategory == RenameCategoryFilter::Audio);
     }
+    if (m_btnDupSelectRec) {
+        m_btnDupSelectRec->setVisible(true);
+        m_btnDupSelectRec->setEnabled(!m_isBusy);
+    }
     m_btnDupTrash->setVisible(true);
-    m_btnDupTrash->setEnabled(m_dupGallery && m_dupGallery->checkedCount() > 0);
+    const int dupCnt = m_dupGallery ? m_dupGallery->checkedCount() : 0;
+    m_btnDupTrash->setEnabled(dupCnt > 0);
+    m_btnDupTrash->setText(dupCnt > 0
+        ? tr("Trash Checked (%1)").arg(dupCnt)
+        : tr("Trash Checked Duplicates"));
     if (m_pages && m_pages->currentIndex() == 3) {
         setWizardStatus(false, tr("Found %1 duplicate group(s). Checked copies go to Trash (double-click to preview).").arg(groups.size()));
     }

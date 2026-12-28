@@ -32,6 +32,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <thread>
 #include <vector>
 #include <QMutex>
@@ -183,7 +184,13 @@ const QSet<QString> &studioVideoExts()
     static const QSet<QString> s = {
         QStringLiteral("mp4"), QStringLiteral("mkv"), QStringLiteral("avi"), QStringLiteral("mov"),
         QStringLiteral("webm"), QStringLiteral("wmv"), QStringLiteral("flv"), QStringLiteral("m4v"),
-        QStringLiteral("mpg"), QStringLiteral("mpeg"), QStringLiteral("3gp")
+        QStringLiteral("mpg"), QStringLiteral("mpeg"), QStringLiteral("m2v"), QStringLiteral("3gp"),
+        QStringLiteral("3g2"), QStringLiteral("ts"), QStringLiteral("m2ts"), QStringLiteral("mts"),
+        QStringLiteral("m2t"), QStringLiteral("vob"), QStringLiteral("ogv"), QStringLiteral("rm"),
+        QStringLiteral("rmvb"), QStringLiteral("asf"), QStringLiteral("divx"), QStringLiteral("f4v"),
+        QStringLiteral("wtv"), QStringLiteral("dvr-ms"), QStringLiteral("mxf"), QStringLiteral("dv"),
+        QStringLiteral("mod"), QStringLiteral("tod"), QStringLiteral("h264"), QStringLiteral("h265"),
+        QStringLiteral("hevc"), QStringLiteral("av1")
     };
     return s;
 }
@@ -1292,16 +1299,35 @@ QByteArray computeFullHash(const QString &path, qint64 fileSize, const std::atom
     return h.result();
 }
 
-// Computes a 64-bit difference hash (dHash) on a 9x8 grayscale thumbnail for visual similarity
+// Computes a 128-bit visual fingerprint (64-bit horizontal + 64-bit vertical dHash),
+// 4-quadrant color means, center-weighted anti-noise focus sharpness, exposure/dynamic-range metrics,
+// and EXIF/timestamp metadata for accurate Same-Photo vs Similar-Shot classification and ranking.
 struct ImageSignature {
-    quint64 dhash = 0;
+    quint64 dhashH = 0;
+    quint64 dhashV = 0;
     quint8 avgR = 0;
     quint8 avgG = 0;
     quint8 avgB = 0;
+    quint8 quadR[4] = {0, 0, 0, 0};
+    quint8 quadG[4] = {0, 0, 0, 0};
+    quint8 quadB[4] = {0, 0, 0, 0};
+    quint8 luma16[256] = {0};      ///< 16x16 downsampled luminance grid for structural & edge-gradient NCC
+    quint8 rgb8[192] = {0};        ///< 8x8x3 RGB grid for Stage-2 fine spatial color verification (<96% slider)
+    double colorfulness = 0.0;     ///< Mean normalized RGB chroma spread (0..1); higher = richer, less washed-out
+    double wbTempBias = 0.0;       ///< Signed mean (R - B) warmth indicator for WB-bracketing detection
+    double subjectHighlightCoolCast = 0.0; ///< Unnatural blue/cyan cast in bright subject pixels (lower 75% frame)
     int width = 0;
     int height = 0;
-    double sharpness = 0.0;
+    double sharpness = 0.0;        ///< Center-weighted noise-filtered Laplacian variance
+    double clipHighRatio = 0.0;    ///< Fraction of blown-out highlight pixels (luma > 250)
+    double clipLowRatio = 0.0;     ///< Fraction of crushed shadow pixels (luma < 8)
+    double dynamicRange = 0.0;     ///< Normalized P95 - P05 luminance spread (0..1)
     bool hasExif = false;
+    int metadataRichness = 0;      ///< 0..4 authenticity score (+2 camera EXIF, +1 GPS, +1 location/description)
+    QString exifDateSec;           ///< Normalized DateTimeOriginal to the second (yyyy:MM:dd HH:mm:ss)
+    QString exifCameraKey;         ///< Lowercase camera make/model identifier
+    int isoSpeed = 0;
+    qint64 oldestEpochSec = 0;     ///< Oldest filesystem timestamp (birthTime vs lastModified)
     bool valid = false;
 };
 
@@ -1315,7 +1341,7 @@ ImageSignature analyzeImage(const QString &path)
         sig.width = origSz.width();
         sig.height = origSz.height();
     }
-    // Decode a fast 160x160 working copy for sharpness + dHash without eating RAM
+    // Decode a fast 160x160 working copy for sharpness, exposure, and 128-bit dHash without eating RAM
     if (origSz.isValid() && origSz.width() > 0 && origSz.height() > 0) {
         reader.setScaledSize(origSz.scaled(160, 160, Qt::KeepAspectRatio));
     }
@@ -1327,62 +1353,199 @@ ImageSignature analyzeImage(const QString &path)
         sig.height = img.height();
     }
 
-    // 1. Compact RGB mean for color-coherence guard against false dHash matches
+    // 1. Global + 4-quadrant RGB means for strong color-coherence guard against false matches
     QImage rgb = img.convertToFormat(QImage::Format_RGB32);
+    const int rw = rgb.width();
+    const int rh = rgb.height();
+    const int halfW = qMax(1, rw / 2);
+    const int halfH = qMax(1, rh / 2);
     qint64 sumR = 0, sumG = 0, sumB = 0;
-    const int totalPx = qMax(1, rgb.width() * rgb.height());
-    for (int y = 0; y < rgb.height(); ++y) {
+    qint64 qSumR[4] = {0, 0, 0, 0}, qSumG[4] = {0, 0, 0, 0}, qSumB[4] = {0, 0, 0, 0};
+    int qCnt[4] = {0, 0, 0, 0};
+    double chromaSum = 0.0;
+    double coolHiSum = 0.0;
+    int coolHiCnt = 0;
+    const int skyCutoffY = rh / 4; // Skip top 25% so open blue sky outdoors is never penalized
+    const int totalPx = qMax(1, rw * rh);
+    for (int y = 0; y < rh; ++y) {
         const QRgb *line = reinterpret_cast<const QRgb *>(rgb.constScanLine(y));
-        for (int x = 0; x < rgb.width(); ++x) {
-            sumR += qRed(line[x]);
-            sumG += qGreen(line[x]);
-            sumB += qBlue(line[x]);
+        const int qy = (y >= halfH) ? 2 : 0;
+        const bool inSubjectY = (y >= skyCutoffY);
+        for (int x = 0; x < rw; ++x) {
+            const int r = qRed(line[x]);
+            const int g = qGreen(line[x]);
+            const int b = qBlue(line[x]);
+            sumR += r;
+            sumG += g;
+            sumB += b;
+            const int maxC = qMax(r, qMax(g, b));
+            const int minC = qMin(r, qMin(g, b));
+            chromaSum += double(maxC - minC) / 255.0;
+            if (inSubjectY) {
+                const int luma = (299 * r + 587 * g + 114 * b) / 1000;
+                if (luma >= 140) {
+                    ++coolHiCnt;
+                    if (b > r) {
+                        coolHiSum += double(b - r) / 255.0;
+                    }
+                }
+            }
+            const int qi = qy + ((x >= halfW) ? 1 : 0);
+            qSumR[qi] += r;
+            qSumG[qi] += g;
+            qSumB[qi] += b;
+            ++qCnt[qi];
         }
     }
     sig.avgR = static_cast<quint8>(sumR / totalPx);
     sig.avgG = static_cast<quint8>(sumG / totalPx);
     sig.avgB = static_cast<quint8>(sumB / totalPx);
+    sig.colorfulness = chromaSum / totalPx;
+    sig.wbTempBias = double(sumR - sumB) / totalPx;
+    sig.subjectHighlightCoolCast = (coolHiCnt > 10) ? (coolHiSum / coolHiCnt) : 0.0;
+    for (int qi = 0; qi < 4; ++qi) {
+        const int c = qMax(1, qCnt[qi]);
+        sig.quadR[qi] = static_cast<quint8>(qSumR[qi] / c);
+        sig.quadG[qi] = static_cast<quint8>(qSumG[qi] / c);
+        sig.quadB[qi] = static_cast<quint8>(qSumB[qi] / c);
+    }
 
-    // 2. Focus / Sharpness via discrete 4-neighbor Laplacian variance on grayscale copy
+    // 8x8 RGB grid for Stage-2 localized spatial color verification at lower similarity thresholds
+    {
+        QImage tiny8 = rgb.scaled(8, 8, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        int idx = 0;
+        for (int y = 0; y < 8; ++y) {
+            const QRgb *line = reinterpret_cast<const QRgb *>(tiny8.constScanLine(y));
+            for (int x = 0; x < 8; ++x) {
+                sig.rgb8[idx++] = static_cast<quint8>(qRed(line[x]));
+                sig.rgb8[idx++] = static_cast<quint8>(qGreen(line[x]));
+                sig.rgb8[idx++] = static_cast<quint8>(qBlue(line[x]));
+            }
+        }
+    }
+
+    // 2. Exposure histogram + Center-weighted noise-filtered Laplacian sharpness (70% subject center + 30% outer)
     QImage gray = img.convertToFormat(QImage::Format_Grayscale8);
-    if (gray.width() >= 4 && gray.height() >= 4) {
-        double sum = 0.0;
-        double sumSq = 0.0;
-        int count = 0;
-        for (int y = 1; y < gray.height() - 1; ++y) {
+    const int gw = gray.width();
+    const int gh = gray.height();
+    int hist[256] = {0};
+    int clipHigh = 0;
+    int clipLow = 0;
+    for (int y = 0; y < gh; ++y) {
+        const uchar *row = gray.constScanLine(y);
+        for (int x = 0; x < gw; ++x) {
+            const uchar v = row[x];
+            ++hist[v];
+            if (v > 250) ++clipHigh;
+            else if (v < 8) ++clipLow;
+        }
+    }
+    const int gPx = qMax(1, gw * gh);
+    sig.clipHighRatio = double(clipHigh) / gPx;
+    sig.clipLowRatio = double(clipLow) / gPx;
+    int cum = 0, p05 = 0, p95 = 255;
+    const int t05 = gPx / 20;
+    const int t95 = (gPx * 19) / 20;
+    bool got05 = false;
+    for (int v = 0; v < 256; ++v) {
+        cum += hist[v];
+        if (!got05 && cum >= t05) { p05 = v; got05 = true; }
+        if (cum >= t95) { p95 = v; break; }
+    }
+    sig.dynamicRange = double(qMax(0, p95 - p05)) / 255.0;
+
+    if (gw >= 4 && gh >= 4) {
+        const int cx0 = gw / 4, cx1 = (gw * 3) / 4;
+        const int cy0 = gh / 4, cy1 = (gh * 3) / 4;
+        double cSum = 0.0, cSumSq = 0.0;
+        double oSum = 0.0, oSumSq = 0.0;
+        int cCount = 0, oCount = 0;
+        for (int y = 1; y < gh - 1; ++y) {
             const uchar *prev = gray.constScanLine(y - 1);
             const uchar *curr = gray.constScanLine(y);
             const uchar *next = gray.constScanLine(y + 1);
-            for (int x = 1; x < gray.width() - 1; ++x) {
-                const double lap = -4.0 * curr[x] + prev[x] + next[x] + curr[x - 1] + curr[x + 1];
-                sum += lap;
-                sumSq += lap * lap;
-                ++count;
+            const bool inCenterY = (y >= cy0 && y < cy1);
+            for (int x = 1; x < gw - 1; ++x) {
+                double lap = -4.0 * curr[x] + prev[x] + next[x] + curr[x - 1] + curr[x + 1];
+                // Suppress tiny high-ISO grain fluctuations so noise is not mistaken for focus sharpness
+                if (qAbs(lap) < 8.0) lap = 0.0;
+                if (inCenterY && x >= cx0 && x < cx1) {
+                    cSum += lap;
+                    cSumSq += lap * lap;
+                    ++cCount;
+                } else {
+                    oSum += lap;
+                    oSumSq += lap * lap;
+                    ++oCount;
+                }
             }
         }
-        if (count > 0) {
-            const double mean = sum / count;
-            sig.sharpness = qMax(0.0, (sumSq / count) - mean * mean);
+        const double cVar = (cCount > 0) ? qMax(0.0, (cSumSq / cCount) - (cSum / cCount) * (cSum / cCount)) : 0.0;
+        const double oVar = (oCount > 0) ? qMax(0.0, (oSumSq / oCount) - (oSum / oCount) * (oSum / oCount)) : 0.0;
+        sig.sharpness = (cCount > 0 && oCount > 0) ? (0.70 * cVar + 0.30 * oVar) : qMax(cVar, oVar);
+    }
+
+    // 3. 128-bit perceptual fingerprint: 9x8 horizontal dHash (64 bits) + 8x9 vertical dHash (64 bits)
+    {
+        QImage tinyH = gray.scaled(9, 8, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        quint64 hashH = 0;
+        int bit = 0;
+        for (int y = 0; y < 8; ++y) {
+            const uchar *row = tinyH.constScanLine(y);
+            for (int x = 0; x < 8; ++x) {
+                if (row[x] > row[x + 1]) hashH |= (1ULL << bit);
+                ++bit;
+            }
+        }
+        sig.dhashH = hashH;
+
+        QImage tinyV = gray.scaled(8, 9, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        quint64 hashV = 0;
+        bit = 0;
+        for (int y = 0; y < 8; ++y) {
+            const uchar *row0 = tinyV.constScanLine(y);
+            const uchar *row1 = tinyV.constScanLine(y + 1);
+            for (int x = 0; x < 8; ++x) {
+                if (row0[x] > row1[x]) hashV |= (1ULL << bit);
+                ++bit;
+            }
+        }
+        sig.dhashV = hashV;
+
+        // 16x16 downsampled luminance grid for fast exposure-invariant structural NCC check
+        QImage tiny16 = gray.scaled(16, 16, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        for (int y = 0; y < 16; ++y) {
+            const uchar *row = tiny16.constScanLine(y);
+            std::memcpy(sig.luma16 + (y * 16), row, 16);
         }
     }
 
-    // 3. 9x8 dHash (64 bits: compare horizontal adjacent luminance)
-    QImage tiny = gray.scaled(9, 8, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    quint64 hash = 0;
-    int bit = 0;
-    for (int y = 0; y < 8; ++y) {
-        const uchar *row = tiny.constScanLine(y);
-        for (int x = 0; x < 8; ++x) {
-            if (row[x] > row[x + 1]) {
-                hash |= (1ULL << bit);
-            }
-            ++bit;
-        }
-    }
-    sig.dhash = hash;
-
+    // 4. Rich EXIF/XMP metadata & oldest filesystem timestamp
     const ExifData exif = ExifParser::parseFile(path);
-    sig.hasExif = exif.hasExif && (!exif.model.isEmpty() || !exif.dateTimeOriginal.isEmpty());
+    const bool hasCameraExif = exif.hasExif && (!exif.model.trimmed().isEmpty() || !exif.dateTimeOriginal.trimmed().isEmpty());
+    sig.hasExif = hasCameraExif;
+    int richness = 0;
+    if (hasCameraExif) richness += 2;
+    if (exif.gps.hasGps) richness += 1;
+    if (!exif.city.trimmed().isEmpty() || !exif.location.trimmed().isEmpty() || !exif.description.trimmed().isEmpty()) {
+        richness += 1;
+    }
+    sig.metadataRichness = richness;
+    if (exif.dateTimeOriginal.size() >= 19) {
+        QString dt = exif.dateTimeOriginal.left(19);
+        dt.replace(QLatin1Char('-'), QLatin1Char(':'));
+        sig.exifDateSec = dt;
+    }
+    sig.exifCameraKey = (exif.make.trimmed() + QLatin1Char(' ') + exif.model.trimmed()).trimmed().toLower();
+    sig.isoSpeed = exif.isoSpeed;
+
+    const QFileInfo fi(path);
+    const QDateTime bt = fi.birthTime();
+    const QDateTime mt = fi.lastModified();
+    QDateTime oldest = mt;
+    if (bt.isValid() && (!oldest.isValid() || bt < oldest)) oldest = bt;
+    if (oldest.isValid()) sig.oldestEpochSec = oldest.toSecsSinceEpoch();
+
     sig.valid = true;
     return sig;
 }
@@ -1396,6 +1559,528 @@ int hammingDistance64(quint64 a, quint64 b)
         ++dist;
     }
     return dist;
+}
+
+int imageMaxQuadColorDiff(const ImageSignature &a, const ImageSignature &b)
+{
+    int worst = 0;
+    for (int qi = 0; qi < 4; ++qi) {
+        const int d = qAbs(int(a.quadR[qi]) - int(b.quadR[qi]))
+                    + qAbs(int(a.quadG[qi]) - int(b.quadG[qi]))
+                    + qAbs(int(a.quadB[qi]) - int(b.quadB[qi]));
+        if (d > worst) worst = d;
+    }
+    return worst;
+}
+
+/**
+ * @brief Computes exposure-invariant Pearson normalized cross-correlation (NCC) in [-1, 1]
+ *        over the 16x16 luminance grids of two images.
+ *
+ * Unlike coarse 9x8 dHash gradients, 16x16 NCC rejects unrelated landscapes that merely share
+ * a bright sky over a darker horizon while staying tolerant to small auto-exposure shifts
+ * between genuine burst shots.
+ */
+double imageLumaNcc16(const ImageSignature &a, const ImageSignature &b)
+{
+    double sumA = 0.0, sumB = 0.0;
+    for (int i = 0; i < 256; ++i) {
+        sumA += a.luma16[i];
+        sumB += b.luma16[i];
+    }
+    const double meanA = sumA / 256.0;
+    const double meanB = sumB / 256.0;
+    double num = 0.0, varA = 0.0, varB = 0.0;
+    for (int i = 0; i < 256; ++i) {
+        const double da = double(a.luma16[i]) - meanA;
+        const double db = double(b.luma16[i]) - meanB;
+        num += da * db;
+        varA += da * da;
+        varB += db * db;
+    }
+    // Both frames are nearly flat solid colors: compare average luminance directly
+    if (varA < 256.0 * 4.0 && varB < 256.0 * 4.0) {
+        return (qAbs(meanA - meanB) <= 12.0) ? 1.0 : 0.0;
+    }
+    if (varA < 256.0 * 4.0 || varB < 256.0 * 4.0) {
+        return 0.0;
+    }
+    return num / std::sqrt(varA * varB);
+}
+
+/**
+ * @brief Computes Pearson NCC over the horizontal and vertical edge gradients (480 samples)
+ *        of the 16x16 luminance grids.
+ *
+ * Unlike raw luminance NCC, edge-gradient NCC strongly rejects unrelated scenes that merely
+ * share a similar brightness blob layout (e.g. a white cup on a dark desk vs white towels on
+ * a dark bed) while staying above 0.85 on genuine handheld bursts.
+ */
+double imageEdgeGradNcc16(const ImageSignature &a, const ImageSignature &b)
+{
+    double ga[480];
+    double gb[480];
+    int n = 0;
+    for (int y = 0; y < 16; ++y) {
+        const int row = y * 16;
+        for (int x = 0; x < 15; ++x) {
+            ga[n] = double(a.luma16[row + x + 1]) - double(a.luma16[row + x]);
+            gb[n] = double(b.luma16[row + x + 1]) - double(b.luma16[row + x]);
+            ++n;
+        }
+    }
+    for (int y = 0; y < 15; ++y) {
+        const int row0 = y * 16;
+        const int row1 = (y + 1) * 16;
+        for (int x = 0; x < 16; ++x) {
+            ga[n] = double(a.luma16[row1 + x]) - double(a.luma16[row0 + x]);
+            gb[n] = double(b.luma16[row1 + x]) - double(b.luma16[row0 + x]);
+            ++n;
+        }
+    }
+    double sumA = 0.0, sumB = 0.0;
+    for (int i = 0; i < n; ++i) {
+        sumA += ga[i];
+        sumB += gb[i];
+    }
+    const double meanA = sumA / n;
+    const double meanB = sumB / n;
+    double num = 0.0, varA = 0.0, varB = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const double da = ga[i] - meanA;
+        const double db = gb[i] - meanB;
+        num += da * db;
+        varA += da * da;
+        varB += db * db;
+    }
+    if (varA < n * 2.0 && varB < n * 2.0) return 1.0;
+    if (varA < n * 2.0 || varB < n * 2.0) return 0.0;
+    return num / std::sqrt(varA * varB);
+}
+
+/**
+ * @brief Computes the 90th-percentile Manhattan RGB distance across the 8x8 spatial color grid.
+ *        Used in Stage-2 verification (slider < 96%) to catch localized color mismatches that
+ *        average out in coarse 2x2 quadrants.
+ */
+int imageColorGridP90Diff(const ImageSignature &a, const ImageSignature &b)
+{
+    int diffs[64];
+    for (int i = 0; i < 64; ++i) {
+        const int o = i * 3;
+        diffs[i] = qAbs(int(a.rgb8[o]) - int(b.rgb8[o]))
+                 + qAbs(int(a.rgb8[o + 1]) - int(b.rgb8[o + 1]))
+                 + qAbs(int(a.rgb8[o + 2]) - int(b.rgb8[o + 2]));
+    }
+    constexpr int kP90Idx = 57; // 90th percentile of 64 cells
+    std::nth_element(diffs, diffs + kP90Idx, diffs + 64);
+    return diffs[kP90Idx];
+}
+
+/**
+ * @brief Stage-2 high-resolution sharpness refinement invoked ONLY on clustered SimilarImage shots.
+ *
+ * Decodes up to 800x800 px and computes center-weighted (70/30) noise-filtered Laplacian variance
+ * on the Green channel alone — preserving real micro-focus differences that vanish at 160 px while
+ * avoiding indoor Blue-channel noise amplification from cold white-balance shifts.
+ */
+double measureHighResGreenSharpness(const QString &path, double fallbackSharpness)
+{
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    const QSize origSz = reader.size();
+    if (origSz.isValid() && origSz.width() > 0 && origSz.height() > 0) {
+        reader.setScaledSize(origSz.scaled(800, 800, Qt::KeepAspectRatio));
+    }
+    QImage img = reader.read();
+    if (img.isNull()) return fallbackSharpness;
+    QImage rgb = img.convertToFormat(QImage::Format_RGB32);
+    const int gw = rgb.width();
+    const int gh = rgb.height();
+    if (gw < 8 || gh < 8) return fallbackSharpness;
+
+    const int cx0 = gw / 4, cx1 = (gw * 3) / 4;
+    const int cy0 = gh / 4, cy1 = (gh * 3) / 4;
+    double cSum = 0.0, cSumSq = 0.0;
+    double oSum = 0.0, oSumSq = 0.0;
+    int cCount = 0, oCount = 0;
+    for (int y = 1; y < gh - 1; ++y) {
+        const QRgb *prev = reinterpret_cast<const QRgb *>(rgb.constScanLine(y - 1));
+        const QRgb *curr = reinterpret_cast<const QRgb *>(rgb.constScanLine(y));
+        const QRgb *next = reinterpret_cast<const QRgb *>(rgb.constScanLine(y + 1));
+        const bool inCenterY = (y >= cy0 && y < cy1);
+        for (int x = 1; x < gw - 1; ++x) {
+            double lap = -4.0 * qGreen(curr[x])
+                       + qGreen(prev[x]) + qGreen(next[x])
+                       + qGreen(curr[x - 1]) + qGreen(curr[x + 1]);
+            if (qAbs(lap) < 6.0) lap = 0.0;
+            if (inCenterY && x >= cx0 && x < cx1) {
+                cSum += lap;
+                cSumSq += lap * lap;
+                ++cCount;
+            } else {
+                oSum += lap;
+                oSumSq += lap * lap;
+                ++oCount;
+            }
+        }
+    }
+    const double cVar = (cCount > 0) ? qMax(0.0, (cSumSq / cCount) - (cSum / cCount) * (cSum / cCount)) : 0.0;
+    const double oVar = (oCount > 0) ? qMax(0.0, (oSumSq / oCount) - (oSum / oCount) * (oSum / oCount)) : 0.0;
+    return (cCount > 0 && oCount > 0) ? (0.70 * cVar + 0.30 * oVar) : qMax(cVar, oVar);
+}
+
+int imageFilenameAuthenticityScore(const QString &filePath)
+{
+    const QFileInfo fi(filePath);
+    const QString name = fi.fileName();
+    const QString dirLow = fi.absolutePath().toLower();
+    static const QRegularExpression rePhotoRec(QStringLiteral(R"(^[ft]\d{6,}\.)"), QRegularExpression::CaseInsensitiveOption);
+    if (rePhotoRec.match(name).hasMatch() || dirLow.contains(QLatin1String("recup_dir"))) {
+        return -4; // Raw PhotoRec/TestDisk carved filename
+    }
+    static const QRegularExpression reCopySuffix(
+        QStringLiteral(R"((?:\(\d+\)|[\s_-](?:copy|copia|dup|duplicate)\b))"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (reCopySuffix.match(fi.completeBaseName()).hasMatch()) {
+        return -2; // Explicit duplicate copy suffix
+    }
+    static const QRegularExpression reMessaging(
+        QStringLiteral(R"(^(?:img-\d{8}-wa\d+|wa\d+|screenshot|schermata|received_))"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (reMessaging.match(name).hasMatch()) {
+        return 0; // Re-shared / messaging filename
+    }
+    return 2; // Clean original camera or descriptive filename
+}
+
+int imageFormatMasterTier(const QString &extLower)
+{
+    static const QSet<QString> kRawExts = {
+        QStringLiteral("dng"), QStringLiteral("cr2"), QStringLiteral("cr3"),
+        QStringLiteral("nef"), QStringLiteral("nrw"), QStringLiteral("arw"),
+        QStringLiteral("raf"), QStringLiteral("orf"), QStringLiteral("rw2"),
+        QStringLiteral("pef"), QStringLiteral("raw")
+    };
+    if (kRawExts.contains(extLower)) return 3;
+    if (extLower == QLatin1String("tiff") || extLower == QLatin1String("tif") || extLower == QLatin1String("png")) {
+        return 2;
+    }
+    return 1;
+}
+
+struct ImageClusterCandidate {
+    QString path;
+    ImageSignature sig;
+    qint64 sizeBytes = 0;
+};
+
+/**
+ * @brief Clusters analyzed images into either SamePhoto (certified recompressed/recovered identical shot)
+ *        or SimilarImage (distinct burst/near-duplicate shots) and picks the recommended keep using the
+ *        matching ranking strategy (Original Master Cascade vs Photographic Best Shot Engine).
+ */
+QList<DuplicateGroup> buildImageDuplicateGroups(const QList<ImageClusterCandidate> &imgs,
+                                                int imageSimilarityPercent,
+                                                const std::atomic<bool> &cancelFlag)
+{
+    QList<DuplicateGroup> out;
+    if (imgs.size() < 2) return out;
+
+    // Map similarity % (80..98) -> tight multi-signal visual thresholds.
+    // Stage 1 (fast): per-axis dHash, aspect ratio, color coherence, 16x16 luma NCC, and 16x16 edge-gradient NCC.
+    // Stage 2 (when slider < 96%): localized 8x8 RGB P90 distance catches unrelated colored regions.
+    const int simClamped = qBound(80, imageSimilarityPercent, 98);
+    const double t = double(simClamped - 80) / 18.0; // 0.0 at 80%, 1.0 at 98%
+    const int maxDist128 = qBound(2, qRound((100 - simClamped) * 1.28), 26);
+    const int maxDist64 = qBound(2, qRound(maxDist128 * 0.62), maxDist128);
+    const int maxGlobalColorDiff = qRound(62.0 - 24.0 * t); // 62 at 80% -> 38 at 98%
+    const int maxQuadColorDiff = qRound(80.0 - 34.0 * t);   // 80 at 80% -> 46 at 98%
+    const double minLumaNcc = 0.82 + 0.12 * t;              // 0.82 at 80% -> 0.94 at 98%
+    const double minEdgeGradNcc = 0.62 + 0.24 * t;          // 0.62 at 80% -> 0.86 at 98%
+    const double maxAspectDiff = 0.18 - 0.12 * t;           // 18% at 80% -> 6% at 98%
+    const bool useStage2ColorGrid = (simClamped < 96);
+    const int maxCellP90Diff = qRound(88.0 - 38.0 * t);     // 88 at 80% -> 50 at 98%
+
+    QVector<bool> visited(imgs.size(), false);
+    for (int i = 0; i < imgs.size(); ++i) {
+        if (cancelFlag.load(std::memory_order_relaxed)) return out;
+        if (visited[i]) continue;
+
+        const double aspI = (imgs[i].sig.height > 0) ? (double(imgs[i].sig.width) / imgs[i].sig.height) : 1.0;
+        QList<int> cluster;
+        cluster.append(i);
+        for (int j = i + 1; j < imgs.size(); ++j) {
+            if (visited[j]) continue;
+            const double aspJ = (imgs[j].sig.height > 0) ? (double(imgs[j].sig.width) / imgs[j].sig.height) : 1.0;
+            if (qAbs(aspI - aspJ) / qMax(0.01, qMax(aspI, aspJ)) > maxAspectDiff) {
+                continue;
+            }
+            const int distH = hammingDistance64(imgs[i].sig.dhashH, imgs[j].sig.dhashH);
+            const int distV = hammingDistance64(imgs[i].sig.dhashV, imgs[j].sig.dhashV);
+            const int dist128 = distH + distV;
+            if (dist128 > maxDist128 || distH > maxDist64 || distV > maxDist64) {
+                continue;
+            }
+            const int globalColorDiff = qAbs(int(imgs[i].sig.avgR) - int(imgs[j].sig.avgR))
+                                      + qAbs(int(imgs[i].sig.avgG) - int(imgs[j].sig.avgG))
+                                      + qAbs(int(imgs[i].sig.avgB) - int(imgs[j].sig.avgB));
+            if (globalColorDiff > maxGlobalColorDiff) {
+                continue;
+            }
+            const int quadDiff = imageMaxQuadColorDiff(imgs[i].sig, imgs[j].sig);
+            if (quadDiff > maxQuadColorDiff) {
+                continue;
+            }
+            if (imageLumaNcc16(imgs[i].sig, imgs[j].sig) < minLumaNcc) {
+                continue;
+            }
+            if (imageEdgeGradNcc16(imgs[i].sig, imgs[j].sig) < minEdgeGradNcc) {
+                continue;
+            }
+            if (useStage2ColorGrid && imageColorGridP90Diff(imgs[i].sig, imgs[j].sig) > maxCellP90Diff) {
+                continue;
+            }
+            visited[j] = true;
+            cluster.append(j);
+        }
+        if (cluster.size() < 2) continue;
+        visited[i] = true;
+
+        // Classify cluster: SamePhoto vs SimilarImage
+        // 1) Anti-burst EXIF guard: if multiple distinct DateTimeOriginal timestamps exist, they are distinct shots.
+        // 2) Anti-crop guard: aspect ratios must match within +-1.5%.
+        // 3) Identity proof: every pair passes either (EXIF timestamp+camera + dist128<=6 + quadDiff<=40)
+        //    or pure visual strict match (dist128<=2 + quadDiff<=22).
+        bool isSamePhoto = true;
+        const ImageSignature &refSig = imgs[cluster[0]].sig;
+        const double refAspect = (refSig.height > 0) ? (double(refSig.width) / refSig.height) : 1.0;
+
+        for (int a = 0; a < cluster.size() && isSamePhoto; ++a) {
+            const ImageSignature &sa = imgs[cluster[a]].sig;
+            const double aspA = (sa.height > 0) ? (double(sa.width) / sa.height) : 1.0;
+            if (qAbs(aspA - refAspect) / qMax(0.01, refAspect) > 0.015) {
+                isSamePhoto = false;
+                break;
+            }
+            for (int b = a + 1; b < cluster.size(); ++b) {
+                const ImageSignature &sb = imgs[cluster[b]].sig;
+                const bool bothHaveDt = !sa.exifDateSec.isEmpty() && !sb.exifDateSec.isEmpty();
+                if (bothHaveDt && sa.exifDateSec != sb.exifDateSec) {
+                    isSamePhoto = false; // Distinct burst shots taken at different seconds
+                    break;
+                }
+                const int d128 = hammingDistance64(sa.dhashH, sb.dhashH)
+                               + hammingDistance64(sa.dhashV, sb.dhashV);
+                const int qDiff = imageMaxQuadColorDiff(sa, sb);
+                const int gColorDiff = qAbs(int(sa.avgR) - int(sb.avgR))
+                                     + qAbs(int(sa.avgG) - int(sb.avgG))
+                                     + qAbs(int(sa.avgB) - int(sb.avgB));
+                // Anti-WB-bracketing guard: same-second camera bursts with distinct white balance
+                // or color curves are distinct shots (SimilarImage), not recompressed copies.
+                if (qAbs(sa.wbTempBias - sb.wbTempBias) > 9.0 || gColorDiff > 18) {
+                    isSamePhoto = false;
+                    break;
+                }
+                const bool sameCamera = sa.exifCameraKey.isEmpty() || sb.exifCameraKey.isEmpty()
+                                     || sa.exifCameraKey == sb.exifCameraKey;
+                const bool exifVisualProof = bothHaveDt && sameCamera && d128 <= 6 && qDiff <= 26;
+                const bool pureVisualProof = (d128 <= 2 && qDiff <= 20);
+                if (!exifVisualProof && !pureVisualProof) {
+                    isSamePhoto = false;
+                    break;
+                }
+            }
+        }
+
+        double maxPx = 1.0, maxDR = 0.01;
+        qint64 maxBytes = 1;
+        int minIso = 0;
+        for (int idx : cluster) {
+            const auto &im = imgs[idx];
+            maxPx = qMax(maxPx, double(im.sig.width) * im.sig.height);
+            maxDR = qMax(maxDR, im.sig.dynamicRange);
+            maxBytes = qMax(maxBytes, im.sizeBytes);
+            if (im.sig.isoSpeed > 0 && (minIso == 0 || im.sig.isoSpeed < minIso)) {
+                minIso = im.sig.isoSpeed;
+            }
+        }
+
+        DuplicateGroup grp;
+        if (isSamePhoto) {
+            grp.kind = DuplicateKind::SamePhoto;
+            grp.title = QObject::tr("Same Photo (%1 copies)").arg(cluster.size());
+            grp.detail = QObject::tr("Same photograph (recompressed/recovered) — ranked by resolution, EXIF, file size, name & date");
+
+            // Lexicographical Original Master Cascade comparator: returns true if `a` is a better original than `b`
+            auto isBetterOriginal = [&](const ImageClusterCandidate &a, const ImageClusterCandidate &b) -> bool {
+                const double pxA = double(a.sig.width) * a.sig.height;
+                const double pxB = double(b.sig.width) * b.sig.height;
+                const int fmtA = (pxA >= maxPx * 0.90) ? imageFormatMasterTier(QFileInfo(a.path).suffix().toLower()) : 1;
+                const int fmtB = (pxB >= maxPx * 0.90) ? imageFormatMasterTier(QFileInfo(b.path).suffix().toLower()) : 1;
+                // 1. Master format tier (RAW > Lossless > Lossy at full resolution)
+                if (fmtA != fmtB) return fmtA > fmtB;
+                // 2. Resolution (outside +-3% tolerance band)
+                const double pxMaxPair = qMax(1.0, qMax(pxA, pxB));
+                if (qAbs(pxA - pxB) / pxMaxPair > 0.03) return pxA > pxB;
+                // 3. Metadata richness (EXIF + GPS + Location/Description)
+                if (a.sig.metadataRichness != b.sig.metadataRichness) {
+                    return a.sig.metadataRichness > b.sig.metadataRichness;
+                }
+                // 4. File size (less JPEG compression / more image data, >2% difference)
+                const double szMaxPair = double(qMax<qint64>(1, qMax(a.sizeBytes, b.sizeBytes)));
+                if (qAbs(double(a.sizeBytes - b.sizeBytes)) / szMaxPair > 0.02) {
+                    return a.sizeBytes > b.sizeBytes;
+                }
+                // 5. Filename authenticity (clean camera/user name > messaging > copy suffix > PhotoRec f123456.jpg)
+                const int nameA = imageFilenameAuthenticityScore(a.path);
+                const int nameB = imageFilenameAuthenticityScore(b.path);
+                if (nameA != nameB) return nameA > nameB;
+                // 6. Oldest filesystem timestamp (earlier date wins)
+                if (a.sig.oldestEpochSec > 0 && b.sig.oldestEpochSec > 0 && a.sig.oldestEpochSec != b.sig.oldestEpochSec) {
+                    return a.sig.oldestEpochSec < b.sig.oldestEpochSec;
+                }
+                // 7. Deterministic tie-break: shorter path, then alphabetical
+                if (a.path.size() != b.path.size()) return a.path.size() < b.path.size();
+                return a.path < b.path;
+            };
+
+            int bestIdx = 0;
+            for (int k = 1; k < cluster.size(); ++k) {
+                if (isBetterOriginal(imgs[cluster[k]], imgs[cluster[bestIdx]])) {
+                    bestIdx = k;
+                }
+            }
+
+            for (int k = 0; k < cluster.size(); ++k) {
+                const auto &im = imgs[cluster[k]];
+                const double mp = (double(im.sig.width) * im.sig.height) / 1000000.0;
+                const double resNorm = (double(im.sig.width) * im.sig.height) / maxPx;
+                const double sizeNorm = double(im.sizeBytes) / double(maxBytes);
+                const int score = qBound(1, qRound(resNorm * 45.0 + sizeNorm * 30.0 + im.sig.metadataRichness * 6.0), 100);
+
+                DuplicateItem item;
+                item.path = im.path;
+                item.fileName = QFileInfo(im.path).fileName();
+                item.sizeBytes = im.sizeBytes;
+                item.qualityScore = score;
+                QString notes = QStringLiteral("%1×%2 (%3 MP)").arg(im.sig.width).arg(im.sig.height).arg(mp, 0, 'f', 1);
+                if (im.sig.hasExif) notes += QStringLiteral(" • EXIF");
+                if (im.sig.oldestEpochSec > 0) {
+                    notes += QStringLiteral(" • %1").arg(QDateTime::fromSecsSinceEpoch(im.sig.oldestEpochSec).toString(QStringLiteral("yyyy")));
+                }
+                item.qualitySummary = notes;
+                grp.items.append(item);
+            }
+            grp.items[bestIdx].recommendedKeep = true;
+            grp.items[bestIdx].qualitySummary = QObject::tr("★ Original • %1").arg(grp.items[bestIdx].qualitySummary);
+        } else {
+            grp.kind = DuplicateKind::SimilarImage;
+            grp.title = QObject::tr("Similar Shots (%1 shots)").arg(cluster.size());
+            grp.detail = QObject::tr("Burst / visual match — ranked by focus, natural color, exposure & EXIF");
+
+            // Stage-2 high-res Green-channel sharpness refinement (runs ONLY on clustered SimilarImage shots)
+            QVector<double> refinedSharp(cluster.size(), 0.0);
+            double refinedMaxSharp = 1e-6;
+            double maxColor = 0.02;
+            double minCoolCast = 1.0;
+            double minWbBias = 1e9;
+            double maxWbBias = -1e9;
+            for (int k = 0; k < cluster.size(); ++k) {
+                const auto &im = imgs[cluster[k]];
+                const double s = cancelFlag.load(std::memory_order_relaxed)
+                    ? im.sig.sharpness
+                    : measureHighResGreenSharpness(im.path, im.sig.sharpness);
+                refinedSharp[k] = s;
+                refinedMaxSharp = qMax(refinedMaxSharp, s);
+                maxColor = qMax(maxColor, im.sig.colorfulness);
+                minCoolCast = qMin(minCoolCast, im.sig.subjectHighlightCoolCast);
+                minWbBias = qMin(minWbBias, im.sig.wbTempBias);
+                maxWbBias = qMax(maxWbBias, im.sig.wbTempBias);
+            }
+            const bool hasNotableWbShift = (maxWbBias - minWbBias) >= 9.0;
+
+            int bestIdx = 0;
+            double bestScore = -1.0;
+            QVector<double> sharpNorms(cluster.size(), 1.0);
+            for (int k = 0; k < cluster.size(); ++k) {
+                const auto &im = imgs[cluster[k]];
+                const double resNorm = (double(im.sig.width) * im.sig.height) / maxPx;
+                const double sharpNorm = (refinedMaxSharp > 1e-4) ? (refinedSharp[k] / refinedMaxSharp) : 1.0;
+                sharpNorms[k] = sharpNorm;
+                const double drNorm = im.sig.dynamicRange / maxDR;
+                // Penalize blown highlights (>8% clipped white) and crushed dark shots (>18% clipped black)
+                const double hiPen = qMax(0.0, im.sig.clipHighRatio - 0.08) * 2.5;
+                const double loPen = qMax(0.0, im.sig.clipLowRatio - 0.18) * 1.8;
+                const double exposureNorm = qBound(0.0, 1.0 - hiPen - loPen, 1.0);
+                // Color & White-Balance quality: rewards natural color richness over washed-out/blue-cast indoor shots
+                const double colorNorm = (maxColor > 0.02) ? (im.sig.colorfulness / maxColor) : 1.0;
+                const double coolPen = qBound(0.0, (im.sig.subjectHighlightCoolCast - minCoolCast) * 3.5, 0.35);
+                const double colorQuality = qBound(0.0, colorNorm - coolPen, 1.0);
+                const double isoBonus = (minIso > 0 && im.sig.isoSpeed > 0)
+                    ? qBound(0.0, double(minIso) / double(im.sig.isoSpeed), 1.0) * 3.0
+                    : 1.5;
+                const double sizeNorm = double(im.sizeBytes) / double(maxBytes);
+                const double nameTie = (imageFilenameAuthenticityScore(im.path) + 4) / 6.0; // 0..1
+
+                const double exactScore = resNorm * 20.0
+                                        + sharpNorm * 28.0
+                                        + colorQuality * 22.0
+                                        + exposureNorm * 14.0
+                                        + drNorm * 8.0
+                                        + (im.sig.metadataRichness / 4.0) * 4.0
+                                        + isoBonus
+                                        + sizeNorm * 0.7
+                                        + nameTie * 0.3;
+                const int score = qBound(1, qRound(exactScore), 100);
+
+                DuplicateItem item;
+                item.path = im.path;
+                item.fileName = QFileInfo(im.path).fileName();
+                item.sizeBytes = im.sizeBytes;
+                item.qualityScore = score;
+                const double mp = (double(im.sig.width) * im.sig.height) / 1000000.0;
+                QString notes = QStringLiteral("%1×%2 (%3 MP)").arg(im.sig.width).arg(im.sig.height).arg(mp, 0, 'f', 1);
+                if (im.sig.clipHighRatio > 0.18) notes += QObject::tr(" • Overexposed");
+                else if (im.sig.clipLowRatio > 0.30) notes += QObject::tr(" • Dark/Underexposed");
+                if (hasNotableWbShift) {
+                    if (im.sig.wbTempBias <= maxWbBias - 9.0) {
+                        notes += QObject::tr(" • Cooler/blue cast");
+                    } else if (im.sig.wbTempBias >= minWbBias + 9.0) {
+                        notes += QObject::tr(" • Warmer tones");
+                    }
+                }
+                if (im.sig.hasExif) notes += QStringLiteral(" • EXIF");
+                item.qualitySummary = notes;
+                grp.items.append(item);
+
+                if (exactScore > bestScore + 1e-6) {
+                    bestScore = exactScore;
+                    bestIdx = k;
+                }
+            }
+            for (int k = 0; k < grp.items.size(); ++k) {
+                if (k != bestIdx && refinedMaxSharp > 1e-4 && sharpNorms[k] < 0.65) {
+                    grp.items[k].qualitySummary += QObject::tr(" • Softer/Blurry");
+                }
+            }
+            grp.items[bestIdx].recommendedKeep = true;
+            grp.items[bestIdx].qualitySummary = QObject::tr("★ Best Shot • %1").arg(grp.items[bestIdx].qualitySummary);
+        }
+
+        // Put the recommended keep first inside the group so the user always sees it on the left
+        if (grp.items.size() > 1) {
+            for (int k = 1; k < grp.items.size(); ++k) {
+                if (grp.items[k].recommendedKeep) {
+                    grp.items.swapItemsAt(0, k);
+                    break;
+                }
+            }
+        }
+        out.append(std::move(grp));
+    }
+
+    return out;
 }
 
 // 64-bit SimHash over normalized alphanumeric tokens for near-duplicate document/text matching
@@ -2322,12 +3007,7 @@ QList<DuplicateGroup> FolderStudioEngine::scanDuplicates(const QString &rootFold
         }
 
         if (imgIndices.size() >= 2) {
-            struct ImgItem {
-                QString path;
-                ImageSignature sig;
-                qint64 sizeBytes = 0;
-            };
-            QVector<ImgItem> imgRaw(imgIndices.size());
+            QVector<ImageClusterCandidate> imgRaw(imgIndices.size());
             std::atomic<int> imgDone{0};
             parallelForIndices(imgIndices.size(), cancelFlag, [&](int i) {
                 const ClassifiedFile &cf = userFiles[imgIndices[i]];
@@ -2340,78 +3020,12 @@ QList<DuplicateGroup> FolderStudioEngine::scanDuplicates(const QString &rootFold
             });
             if (cancelFlag.load(std::memory_order_relaxed)) return groups;
 
-            QList<ImgItem> imgs;
+            QList<ImageClusterCandidate> imgs;
             imgs.reserve(imgIndices.size());
-            for (const ImgItem &im : imgRaw) {
+            for (const ImageClusterCandidate &im : imgRaw) {
                 if (im.sig.valid) imgs.append(im);
             }
-
-            // Map similarity % (80..98) -> Hamming distance threshold (12..1)
-            const int maxDist = qBound(1, qRound((100 - qBound(80, imageSimilarityPercent, 98)) * 0.64), 13);
-            QVector<bool> visited(imgs.size(), false);
-            for (int i = 0; i < imgs.size(); ++i) {
-                if (cancelFlag.load(std::memory_order_relaxed)) return groups;
-                if (visited[i]) continue;
-                QList<int> cluster;
-                cluster.append(i);
-                for (int j = i + 1; j < imgs.size(); ++j) {
-                    if (visited[j]) continue;
-                    const int dist = hammingDistance64(imgs[i].sig.dhash, imgs[j].sig.dhash);
-                    const int colorDiff = qAbs(int(imgs[i].sig.avgR) - int(imgs[j].sig.avgR)) +
-                                          qAbs(int(imgs[i].sig.avgG) - int(imgs[j].sig.avgG)) +
-                                          qAbs(int(imgs[i].sig.avgB) - int(imgs[j].sig.avgB));
-                    if (dist <= maxDist && colorDiff <= 75) {
-                        visited[j] = true;
-                        cluster.append(j);
-                    }
-                }
-                if (cluster.size() >= 2) {
-                    visited[i] = true;
-                    DuplicateGroup grp;
-                    grp.kind = DuplicateKind::SimilarImage;
-                    grp.title = QObject::tr("Similar Images (%1 shots)").arg(cluster.size());
-                    grp.detail = QObject::tr("Visual similarity match — ranked by resolution, focus sharpness & EXIF");
-
-                    // Normalize resolution and sharpness within this cluster
-                    double maxPx = 1.0, maxSharp = 1.0;
-                    for (int idx : cluster) {
-                        maxPx = qMax(maxPx, double(imgs[idx].sig.width) * imgs[idx].sig.height);
-                        maxSharp = qMax(maxSharp, imgs[idx].sig.sharpness);
-                    }
-
-                    int bestIdx = 0;
-                    int bestScore = -1;
-                    for (int k = 0; k < cluster.size(); ++k) {
-                        const ImgItem &im = imgs[cluster[k]];
-                        const double resNorm = (double(im.sig.width) * im.sig.height) / maxPx;
-                        const double sharpNorm = im.sig.sharpness / maxSharp;
-                        const QString ext = QFileInfo(im.path).suffix().toLower();
-                        const int fmtBonus = (ext == QLatin1String("png") || ext == QLatin1String("tiff") || ext == QLatin1String("dng")) ? 10 : 0;
-                        const int exifBonus = im.sig.hasExif ? 8 : 0;
-                        const int score = qBound(1, qRound(resNorm * 42.0 + sharpNorm * 40.0 + fmtBonus + exifBonus), 100);
-
-                        DuplicateItem item;
-                        item.path = im.path;
-                        item.fileName = QFileInfo(im.path).fileName();
-                        item.sizeBytes = im.sizeBytes;
-                        item.qualityScore = score;
-                        const double mp = (double(im.sig.width) * im.sig.height) / 1000000.0;
-                        QString notes = QStringLiteral("%1×%2 (%3 MP)").arg(im.sig.width).arg(im.sig.height).arg(mp, 0, 'f', 1);
-                        if (sharpNorm < 0.65) notes += QObject::tr(" • Softer/Blurry");
-                        if (im.sig.hasExif) notes += QStringLiteral(" • EXIF");
-                        item.qualitySummary = notes;
-                        grp.items.append(item);
-
-                        if (score > bestScore) {
-                            bestScore = score;
-                            bestIdx = k;
-                        }
-                    }
-                    grp.items[bestIdx].recommendedKeep = true;
-                    grp.items[bestIdx].qualitySummary = QObject::tr("★ Best Shot • %1").arg(grp.items[bestIdx].qualitySummary);
-                    groups.append(grp);
-                }
-            }
+            groups.append(buildImageDuplicateGroups(imgs, imageSimilarityPercent, cancelFlag));
         }
     }
 
@@ -2496,10 +3110,37 @@ QList<RecoveryItem> FolderStudioEngine::scanRecovery(const QString &rootFolder,
             return;
         }
 
-        // 2. Ignore icons (.svg/.ico/.icns), source code, system binaries, DBs, and non-user files
-        const FileCategory userCat = curExt.isEmpty()
+        // 2. Ignore known non-user/specialized container extensions (icons, packages, disk images, comic archives),
+        //    but allow magic-byte fallback on unknown/malformed extensions (e.g. .jpg1, .jpg2, ".jpg extra")
+        //    so genuinely valid user files with broken extensions are detected as WrongExtension.
+        static const QSet<QString> knownNonUserOrSpecializedExts = {
+            // Vector/icon formats (svgz has gzip magic)
+            QStringLiteral("svg"), QStringLiteral("svgz"), QStringLiteral("ico"),
+            QStringLiteral("icns"), QStringLiteral("cur"),
+            // ZIP/RAR/7z/TAR-based app packages & comic/design containers
+            QStringLiteral("apk"), QStringLiteral("jar"), QStringLiteral("war"), QStringLiteral("ear"),
+            QStringLiteral("xpi"), QStringLiteral("whl"), QStringLiteral("crx"), QStringLiteral("vsix"),
+            QStringLiteral("nupkg"), QStringLiteral("ipa"), QStringLiteral("aar"), QStringLiteral("egg"),
+            QStringLiteral("cbz"), QStringLiteral("cbr"), QStringLiteral("cb7"), QStringLiteral("cbt"),
+            QStringLiteral("cba"), QStringLiteral("kra"), QStringLiteral("ora"), QStringLiteral("kmz"),
+            QStringLiteral("3mf"), QStringLiteral("ggb"), QStringLiteral("sketch"), QStringLiteral("xcf"),
+            QStringLiteral("ai"), QStringLiteral("eps"), QStringLiteral("pages"), QStringLiteral("numbers"),
+            QStringLiteral("key"),
+            // Disk images & executables/installers
+            QStringLiteral("iso"), QStringLiteral("dmg"), QStringLiteral("img"), QStringLiteral("vhd"),
+            QStringLiteral("vdi"), QStringLiteral("vmdk"), QStringLiteral("qcow2"),
+            QStringLiteral("appimage"), QStringLiteral("deb"), QStringLiteral("rpm"),
+            QStringLiteral("flatpak"), QStringLiteral("flatpakref"), QStringLiteral("snap"),
+            QStringLiteral("exe"), QStringLiteral("msi"), QStringLiteral("dll"), QStringLiteral("so"),
+            QStringLiteral("dylib"), QStringLiteral("bin"), QStringLiteral("run"), QStringLiteral("pkg")
+        };
+
+        FileCategory userCat = curExt.isEmpty()
             ? classifyExtensionlessByMagic(path)
             : classifyUserExtension(curExt);
+        if (userCat == FileCategory::Unknown && !curExt.isEmpty() && !knownNonUserOrSpecializedExts.contains(curExt)) {
+            userCat = classifyExtensionlessByMagic(path);
+        }
         if (userCat == FileCategory::Unknown) {
             reportTick();
             return;
@@ -2632,7 +3273,17 @@ QList<RecoveryItem> FolderStudioEngine::scanRecovery(const QString &rootFolder,
         // Container-equivalence guards: specializations sharing the same magic bytes are NOT wrong extensions
         static const QSet<QString> mp4Family = {
             QStringLiteral("mp4"), QStringLiteral("m4a"), QStringLiteral("m4v"),
-            QStringLiteral("mov"), QStringLiteral("3gp"), QStringLiteral("alac")
+            QStringLiteral("mov"), QStringLiteral("3gp"), QStringLiteral("3g2"),
+            QStringLiteral("f4v"), QStringLiteral("alac")
+        };
+        static const QSet<QString> aviFamily = {
+            QStringLiteral("avi"), QStringLiteral("divx")
+        };
+        static const QSet<QString> mpegFamily = {
+            QStringLiteral("mpg"), QStringLiteral("mpeg"), QStringLiteral("m2v"),
+            QStringLiteral("ts"), QStringLiteral("m2ts"), QStringLiteral("mts"),
+            QStringLiteral("m2t"), QStringLiteral("vob"), QStringLiteral("mod"),
+            QStringLiteral("tod")
         };
         static const QSet<QString> oggFamily = {
             QStringLiteral("ogg"), QStringLiteral("ogv"), QStringLiteral("opus")
@@ -2658,6 +3309,8 @@ QList<RecoveryItem> FolderStudioEngine::scanRecovery(const QString &rootFolder,
         const bool isContainerEquivalent =
             (zipContainerExts.contains(normCur) && normDet == QLatin1String("zip")) ||
             (mp4Family.contains(normCur) && mp4Family.contains(normDet)) ||
+            (aviFamily.contains(normCur) && aviFamily.contains(normDet)) ||
+            (mpegFamily.contains(normCur) && mpegFamily.contains(normDet)) ||
             (oggFamily.contains(normCur) && oggFamily.contains(normDet)) ||
             (mkvFamily.contains(normCur) && mkvFamily.contains(normDet)) ||
             (wordOoxmlFamily.contains(normCur) && wordOoxmlFamily.contains(normDet)) ||
@@ -3310,8 +3963,7 @@ QList<DuplicateGroup> FolderStudioEngine::scanDuplicatesForFiles(const QStringLi
             if (!alreadyGroupedExact.contains(p)) rem.append(p);
         }
         if (rem.size() >= 2) {
-            struct ImgIt { QString path; ImageSignature sig; qint64 sz = 0; };
-            QVector<ImgIt> raw(rem.size());
+            QVector<ImageClusterCandidate> raw(rem.size());
             std::atomic<int> imgDone{0};
             parallelForIndices(rem.size(), cancelFlag, [&](int i) {
                 const ImageSignature s = analyzeImage(rem[i]);
@@ -3321,57 +3973,12 @@ QList<DuplicateGroup> FolderStudioEngine::scanDuplicatesForFiles(const QStringLi
             });
             if (cancelFlag.load(std::memory_order_relaxed)) return groups;
 
-            QList<ImgIt> imgs;
-            for (const ImgIt &im : raw) if (im.sig.valid) imgs.append(im);
-            const int maxDist = qBound(1, qRound((100 - qBound(80, imageSimilarityPercent, 98)) * 0.64), 13);
-            QVector<bool> visited(imgs.size(), false);
-            for (int i = 0; i < imgs.size(); ++i) {
-                if (cancelFlag.load(std::memory_order_relaxed)) return groups;
-                if (visited[i]) continue;
-                QList<int> cluster{i};
-                for (int j = i + 1; j < imgs.size(); ++j) {
-                    if (visited[j]) continue;
-                    const int dist = hammingDistance64(imgs[i].sig.dhash, imgs[j].sig.dhash);
-                    const int colorDiff = qAbs(int(imgs[i].sig.avgR) - int(imgs[j].sig.avgR)) +
-                                          qAbs(int(imgs[i].sig.avgG) - int(imgs[j].sig.avgG)) +
-                                          qAbs(int(imgs[i].sig.avgB) - int(imgs[j].sig.avgB));
-                    if (dist <= maxDist && colorDiff <= 75) {
-                        visited[j] = true;
-                        cluster.append(j);
-                    }
-                }
-                if (cluster.size() >= 2) {
-                    visited[i] = true;
-                    DuplicateGroup grp;
-                    grp.kind = DuplicateKind::SimilarImage;
-                    grp.title = QObject::tr("Similar Images (%1 shots)").arg(cluster.size());
-                    grp.detail = QObject::tr("Visual similarity match — ranked by resolution, focus sharpness & EXIF");
-                    double maxPx = 1.0, maxSharp = 1.0;
-                    for (int idx : cluster) {
-                        maxPx = qMax(maxPx, double(imgs[idx].sig.width) * imgs[idx].sig.height);
-                        maxSharp = qMax(maxSharp, imgs[idx].sig.sharpness);
-                    }
-                    int bestIdx = 0, bestScore = -1;
-                    for (int k = 0; k < cluster.size(); ++k) {
-                        const ImgIt &im = imgs[cluster[k]];
-                        const double resNorm = (double(im.sig.width) * im.sig.height) / maxPx;
-                        const double sharpNorm = im.sig.sharpness / maxSharp;
-                        const int score = qBound(1, qRound(resNorm * 45.0 + sharpNorm * 45.0 + (im.sig.hasExif ? 10 : 0)), 100);
-                        DuplicateItem item;
-                        item.path = im.path;
-                        item.fileName = QFileInfo(im.path).fileName();
-                        item.sizeBytes = im.sz;
-                        item.qualityScore = score;
-                        const double mp = (double(im.sig.width) * im.sig.height) / 1000000.0;
-                        item.qualitySummary = QStringLiteral("%1×%2 (%3 MP)").arg(im.sig.width).arg(im.sig.height).arg(mp, 0, 'f', 1);
-                        grp.items.append(item);
-                        if (score > bestScore) { bestScore = score; bestIdx = k; }
-                    }
-                    grp.items[bestIdx].recommendedKeep = true;
-                    grp.items[bestIdx].qualitySummary = QObject::tr("★ Best Shot • %1").arg(grp.items[bestIdx].qualitySummary);
-                    groups.append(grp);
-                }
+            QList<ImageClusterCandidate> imgs;
+            imgs.reserve(rem.size());
+            for (const ImageClusterCandidate &im : raw) {
+                if (im.sig.valid) imgs.append(im);
             }
+            groups.append(buildImageDuplicateGroups(imgs, imageSimilarityPercent, cancelFlag));
         }
     } else if ((category == RenameCategoryFilter::Media ||
                 category == RenameCategoryFilter::Audio ||

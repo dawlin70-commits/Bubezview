@@ -32,6 +32,7 @@
 #include <QProgressDialog>
 #include <QApplication>
 #include <QEventLoop>
+#include <QSet>
 #include <QThread>
 
 const QStringList PluginManager::s_imageExtensions = {
@@ -72,13 +73,13 @@ const QStringList PluginManager::s_mediaExtensions = {
     // Video Formats
     "mp4", "mkv", "avi", "mov", "webm", "flv", "wmv", "m4v", "3gp", "3g2",
     "mpg", "mpeg", "m2v", "ts", "m2ts", "mts", "m2t", "vob", "ogv", "rm",
-    "rmvb", "asf", "divx", "f4v", "wtv", "dvr-ms", "mxf", "dv", "h264", "h265",
+    "rmvb", "asf", "divx", "f4v", "wtv", "dvr-ms", "mxf", "dv", "mod", "tod", "h264", "h265",
     "264", "265", "hevc", "avc", "av1", "y4m", "nut", "bik",
     // Audio Formats
     "mp3", "wav", "flac", "ogg", "oga", "m4a", "aac", "wma", "opus", "alac",
     "aiff", "aif", "aifc", "dsf", "dff", "dsd", "ape", "mac", "wv", "tta", "tak",
     "mpc", "mp+", "mpp", "caf", "amr", "awb", "voc", "qcp", "ra", "ram",
-    "mod", "xm", "it", "s3m", "med", "okt", "669", "mtm", "mid", "midi",
+    "xm", "it", "s3m", "med", "okt", "669", "mtm", "mid", "midi",
     "ac3", "eac3", "dts", "dtshd", "thd", "mka"
 };
 
@@ -130,6 +131,39 @@ PluginManager::~PluginManager()
     }
 }
 
+FileCategory PluginManager::categorizeByExtensionFast(const QString &extLower)
+{
+    if (extLower.isEmpty()) {
+        return FileCategory::Unknown;
+    }
+
+    // Build O(1) lookup sets once from the canonical extension lists
+    static const QSet<QString> s_imageSet(s_imageExtensions.cbegin(), s_imageExtensions.cend());
+    static const QSet<QString> s_textSet(s_textExtensions.cbegin(), s_textExtensions.cend());
+    static const QSet<QString> s_pdfSet(s_pdfExtensions.cbegin(), s_pdfExtensions.cend());
+    static const QSet<QString> s_archiveSet(s_archiveExtensions.cbegin(), s_archiveExtensions.cend());
+    static const QSet<QString> s_mediaSet(s_mediaExtensions.cbegin(), s_mediaExtensions.cend());
+    static const QSet<QString> s_officeSet(s_officeExtensions.cbegin(), s_officeExtensions.cend());
+
+    if (s_imageSet.contains(extLower))   return FileCategory::Image;
+    if (s_textSet.contains(extLower))    return FileCategory::Text;
+    if (s_pdfSet.contains(extLower))     return FileCategory::Pdf;
+    if (s_archiveSet.contains(extLower)) return FileCategory::Archive;
+    if (s_mediaSet.contains(extLower))   return FileCategory::Media;
+    if (s_officeSet.contains(extLower))  return FileCategory::Office;
+    return FileCategory::Unknown;
+}
+
+bool PluginManager::isExtensionNativeSupportedFast(const QString &extLower)
+{
+    const FileCategory cat = categorizeByExtensionFast(extLower);
+    if (cat == FileCategory::Unknown) return false;
+    if (cat == FileCategory::Archive) {
+        return instance().isEngineAvailable(FileCategory::Archive);
+    }
+    return true;
+}
+
 FileCategory PluginManager::categorizeFile(const QString &filePath)
 {
     QFileInfo info(filePath);
@@ -140,25 +174,10 @@ FileCategory PluginManager::categorizeFile(const QString &filePath)
         return FileCategory::Folder;
     }
 
-    QString ext = info.suffix().toLower();
-
-    if (s_imageExtensions.contains(ext)) {
-        return FileCategory::Image;
-    }
-    if (s_textExtensions.contains(ext)) {
-        return FileCategory::Text;
-    }
-    if (s_pdfExtensions.contains(ext)) {
-        return FileCategory::Pdf;
-    }
-    if (s_archiveExtensions.contains(ext)) {
-        return FileCategory::Archive;
-    }
-    if (s_mediaExtensions.contains(ext)) {
-        return FileCategory::Media;
-    }
-    if (s_officeExtensions.contains(ext)) {
-        return FileCategory::Office;
+    const QString ext = info.suffix().toLower();
+    const FileCategory byExt = categorizeByExtensionFast(ext);
+    if (byExt != FileCategory::Unknown) {
+        return byExt;
     }
 
     // MIME type based fallback detection for video/audio, images, and archives
@@ -290,6 +309,30 @@ void PluginManager::discoverPlugins()
                 continue;
             }
             QString fullPath = dir.absoluteFilePath(fileName);
+            const QString lowerName = fileName.toLower();
+            // Index modular Edit Studio plugins lazily without calling dlopen() at cold startup;
+            // they are loaded on demand the first time the user enters the corresponding Studio mode.
+            if (lowerName == QLatin1String("bubez_folder.so") || lowerName == QLatin1String("libbubez_folder.so")) {
+                if (!m_folderStudioPlugin && m_folderStudioPath.isEmpty()) {
+                    m_folderStudioPath = fullPath;
+                }
+                loadedFileNames.insert(fileName);
+                continue;
+            }
+            if (lowerName == QLatin1String("bubez_image.so") || lowerName == QLatin1String("libbubez_image.so")) {
+                if (!m_imageStudioPlugin && m_imageStudioPath.isEmpty()) {
+                    m_imageStudioPath = fullPath;
+                }
+                loadedFileNames.insert(fileName);
+                continue;
+            }
+            if (lowerName == QLatin1String("bubez_video.so") || lowerName == QLatin1String("libbubez_video.so")) {
+                if (!m_videoStudioPlugin && m_videoStudioPath.isEmpty()) {
+                    m_videoStudioPath = fullPath;
+                }
+                loadedFileNames.insert(fileName);
+                continue;
+            }
             loadPluginFromFile(fullPath);
             loadedFileNames.insert(fileName);
         }
@@ -433,10 +476,12 @@ bool PluginManager::unloadPlugin(const QString &pluginId)
     else if (id == "engine-video" || id == "video-studio") id = "video";
 
     if (id == "video") {
-        if (!m_videoStudioLoader && !m_videoStudioPlugin) {
+        if (!m_videoStudioLoader && !m_videoStudioPlugin && m_videoStudioPath.isEmpty()) {
             return false;
         }
-        emit aboutToUnloadPlugin(QStringLiteral("video"));
+        if (m_videoStudioPlugin) {
+            emit aboutToUnloadPlugin(QStringLiteral("video"));
+        }
         if (m_videoStudioLoader) {
             m_videoStudioLoader->unload();
             delete m_videoStudioLoader;
@@ -449,10 +494,12 @@ bool PluginManager::unloadPlugin(const QString &pluginId)
     }
 
     if (id == "folder") {
-        if (!m_folderStudioLoader && !m_folderStudioPlugin) {
+        if (!m_folderStudioLoader && !m_folderStudioPlugin && m_folderStudioPath.isEmpty()) {
             return false;
         }
-        emit aboutToUnloadPlugin(QStringLiteral("folder"));
+        if (m_folderStudioPlugin) {
+            emit aboutToUnloadPlugin(QStringLiteral("folder"));
+        }
         if (m_folderStudioLoader) {
             m_folderStudioLoader->unload();
             delete m_folderStudioLoader;
@@ -465,10 +512,12 @@ bool PluginManager::unloadPlugin(const QString &pluginId)
     }
 
     if (id == "image") {
-        if (!m_imageStudioLoader && !m_imageStudioPlugin) {
+        if (!m_imageStudioLoader && !m_imageStudioPlugin && m_imageStudioPath.isEmpty()) {
             return false;
         }
-        emit aboutToUnloadPlugin(QStringLiteral("image"));
+        if (m_imageStudioPlugin) {
+            emit aboutToUnloadPlugin(QStringLiteral("image"));
+        }
         if (m_imageStudioLoader) {
             m_imageStudioLoader->unload();
             delete m_imageStudioLoader;
@@ -617,17 +666,53 @@ QImage PluginManager::renderPdfThumbnail(const QString &filePath, int maxDimensi
     return QImage();
 }
 
+IFolderStudioPlugin *PluginManager::folderStudioPlugin() const
+{
+    if (!m_folderStudioPlugin && !m_folderStudioPath.isEmpty() && QFile::exists(m_folderStudioPath)) {
+        auto *self = const_cast<PluginManager *>(this);
+        self->loadPluginFromFile(m_folderStudioPath);
+        if (!self->m_folderStudioPlugin) {
+            self->m_folderStudioPath.clear();
+        }
+    }
+    return m_folderStudioPlugin;
+}
+
+IImageStudioPlugin *PluginManager::imageStudioPlugin() const
+{
+    if (!m_imageStudioPlugin && !m_imageStudioPath.isEmpty() && QFile::exists(m_imageStudioPath)) {
+        auto *self = const_cast<PluginManager *>(this);
+        self->loadPluginFromFile(m_imageStudioPath);
+        if (!self->m_imageStudioPlugin) {
+            self->m_imageStudioPath.clear();
+        }
+    }
+    return m_imageStudioPlugin;
+}
+
+IVideoStudioPlugin *PluginManager::videoStudioPlugin() const
+{
+    if (!m_videoStudioPlugin && !m_videoStudioPath.isEmpty() && QFile::exists(m_videoStudioPath)) {
+        auto *self = const_cast<PluginManager *>(this);
+        self->loadPluginFromFile(m_videoStudioPath);
+        if (!self->m_videoStudioPlugin) {
+            self->m_videoStudioPath.clear();
+        }
+    }
+    return m_videoStudioPlugin;
+}
+
 bool PluginManager::isStudioModuleLoaded(const QString &moduleId) const
 {
     const QString id = moduleId.trimmed().toLower();
     if (id == QLatin1String("folder")) {
-        return m_folderStudioPlugin != nullptr;
+        return m_folderStudioPlugin != nullptr || (!m_folderStudioPath.isEmpty() && QFile::exists(m_folderStudioPath));
     }
     if (id == QLatin1String("image")) {
-        return m_imageStudioPlugin != nullptr;
+        return m_imageStudioPlugin != nullptr || (!m_imageStudioPath.isEmpty() && QFile::exists(m_imageStudioPath));
     }
     if (id == QLatin1String("video")) {
-        return m_videoStudioPlugin != nullptr;
+        return m_videoStudioPlugin != nullptr || (!m_videoStudioPath.isEmpty() && QFile::exists(m_videoStudioPath));
     }
     if (id == QLatin1String("pdf")) {
         return isEngineAvailable(FileCategory::Pdf);
@@ -846,6 +931,14 @@ bool PluginManager::activateStudioModuleInteractive(const QString &moduleId, QWi
 
     if (buildOk) {
         discoverPlugins();
+        // Force-load newly compiled Studio plugins immediately so any dlopen() error is reported here
+        if (id == QLatin1String("folder")) {
+            (void)folderStudioPlugin();
+        } else if (id == QLatin1String("image")) {
+            (void)imageStudioPlugin();
+        } else if (id == QLatin1String("video")) {
+            (void)videoStudioPlugin();
+        }
     }
 
     if (!isStudioModuleLoaded(id)) {

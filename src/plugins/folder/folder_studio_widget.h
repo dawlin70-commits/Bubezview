@@ -170,6 +170,7 @@ private:
     QSlider *m_sliderImgSim = nullptr;
     QLabel *m_lblImgSimVal = nullptr;
     QPushButton *m_btnDupScan = nullptr;
+    QPushButton *m_btnDupSelectRec = nullptr;
     QPushButton *m_btnDupTrash = nullptr;
     StudioDuplicatesGallery *m_dupGallery = nullptr;
 

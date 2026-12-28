@@ -171,7 +171,11 @@ void FolderStudioWidget::setTargetFolder(const QString &folderPath)
     m_renamePlan.clear();
     m_cleanupItems.clear();
 
-    if (m_btnDupTrash) m_btnDupTrash->setEnabled(false);
+    if (m_btnDupSelectRec) m_btnDupSelectRec->setEnabled(false);
+    if (m_btnDupTrash) {
+        m_btnDupTrash->setEnabled(false);
+        m_btnDupTrash->setText(tr("Trash Checked Duplicates"));
+    }
     if (m_btnRecFix) m_btnRecFix->setEnabled(false);
     if (m_btnRecTrash) m_btnRecTrash->setEnabled(false);
     if (m_btnRenameApply) {
@@ -532,6 +536,32 @@ QWidget *FolderStudioWidget::buildDuplicatesPage()
     connect(m_btnDupScan, &QPushButton::clicked, this, &FolderStudioWidget::startDuplicatesScan);
     actionsRow->addWidget(m_btnDupScan);
 
+    m_btnDupSelectRec = new QPushButton(tr("Select Recommended"), ctrlFrame);
+    m_btnDupSelectRec->setObjectName(QStringLiteral("StudioSecondaryBtn"));
+    m_btnDupSelectRec->setCursor(Qt::PointingHandCursor);
+    m_btnDupSelectRec->setFixedHeight(32);
+    m_btnDupSelectRec->setEnabled(false);
+    m_btnDupSelectRec->setToolTip(tr("Bulk-select recommended copies to trash while keeping each group's ★ Keep original"));
+    connect(m_btnDupSelectRec, &QPushButton::clicked, this, [this]() {
+        if (!m_dupGallery || m_dupGallery->groupCount() == 0) return;
+        QMenu menu(this);
+        QAction *actExact = menu.addAction(tr("Exact && Same Photo only"));
+        connect(actExact, &QAction::triggered, this, [this]() {
+            if (m_dupGallery) m_dupGallery->selectRecommended(false);
+        });
+        QAction *actAll = menu.addAction(tr("All Recommended (incl. Similar Shots)"));
+        connect(actAll, &QAction::triggered, this, [this]() {
+            if (m_dupGallery) m_dupGallery->selectRecommended(true);
+        });
+        menu.addSeparator();
+        QAction *actNone = menu.addAction(tr("Deselect All"));
+        connect(actNone, &QAction::triggered, this, [this]() {
+            if (m_dupGallery) m_dupGallery->deselectAll();
+        });
+        menu.exec(m_btnDupSelectRec->mapToGlobal(QPoint(0, m_btnDupSelectRec->height() + 2)));
+    });
+    actionsRow->addWidget(m_btnDupSelectRec);
+
     m_btnDupTrash = new QPushButton(tr("Trash Checked Duplicates"), ctrlFrame);
     m_btnDupTrash->setObjectName(QStringLiteral("StudioDangerBtn"));
     m_btnDupTrash->setCursor(Qt::PointingHandCursor);
@@ -548,7 +578,17 @@ QWidget *FolderStudioWidget::buildDuplicatesPage()
     m_dupGallery->setEmptyText(
         tr("Click \"Scan Duplicates & Equivalents\" to visually compare exact copies, similar images, documents, media, and archives."));
     connect(m_dupGallery, &StudioDuplicatesGallery::checkedCountChanged, this, [this](int count) {
-        if (m_btnDupTrash) m_btnDupTrash->setEnabled(!m_isBusy && count > 0);
+        if (m_btnDupTrash) {
+            m_btnDupTrash->setEnabled(!m_isBusy && count > 0);
+            m_btnDupTrash->setText(count > 0
+                ? tr("Trash Checked (%1)").arg(count)
+                : tr("Trash Checked Duplicates"));
+        }
+    });
+    connect(m_dupGallery, &StudioDuplicatesGallery::groupCountChanged, this, [this](int gCount) {
+        if (m_btnDupSelectRec) {
+            m_btnDupSelectRec->setEnabled(!m_isBusy && gCount > 0);
+        }
     });
     connect(m_dupGallery, &StudioDuplicatesGallery::statusMessageRequested, this, [this](const QString &msg) {
         if (m_lblStatus) m_lblStatus->setText(msg);
@@ -1190,8 +1230,15 @@ void FolderStudioWidget::populateDuplicatesGallery(const QList<DuplicateGroup> &
     if (m_dupGallery) {
         m_dupGallery->setGroups(groups, tr("No duplicates or equivalents found in this folder."));
     }
+    if (m_btnDupSelectRec) {
+        m_btnDupSelectRec->setEnabled(!m_isBusy && m_dupGallery && m_dupGallery->groupCount() > 0);
+    }
     if (m_btnDupTrash) {
-        m_btnDupTrash->setEnabled(!m_isBusy && m_dupGallery && m_dupGallery->checkedCount() > 0);
+        const int cnt = m_dupGallery ? m_dupGallery->checkedCount() : 0;
+        m_btnDupTrash->setEnabled(!m_isBusy && cnt > 0);
+        m_btnDupTrash->setText(cnt > 0
+            ? tr("Trash Checked (%1)").arg(cnt)
+            : tr("Trash Checked Duplicates"));
     }
 }
 
@@ -2087,7 +2134,11 @@ void FolderStudioWidget::invalidateOtherTabsAfterMutation(FolderStudioTool sourc
 {
     if (sourceTool != FolderStudioTool::Duplicates) {
         clearDuplicatesGallery();
-        if (m_btnDupTrash) m_btnDupTrash->setEnabled(false);
+        if (m_btnDupSelectRec) m_btnDupSelectRec->setEnabled(false);
+    if (m_btnDupTrash) {
+        m_btnDupTrash->setEnabled(false);
+        m_btnDupTrash->setText(tr("Trash Checked Duplicates"));
+    }
     }
     if (sourceTool != FolderStudioTool::Recovery) {
         m_recoveryItems.clear();
@@ -2185,7 +2236,11 @@ void FolderStudioWidget::triggerUndoLastOperation()
     m_recActionableItems.clear();
     m_renamePlan.clear();
     m_cleanupItems.clear();
-    if (m_btnDupTrash) m_btnDupTrash->setEnabled(false);
+    if (m_btnDupSelectRec) m_btnDupSelectRec->setEnabled(false);
+    if (m_btnDupTrash) {
+        m_btnDupTrash->setEnabled(false);
+        m_btnDupTrash->setText(tr("Trash Checked Duplicates"));
+    }
     if (m_btnRecFix) m_btnRecFix->setEnabled(false);
     if (m_btnRecTrash) m_btnRecTrash->setEnabled(false);
     if (m_btnRenameApply) {
@@ -2238,7 +2293,11 @@ void FolderStudioWidget::setBusy(bool busy, const QString &statusText)
 
     // Prevent destructive disk mutations while background workers are scanning
     if (busy) {
-        if (m_btnDupTrash) m_btnDupTrash->setEnabled(false);
+        if (m_btnDupSelectRec) m_btnDupSelectRec->setEnabled(false);
+    if (m_btnDupTrash) {
+        m_btnDupTrash->setEnabled(false);
+        m_btnDupTrash->setText(tr("Trash Checked Duplicates"));
+    }
         if (m_btnRecFix) m_btnRecFix->setEnabled(false);
         if (m_btnRecTrash) m_btnRecTrash->setEnabled(false);
         if (m_btnRenameApply) m_btnRenameApply->setEnabled(false);
@@ -2246,8 +2305,15 @@ void FolderStudioWidget::setBusy(bool busy, const QString &statusText)
         if (m_btnRenameDeselectAll) m_btnRenameDeselectAll->setEnabled(false);
         if (m_btnCleanTrash) m_btnCleanTrash->setEnabled(false);
     } else {
+        if (m_btnDupSelectRec) {
+            m_btnDupSelectRec->setEnabled(m_dupGallery && m_dupGallery->groupCount() > 0);
+        }
         if (m_btnDupTrash) {
-            m_btnDupTrash->setEnabled(m_dupGallery && m_dupGallery->checkedCount() > 0);
+            const int cnt = m_dupGallery ? m_dupGallery->checkedCount() : 0;
+            m_btnDupTrash->setEnabled(cnt > 0);
+            m_btnDupTrash->setText(cnt > 0
+                ? tr("Trash Checked (%1)").arg(cnt)
+                : tr("Trash Checked Duplicates"));
         }
         updateRecoveryActionButtons();
         updateRenameApplyButtonState();

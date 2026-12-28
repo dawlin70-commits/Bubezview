@@ -21,9 +21,10 @@
  */
 enum class DuplicateKind {
     Exact,          ///< Bit-for-bit identical files (any format)
+    SamePhoto,      ///< Same exact photograph recompressed, resized, or recovered (non-identical bytes)
     DocumentText,   ///< Equivalent text/PDF/Office documents with same content
     AudioVideo,     ///< Same audio/video track in different formats or quality
-    SimilarImage,   ///< Visually identical or burst-similar images
+    SimilarImage,   ///< Distinct burst or visually similar shots
     ArchiveFolder   ///< Archive file sitting next to an already-extracted folder
 };
 

@@ -112,7 +112,8 @@ private:
         Events = 0,   ///< Auto-clustered photo events (>2-day date gaps)
         Location = 1, ///< Grouped by resolved city/location
         Camera = 2,   ///< Grouped by camera/device EXIF model
-        Size = 3      ///< Grouped by file size tier
+        Size = 3,     ///< Grouped by file size tier
+        Folder = 4    ///< Grouped by source subfolder
     };
 
     /** @brief Grouping view mode for the left sidebar when organizing Audio / Music. */
@@ -177,6 +178,20 @@ private:
     bool usesGenericSidebarCategory() const;
     /** @brief Populates m_comboSidebarView items for the active category. */
     void syncSidebarViewCombo();
+    /** @brief Returns true if a non-empty sidebar search filter query is currently active. */
+    bool isSidebarSearchActive() const;
+    /** @brief Returns the subset of m_activeWorkingFiles matching the active sidebar search (or all when empty). */
+    QSet<QString> filteredWorkingFileSet() const;
+    /** @brief Builds a lowercase in-memory searchable corpus (filename, folder, tags, EXIF city/camera/date) for @p r. */
+    QString buildSearchCorpusForRecord(const WizardFileRecord &r) const;
+    /** @brief Evaluates whether @p path (with optional metadata @p rec) matches the current sidebar search query. */
+    bool matchesSidebarSearch(const QString &path, const WizardFileRecord *rec) const;
+    /** @brief Rebuilds groups and gallery after the sidebar search text or Deep toggle changes. */
+    void onSidebarSearchChanged();
+    /** @brief Runs asynchronous deep-content matching (PDF/TXT/Archive/EXIF) on non-filename matches. */
+    void triggerAsyncSidebarDeepSearch();
+    /** @brief Resets sidebar search text, Deep toggle, and pending async deep-search state. */
+    void resetSidebarSearch();
     void updateLeftSidebarVisibility();
     void refreshGroupModeOptions();
     void scheduleRefreshPreview();
@@ -199,8 +214,25 @@ private:
     void applyDateAndEventToPhotos(const QStringList &paths, const QDate &newDate,
                                    const QString &eventLocation = QString(),
                                    bool copyEventGps = false, double gpsLat = 0.0, double gpsLon = 0.0);
-    /** @brief Event filter supporting direct group-to-group drag-and-drop and responsive reflow. */
+    /** @brief Event filter supporting direct sidebar and group-card drag-and-drop and responsive reflow. */
     bool eventFilter(QObject *watched, QEvent *event) override;
+    /** @brief Returns true if drag-and-drop onto sidebar/group targets is supported for the active category and view mode. */
+    bool isDropSupportedInCurrentView() const;
+    /** @brief Returns true if dropping from @p sourceGroupId onto @p targetGroupId is valid in the active view. */
+    bool canDropOnGroup(const QString &targetGroupId, const QString &sourceGroupId) const;
+    /** @brief Highlights (or clears highlight on) the sidebar item currently hovered during a drag operation. */
+    void setSidebarDropHighlight(QListWidgetItem *item);
+    /** @brief Prompts for confirmation and applies the view-appropriate action for files dropped onto @p targetGroupId. */
+    void handleGroupDrop(const QStringList &paths, const QString &targetGroupId);
+    /** @brief Moves @p paths on disk into @p destFolder (collision-safe) and updates all in-memory wizard records. */
+    void moveFilesToFolderOnDrop(const QStringList &paths, const QString &destFolder, const QString &destLabel);
+    /** @brief Writes updated Audio tags (album, artist, or year) for @p paths on a worker thread and refreshes groups. */
+    void applyAudioTagOnDrop(const QStringList &paths, const QString &fieldKind,
+                             const QString &primaryValue,
+                             const QString &extraAlbumArtist = QString(),
+                             const QString &extraYear = QString());
+    /** @brief Updates release year/date metadata for @p paths via ffmpeg on a worker thread and refreshes groups. */
+    void applyVideoYearOnDrop(const QStringList &paths, const QString &targetYear, const QDate &targetDate);
     /** @brief Re-runs grouped section height reflow and lazy thumbnail loading when returning from the viewer. */
     void showEvent(QShowEvent *event) override;
     /** @brief Returns the active gallery list widget(s): either the flat gallery or all group section galleries. */
@@ -238,6 +270,27 @@ private:
                                   const QString &renamedTo = QString(),
                                   const QStringList &updatedSiblings = {},
                                   bool deferPreviewRefresh = false);
+    /** @brief A single sub-block slice when a group card is subdivided locally by a secondary criterion. */
+    struct SubgroupSlice {
+        QString key;       ///< Stable subgroup key
+        QString label;     ///< Human-readable sub-header label (including icon prefix)
+        QStringList paths; ///< Ordered file paths inside this sub-block
+    };
+
+    /** @brief Returns the active subgroup mode for @p groupId (-1 when not subdivided). */
+    int effectiveSubgroupModeForCard(const QString &groupId) const;
+    /** @brief Returns available secondary grouping options for the active category (excluding the current primary view). */
+    QList<QPair<int, QString>> availableSubgroupModes() const;
+    /** @brief Partitions @p paths into ordered sub-blocks according to @p mode for the active category. */
+    QVector<SubgroupSlice> splitPathsBySubgroup(const QStringList &paths, int mode,
+                                                const QHash<QString, const WizardFileRecord *> &recByPath) const;
+    /** @brief Creates the compact 26x24 icon-only Subdivide menu button for a group card header. */
+    QPushButton *createCardSubgroupButton(QWidget *card, const QString &groupId,
+                                          const QColor &neutralCol, const QColor &accentCol);
+    /** @brief Toggles selection across all gallery lists belonging to @p groupId (including subdivided sub-blocks). */
+    void toggleGroupSelection(const QString &groupId);
+    /** @brief Clears all per-card and global secondary subdivision overrides. */
+    void resetCardSubgroupModes();
     /** @brief Rebuilds the grouped photo cards container for "All Photos" view. */
     void populateGroupedPhotoSections(const QHash<QString, const WizardFileRecord *> &recByPath,
                                       const QSet<QString> &prevChecked);
@@ -327,6 +380,8 @@ private:
     QString m_dragSourcePath;
     QString m_dragSourceGroupId;
     QListWidget *m_dragSourceList = nullptr;
+    QListWidgetItem *m_dragHoverSidebarItem = nullptr;
+    QFrame *m_sidebarDropOverlay = nullptr;
     QTimer *m_thumbScrollTimer = nullptr;
     QTimer *m_planRefreshTimer = nullptr;
 
@@ -374,6 +429,14 @@ private:
     // Scrollable left sidebar for Photo Groups (Events/Location/Camera/Size) or Destination Folders
     QFrame *m_groupsSidebar = nullptr;
     QComboBox *m_comboSidebarView = nullptr;
+    QLineEdit *m_editSidebarSearch = nullptr;
+    QPushButton *m_btnSidebarDeepSearch = nullptr;
+    QTimer *m_sidebarSearchTimer = nullptr;
+    QTimer *m_sidebarDeepTimer = nullptr;
+    std::shared_ptr<std::atomic<quint64>> m_sidebarDeepGeneration;
+    QSet<QString> m_sidebarDeepMatchedPaths;
+    QSet<QString> m_sidebarDeepExcludedPaths;
+    bool m_sidebarHasDeepResults = false;
     QCheckBox *m_chkAudioOnlyIssues = nullptr;
     QLabel *m_lblGroupsSidebarTitle = nullptr;
     QListWidget *m_groupsList = nullptr;
@@ -388,6 +451,8 @@ private:
         QListWidget *list = nullptr;
     };
     QVector<GroupSectionWidgets> m_groupSections;
+    QHash<QString, int> m_cardSubgroupMode; ///< Per-card secondary subdivision override (-1 = None)
+    int m_globalSubgroupMode = -1;          ///< Optional global secondary subdivision applied to all cards (-1 = None)
     QPushButton *m_btnPlanBack = nullptr;
     QPushButton *m_btnPlanDone = nullptr;
     QPushButton *m_btnPlanApply = nullptr;
@@ -402,6 +467,7 @@ private:
     QLabel *m_lblDupHeader = nullptr;
     QCheckBox *m_chkDupHideThumbs = nullptr;
     QPushButton *m_btnDupScan = nullptr;
+    QPushButton *m_btnDupSelectRec = nullptr;
     QPushButton *m_btnDupTrash = nullptr;
     StudioDuplicatesGallery *m_dupGallery = nullptr;
     QPushButton *m_btnDupBack = nullptr;

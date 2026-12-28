@@ -21565,119 +21565,136 @@ La riproduzione si ferma al termine della traccia. Clicca per attivare.</transla
     <context>
         <name>VideoTagDialog</name>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="253" />
             <source>Video Tags</source>
             <translation>Tag video</translation>
         </message>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="317" />
-            <source>Video details</source>
-            <translation>Dettagli video</translation>
+            <source>Selected video index</source>
+            <translation>Indice del video selezionato</translation>
         </message>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="329" />
-            <source>Title</source>
-            <translation>Titolo</translation>
+            <source>Previous video</source>
+            <translation>Video precedente</translation>
         </message>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="332" />
-            <source>Video title (e.g. Vacation, Birthday, Movie Title)</source>
-            <translation>Titolo del video (es. Vacanza, Compleanno, Titolo film)</translation>
+            <source>Next video</source>
+            <translation>Video successivo</translation>
         </message>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="342" />
-            <source>Year</source>
-            <translation>Anno</translation>
+            <source>Click to switch video file</source>
+            <translation>Fai clic per cambiare file video</translation>
         </message>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="350" />
-            <source>Genre</source>
-            <translation>Genere</translation>
+            <source>Search movie or series on Wikipedia...</source>
+            <translation>Cerca film o serie su Wikipedia...</translation>
         </message>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="353" />
-            <source>e.g. Sci-Fi, Family, Travel</source>
-            <translation>es. Fantascienza, Famiglia, Viaggi</translation>
-        </message>
-        <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="366" />
-            <source>Director / Author</source>
-            <translation>Regista / Autore</translation>
-        </message>
-        <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="369" />
-            <source>Director, subject, people, or author (optional)</source>
-            <translation>Regista, soggetto, persone o autore (opzionale)</translation>
-        </message>
-        <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="380" />
-            <source>Apply to all %1 selected videos</source>
-            <translation>Applica a tutti i %1 video selezionati</translation>
-        </message>
-        <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="399" />
-            <source>Search Wikipedia</source>
-            <translation>Cerca su Wikipedia</translation>
-        </message>
-        <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="407" />
-            <source>Movie or series title...</source>
-            <translation>Titolo del film o serie...</translation>
-        </message>
-        <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="425" />
             <source>Search</source>
             <translation>Cerca</translation>
         </message>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="446" />
-            <source>Search Wikipedia to auto-fill title, year, and genre.</source>
-            <translation>Cerca su Wikipedia per compilare automaticamente titolo, anno e genere.</translation>
+            <source>MOVIE / SERIES DETAILS</source>
+            <translation>DETTAGLI FILM / SERIE</translation>
         </message>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="466" />
+            <source>More info on Wikipedia ↗</source>
+            <translation>Più info su Wikipedia ↗</translation>
+        </message>
+        <message>
+            <source>Poster</source>
+            <translation>Locandina</translation>
+        </message>
+        <message>
+            <source>Title</source>
+            <translation>Titolo</translation>
+        </message>
+        <message>
+            <source>Movie or series title</source>
+            <translation>Titolo del film o della serie</translation>
+        </message>
+        <message>
+            <source>Year</source>
+            <translation>Anno</translation>
+        </message>
+        <message>
+            <source>Genre</source>
+            <translation>Genere</translation>
+        </message>
+        <message>
+            <source>e.g. Sci-Fi, Adventure</source>
+            <translation>es. Fantascienza, Avventura</translation>
+        </message>
+        <message>
+            <source>Director</source>
+            <translation>Regista</translation>
+        </message>
+        <message>
+            <source>e.g. Andrew Stanton</source>
+            <translation>es. Andrew Stanton</translation>
+        </message>
+        <message>
+            <source>Cast / Actors</source>
+            <translation>Attori / Cast</translation>
+        </message>
+        <message>
+            <source>Lead actors (optional)</source>
+            <translation>Attori principali (opzionale)</translation>
+        </message>
+        <message>
+            <source>Synopsis / Description</source>
+            <translation>Trama / Descrizione</translation>
+        </message>
+        <message>
+            <source>Short plot summary or description (optional)</source>
+            <translation>Breve trama o descrizione (opzionale)</translation>
+        </message>
+        <message>
+            <source>Apply to all %1 videos</source>
+            <translation>Applica a tutti i %1 video</translation>
+        </message>
+        <message>
+            <source>Embed poster (MP4 / MKV)</source>
+            <translation>Incorpora locandina (MP4 / MKV)</translation>
+        </message>
+        <message>
+            <source>Embed poster (MP4 / MKV only)</source>
+            <translation>Incorpora locandina (solo MP4 / MKV)</translation>
+        </message>
+        <message>
             <source>Cancel</source>
             <translation>Annulla</translation>
         </message>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="474" />
             <source>Apply Tags</source>
             <translation>Applica tag</translation>
         </message>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="787" />
-            <source>Metadata loaded from Wikipedia. Review and click Apply Tags.</source>
-            <translation>Metadati caricati da Wikipedia. Controlla e fai clic su Applica tag.</translation>
-        </message>
-        <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="901" />
             <source>Searching Wikipedia (%1)...</source>
             <translation>Ricerca su Wikipedia (%1)...</translation>
         </message>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="912" />
             <source>Search error: %1</source>
             <translation>Errore di ricerca: %1</translation>
         </message>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="919" />
             <source>No results found on Wikipedia (%1).</source>
             <translation>Nessun risultato trovato su Wikipedia (%1).</translation>
         </message>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="937" />
-            <source>Click a result above to fill in the tags.</source>
-            <translation>Fai clic su un risultato sopra per compilare i tag.</translation>
+            <source>Select a result from the list.</source>
+            <translation>Seleziona un risultato dalla tendina.</translation>
         </message>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="958" />
             <source>Loading details for "%1"...</source>
             <translation>Caricamento dettagli per "%1"...</translation>
         </message>
         <message>
-            <location filename="../src/plugins/folder/video_tag_dialog.cpp" line="967" />
             <source>Title applied (could not fetch extra details).</source>
             <translation>Titolo applicato (impossibile recuperare i dettagli aggiuntivi).</translation>
+        </message>
+        <message>
+            <source>Metadata loaded from Wikipedia.</source>
+            <translation>Metadati caricati da Wikipedia.</translation>
         </message>
     </context>
 </TS>

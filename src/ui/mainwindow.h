@@ -70,6 +70,11 @@ protected:
      * @brief Updates header bar title, badges, and contextual tools when a file is loaded.
      */
     void onFileLoaded(const QString &filePath, FileCategory category) override;
+
+    /**
+     * @brief Refreshes the header index badge and window title after a deferred sibling scan.
+     */
+    void onSiblingFilesUpdated() override;
     void updateWindowTitle() override;
     void onViewerInitialized(FileCategory category) override;
     void onZoomToolStateChanged(bool active) override;

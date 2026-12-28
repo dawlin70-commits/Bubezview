@@ -23,8 +23,8 @@
 #include <QStyleFactory>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
-#include <QDBusInterface>
-#include <QDBusReply>
+#include <QDBusMessage>
+#include <QFileInfo>
 #include <QUrl>
 #include <QThread>
 #include <QTranslator>
@@ -103,6 +103,58 @@ int main(int argc, char *argv[])
                       << "  -v, --version    Displays version information.\n"
                       << "  -d, --debug      Enable verbose debug output.\n";
             return 0;
+        }
+    }
+
+    // Fast-path single-instance D-Bus handoff BEFORE QApplication / Wayland / X11 / QSS initialization:
+    // If a BubezView instance is already running (e.g. in RAM standby), forward the target file
+    // via a direct D-Bus method call (no XML introspection) and exit in ~2 ms so Dolphin/KIO
+    // launcher jobs complete instantaneously without paying GUI startup overhead.
+    {
+        QString fastPathTarget;
+        bool allowFastPath = true;
+        for (int i = 1; i < argc; ++i) {
+            std::string_view arg(argv[i]);
+            if (arg.empty()) continue;
+            if (arg[0] == '-') {
+                allowFastPath = false;
+                break;
+            }
+            if (fastPathTarget.isEmpty()) {
+                fastPathTarget = QFile::decodeName(argv[i]);
+            }
+        }
+        if (allowFastPath && !fastPathTarget.isEmpty()) {
+            QDBusConnection existingBus = QDBusConnection::sessionBus();
+            if (existingBus.isConnected() && existingBus.interface() &&
+                existingBus.interface()->isServiceRegistered(QStringLiteral("org.bubez.BubezView"))) {
+                const QUrl parsedTarget = QUrl::fromUserInput(fastPathTarget, QDir::currentPath(), QUrl::AssumeLocalFile);
+                const QString fileUri = parsedTarget.isValid()
+                    ? parsedTarget.toString()
+                    : QUrl::fromLocalFile(QFileInfo(fastPathTarget).absoluteFilePath()).toString();
+                const QString activationToken = qEnvironmentVariable("XDG_ACTIVATION_TOKEN");
+
+                QDBusMessage msg = QDBusMessage::createMethodCall(
+                    QStringLiteral("org.bubez.BubezView"),
+                    QStringLiteral("/org/bubez/BubezView"),
+                    QStringLiteral("org.nemo.Preview"),
+                    QStringLiteral("ShowFileWithToken"));
+                msg << fileUri << activationToken;
+                QDBusMessage reply = existingBus.call(msg, QDBus::Block, 3000);
+                if (reply.type() == QDBusMessage::ErrorMessage) {
+                    // Fallback for older running standby instances exposing only ShowFile
+                    QDBusMessage fallbackMsg = QDBusMessage::createMethodCall(
+                        QStringLiteral("org.bubez.BubezView"),
+                        QStringLiteral("/org/bubez/BubezView"),
+                        QStringLiteral("org.nemo.Preview"),
+                        QStringLiteral("ShowFile"));
+                    fallbackMsg << fileUri << 0 << false;
+                    reply = existingBus.call(fallbackMsg, QDBus::Block, 3000);
+                }
+                if (reply.type() != QDBusMessage::ErrorMessage) {
+                    return 0;
+                }
+            }
         }
     }
 
@@ -294,38 +346,6 @@ int main(int argc, char *argv[])
     parser.addPositionalArgument("file", QCoreApplication::translate("main", "File or folder to preview (optional)"));
 
     parser.process(app);
-
-    // Fast-path single-instance D-Bus handoff:
-    // If a BubezView instance is already running (e.g. in RAM standby), forward the target file
-    // over D-Bus and exit immediately (< 5 ms) so Dolphin/KIO launcher jobs complete cleanly.
-    const QStringList fastPathArgs = parser.positionalArguments();
-    if (!fastPathArgs.isEmpty() &&
-        !parser.isSet(previewerOption) &&
-        !parser.isSet(screenshotOption) &&
-        !parser.isSet(wizardOption) &&
-        !parser.isSet(settingsSnapshotsOption)) {
-        QDBusConnection existingBus = QDBusConnection::sessionBus();
-        if (existingBus.isConnected() && existingBus.interface() &&
-            existingBus.interface()->isServiceRegistered(QStringLiteral("org.bubez.BubezView"))) {
-            QDBusInterface iface(QStringLiteral("org.bubez.BubezView"),
-                                 QStringLiteral("/org/bubez/BubezView"),
-                                 QStringLiteral("org.nemo.Preview"),
-                                 existingBus);
-            if (iface.isValid()) {
-                const QString absPath = QFileInfo(fastPathArgs.first()).absoluteFilePath();
-                const QString fileUri = QUrl::fromLocalFile(absPath).toString();
-                const QString activationToken = qEnvironmentVariable("XDG_ACTIVATION_TOKEN");
-                QDBusReply<void> reply = iface.call(QStringLiteral("ShowFileWithToken"), fileUri, activationToken);
-                if (!reply.isValid()) {
-                    // Fallback for older running standby instances exposing only ShowFile
-                    reply = iface.call(QStringLiteral("ShowFile"), fileUri, 0, false);
-                }
-                if (reply.isValid()) {
-                    return 0;
-                }
-            }
-        }
-    }
 
     // Configure logging verbosity if debug mode was requested via CLI or saved settings
     const bool debugMode = parser.isSet(debugOption) || settings.value("debug_mode", false).toBool();

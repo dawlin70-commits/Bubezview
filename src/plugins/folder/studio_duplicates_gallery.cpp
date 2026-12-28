@@ -549,10 +549,12 @@ void StudioDuplicatesGallery::setGroups(const QList<DuplicateGroup> &groups,
 
     if (m_lblEmpty) m_lblEmpty->hide();
 
-    // Pre-populate checked duplicate paths for 100% Exact duplicates (and intra-album Audio duplicates when requested).
+    // Pre-populate checked duplicate paths for 100% Exact and certified SamePhoto copies
+    // (plus fuzzy groups when explicitly requested, e.g. intra-album Audio duplicates).
     m_checkedPaths.clear();
     for (const DuplicateGroup &g : m_groups) {
-        if (g.kind != DuplicateKind::Exact && !autoCheckFuzzy) continue;
+        const bool isCertifiedCopy = (g.kind == DuplicateKind::Exact || g.kind == DuplicateKind::SamePhoto);
+        if (!isCertifiedCopy && !autoCheckFuzzy) continue;
         bool anyKept = false;
         for (const DuplicateItem &d : g.items) {
             if (d.recommendedKeep) { anyKept = true; break; }
@@ -567,6 +569,44 @@ void StudioDuplicatesGallery::setGroups(const QList<DuplicateGroup> &groups,
     }
 
     appendNextBatch();
+    emit groupCountChanged(m_groups.size());
+}
+
+void StudioDuplicatesGallery::selectRecommended(bool includeSimilar)
+{
+    m_checkedPaths.clear();
+    for (const DuplicateGroup &g : m_groups) {
+        const bool isCertifiedCopy = (g.kind == DuplicateKind::Exact || g.kind == DuplicateKind::SamePhoto);
+        if (!isCertifiedCopy && !includeSimilar) continue;
+        bool anyKept = false;
+        for (const DuplicateItem &d : g.items) {
+            if (d.recommendedKeep) { anyKept = true; break; }
+        }
+        for (int i = 0; i < g.items.size(); ++i) {
+            const DuplicateItem &d = g.items.at(i);
+            const bool keep = d.recommendedKeep || (!anyKept && i == 0);
+            if (!keep && !d.path.isEmpty()) {
+                m_checkedPaths.insert(d.path);
+            }
+        }
+    }
+    for (const QPointer<StudioFileCard> &card : m_cards) {
+        if (card) {
+            card->setCheckedSilent(m_checkedPaths.contains(card->filePath()));
+        }
+    }
+    emit checkedCountChanged(checkedCount());
+}
+
+void StudioDuplicatesGallery::deselectAll()
+{
+    m_checkedPaths.clear();
+    for (const QPointer<StudioFileCard> &card : m_cards) {
+        if (card) {
+            card->setCheckedSilent(false);
+        }
+    }
+    emit checkedCountChanged(0);
 }
 
 void StudioDuplicatesGallery::appendNextBatch()
@@ -591,9 +631,10 @@ void StudioDuplicatesGallery::appendNextBatch()
     auto kindLabel = [this](DuplicateKind k) -> QString {
         switch (k) {
         case DuplicateKind::Exact:         return tr("Exact");
+        case DuplicateKind::SamePhoto:     return tr("Same Photo");
         case DuplicateKind::DocumentText:  return tr("Document");
         case DuplicateKind::AudioVideo:    return tr("Media");
-        case DuplicateKind::SimilarImage:  return tr("Similar Image");
+        case DuplicateKind::SimilarImage:  return tr("Similar Shots");
         case DuplicateKind::ArchiveFolder: return tr("Archive");
         }
         return QString();
@@ -637,6 +678,66 @@ void StudioDuplicatesGallery::appendNextBatch()
         } else {
             hdrRow->addStretch(1);
         }
+
+        // Compact "Ignore" button to dismiss false-positive or intentionally kept groups from this session
+        QStringList groupAllPaths;
+        groupAllPaths.reserve(g.items.size());
+        for (const DuplicateItem &d : g.items) {
+            if (!d.path.isEmpty()) groupAllPaths.append(d.path);
+        }
+        auto *btnIgnore = new QPushButton(tr("Ignore"), groupCard);
+        btnIgnore->setObjectName(QStringLiteral("StudioSecondaryBtn"));
+        btnIgnore->setCursor(Qt::PointingHandCursor);
+        btnIgnore->setFixedHeight(24);
+        btnIgnore->setToolTip(tr("Keep all files in this group and hide it from the current duplicate list"));
+        connect(btnIgnore, &QPushButton::clicked, this, [this, groupCard, groupAllPaths]() {
+            const QSet<QString> pathSet(groupAllPaths.cbegin(), groupAllPaths.cend());
+            for (const QString &p : groupAllPaths) {
+                m_checkedPaths.remove(p);
+                // Synchronize any sibling cards referencing the same path in other visible groups
+                const auto siblings = m_activeCards.values(p);
+                for (const QPointer<StudioFileCard> &sib : siblings) {
+                    if (sib && (!groupCard || !groupCard->isAncestorOf(sib))) {
+                        sib->setCheckedSilent(false);
+                    }
+                }
+            }
+            for (int i = 0; i < m_groups.size(); ++i) {
+                const DuplicateGroup &cand = m_groups.at(i);
+                if (cand.items.size() == groupAllPaths.size()) {
+                    bool match = true;
+                    for (const DuplicateItem &ci : cand.items) {
+                        if (!pathSet.contains(ci.path)) { match = false; break; }
+                    }
+                    if (match) {
+                        m_groups.removeAt(i);
+                        if (i < m_renderedGroups) --m_renderedGroups;
+                        break;
+                    }
+                }
+            }
+            if (groupCard) {
+                groupCard->hide();
+                groupCard->deleteLater();
+            }
+            const int remaining = m_groups.size() - m_renderedGroups;
+            if (m_btnLoadMore) {
+                if (remaining > 0) {
+                    m_btnLoadMore->setText(tr("Show More Groups (%1 remaining)").arg(remaining));
+                } else {
+                    m_btnLoadMore->hide();
+                }
+            }
+            if (m_groups.isEmpty() && m_lblEmpty) {
+                m_lblEmpty->setText(tr("No duplicates remaining."));
+                m_lblEmpty->show();
+            } else if (m_renderedGroups == 0 && !m_groups.isEmpty()) {
+                appendNextBatch();
+            }
+            emit checkedCountChanged(checkedCount());
+            emit groupCountChanged(m_groups.size());
+        });
+        hdrRow->addWidget(btnIgnore);
 
         gLay->addLayout(hdrRow);
 

@@ -36,10 +36,10 @@ bool isVideoExtension(const QString &ext)
         QStringLiteral("vob"), QStringLiteral("ogv"), QStringLiteral("rm"),
         QStringLiteral("rmvb"), QStringLiteral("asf"), QStringLiteral("divx"),
         QStringLiteral("f4v"), QStringLiteral("wtv"), QStringLiteral("dvr-ms"),
-        QStringLiteral("mxf"), QStringLiteral("dv"), QStringLiteral("3gp"),
-        QStringLiteral("3g2"), QStringLiteral("h264"), QStringLiteral("h265"),
-        QStringLiteral("hevc"), QStringLiteral("av1"), QStringLiteral("y4m"),
-        QStringLiteral("bik")
+        QStringLiteral("mxf"), QStringLiteral("dv"), QStringLiteral("mod"),
+        QStringLiteral("tod"), QStringLiteral("3gp"), QStringLiteral("3g2"),
+        QStringLiteral("h264"), QStringLiteral("h265"), QStringLiteral("hevc"),
+        QStringLiteral("av1"), QStringLiteral("y4m"), QStringLiteral("bik")
     };
     return videoExts.contains(ext.toLower());
 }
@@ -52,9 +52,9 @@ bool isAudioExtension(const QString &ext)
         QStringLiteral("wma"), QStringLiteral("opus"), QStringLiteral("aiff"),
         QStringLiteral("ape"), QStringLiteral("mac"), QStringLiteral("wv"),
         QStringLiteral("dsf"), QStringLiteral("dff"), QStringLiteral("dsd"),
-        QStringLiteral("mpc"), QStringLiteral("mod"), QStringLiteral("xm"),
-        QStringLiteral("it"), QStringLiteral("s3m"), QStringLiteral("ac3"),
-        QStringLiteral("eac3"), QStringLiteral("dts")
+        QStringLiteral("mpc"), QStringLiteral("xm"), QStringLiteral("it"),
+        QStringLiteral("s3m"), QStringLiteral("ac3"), QStringLiteral("eac3"),
+        QStringLiteral("dts")
     };
     return audioExts.contains(ext.toLower());
 }

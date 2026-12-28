@@ -35,6 +35,9 @@ public:
     /** @brief Sets whether the top-right close button is visible. */
     void setCloseButtonVisible(bool visible);
 
+    /** @brief Sets whether the application icon in the header bar is visible. */
+    void setIconVisible(bool visible);
+
     /** @brief Sets whether the dialog can be manually resized by dragging its borders. */
     void setResizable(bool resizable);
     bool isResizable() const { return m_resizable; }

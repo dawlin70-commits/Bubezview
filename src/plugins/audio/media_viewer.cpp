@@ -1011,7 +1011,7 @@ void MediaViewer::setSiblingFiles(const QStringList &files)
         QStringLiteral("m4a"), QStringLiteral("aac"), QStringLiteral("wma"), QStringLiteral("opus"),
         QStringLiteral("aiff"), QStringLiteral("ape"), QStringLiteral("mac"), QStringLiteral("wv"),
         QStringLiteral("dsf"), QStringLiteral("dff"), QStringLiteral("dsd"), QStringLiteral("mpc"),
-        QStringLiteral("mod"), QStringLiteral("xm"), QStringLiteral("it"), QStringLiteral("s3m"),
+        QStringLiteral("xm"), QStringLiteral("it"), QStringLiteral("s3m"),
         QStringLiteral("ac3"), QStringLiteral("eac3"), QStringLiteral("dts")
     };
     QSet<QString> seen;
@@ -1037,7 +1037,7 @@ void MediaViewer::scanAudioSiblings()
     QDir dir = fi.dir();
     static const QStringList audioExts = {
         "mp3", "flac", "wav", "ogg", "m4a", "aac", "wma", "opus", "aiff", "ape", "mac", "wv",
-        "dsf", "dff", "dsd", "mpc", "mod", "xm", "it", "s3m", "ac3", "eac3", "dts"
+        "dsf", "dff", "dsd", "mpc", "xm", "it", "s3m", "ac3", "eac3", "dts"
     };
 
     // List all files in the folder with natural numeric collation

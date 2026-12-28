@@ -112,11 +112,13 @@ void DBusPreviewer::ShowFile(const QString &uri, int xid, bool closeIfAlreadySho
     if (result != MainWindow::OpenResult::DelegatedToPlugin) {
         if (m_window->isMinimized()) {
             m_window->showNormal();
-        } else {
+            m_window->raise();
+            m_window->activateWindow();
+        } else if (!m_window->isVisible()) {
             m_window->show();
+            m_window->raise();
+            m_window->activateWindow();
         }
-        m_window->raise();
-        m_window->activateWindow();
     }
 }
 

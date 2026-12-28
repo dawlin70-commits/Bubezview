@@ -1133,10 +1133,11 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
     if (m_backgroundTimer && m_backgroundTimer->isActive()) {
         m_backgroundTimer->stop();
     }
-    if (!isVisible()) {
-        show();
-        raise();
-        activateWindow();
+    const bool wakingFromStandby = !isVisible();
+    if (wakingFromStandby) {
+        // Drop RAM image cache on standby wake so externally edited files are always read fresh from disk;
+        // actual show()/raise()/activateWindow() runs AFTER the new file loads to avoid flashing the previous file.
+        PreloadCacheManager::instance().clear();
     }
 
     // Capture whether media playback was active before stopping so media-to-media
@@ -1149,7 +1150,8 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
     m_currentFilePath = info.absoluteFilePath();
     updateWindowTitle();
 
-    if (!m_isLoadingArchivePreview) {
+    const bool deferSiblingScan = !m_isLoadingArchivePreview && (wakingFromStandby || m_siblingFiles.isEmpty());
+    if (!m_isLoadingArchivePreview && !deferSiblingScan) {
         scanDirectory(m_currentFilePath);
     }
 
@@ -1214,7 +1216,7 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
             QStringLiteral("dsf"), QStringLiteral("dff"), QStringLiteral("dsd"),
             QStringLiteral("ape"), QStringLiteral("mac"),
             QStringLiteral("wv"),
-            QStringLiteral("mod"), QStringLiteral("xm"), QStringLiteral("it"), QStringLiteral("s3m"),
+            QStringLiteral("xm"), QStringLiteral("it"), QStringLiteral("s3m"),
             QStringLiteral("med"), QStringLiteral("okt"), QStringLiteral("669"), QStringLiteral("mtm"),
             QStringLiteral("ac3"), QStringLiteral("eac3"), QStringLiteral("dts"), QStringLiteral("dtshd"),
             QStringLiteral("mpc"), QStringLiteral("mp+"), QStringLiteral("mpp"),
@@ -1225,7 +1227,7 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
             QStringLiteral("m4a"), QStringLiteral("aac"), QStringLiteral("wma"), QStringLiteral("opus"),
             QStringLiteral("aiff"), QStringLiteral("ape"), QStringLiteral("mac"), QStringLiteral("wv"),
             QStringLiteral("dsf"), QStringLiteral("dff"), QStringLiteral("dsd"), QStringLiteral("mpc"),
-            QStringLiteral("mp+"), QStringLiteral("mpp"), QStringLiteral("mod"), QStringLiteral("xm"),
+            QStringLiteral("mp+"), QStringLiteral("mpp"), QStringLiteral("xm"),
             QStringLiteral("it"), QStringLiteral("s3m"), QStringLiteral("med"), QStringLiteral("okt"),
             QStringLiteral("669"), QStringLiteral("mtm"), QStringLiteral("ac3"), QStringLiteral("eac3"),
             QStringLiteral("dts"), QStringLiteral("dtshd"), QStringLiteral("tta"), QStringLiteral("tak")
@@ -1265,7 +1267,7 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
     } else if (m_currentCategory == FileCategory::Folder) {
         ensureFolderViewerCreated();
         m_stackedWidget->setCurrentIndex(6);
-        opened = m_folderViewer->loadFolder(m_currentFilePath);
+        opened = m_folderViewer->loadFolder(m_currentFilePath, wakingFromStandby);
     } else if (m_currentCategory == FileCategory::Unknown || !PluginManager::isNativeSupported(m_currentFilePath)) {
         m_stackedWidget->setCurrentIndex(7);
         opened = loadUnsupportedFileInfo(m_currentFilePath);
@@ -1287,8 +1289,42 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
 
         onFileLoaded(m_currentFilePath, m_currentCategory);
 
-        // Asynchronously prefetch adjacent candidate files into memory (skip when isolated inside an archive)
-        if (!m_isLoadingArchivePreview && !m_archiveIsolatedMode && !m_siblingFiles.isEmpty() && m_currentIndex >= 0) {
+        if (wakingFromStandby) {
+            // Reveal the window only after the target viewer has loaded its new content
+            if (isMinimized()) {
+                showNormal();
+            } else {
+                show();
+            }
+            raise();
+            activateWindow();
+        }
+
+        if (deferSiblingScan) {
+            // Defer directory enumeration and neighbor prefetch until after the first frame is painted
+            const QString targetPath = m_currentFilePath;
+            QTimer::singleShot(0, this, [this, targetPath]() {
+                if (m_currentFilePath != targetPath || m_isLoadingArchivePreview || m_archiveIsolatedMode) {
+                    return;
+                }
+                scanDirectory(targetPath);
+                onSiblingFilesUpdated();
+                if (m_currentCategory == FileCategory::Media && m_mediaViewer) {
+                    m_mediaViewer->setSiblingFiles(m_siblingFiles);
+                }
+                if (m_filmstrip && m_currentCategory != FileCategory::Folder) {
+                    if (m_filmstripWanted && !m_siblingFiles.isEmpty()) {
+                        m_filmstrip->setFiles(m_siblingFiles, m_currentIndex);
+                        m_filmstrip->show();
+                    }
+                }
+                if (!m_siblingFiles.isEmpty() && m_currentIndex >= 0) {
+                    PreloadCacheManager::instance().requestPrefetchNeighbors(m_siblingFiles, m_currentIndex);
+                    OfficeViewer::prefetchAdjacentOfficeFiles(m_siblingFiles, m_currentIndex);
+                }
+            });
+        } else if (!m_isLoadingArchivePreview && !m_archiveIsolatedMode && !m_siblingFiles.isEmpty() && m_currentIndex >= 0) {
+            // Asynchronously prefetch adjacent candidate files into memory (skip when isolated inside an archive)
             PreloadCacheManager::instance().requestPrefetchNeighbors(m_siblingFiles, m_currentIndex);
             OfficeViewer::prefetchAdjacentOfficeFiles(m_siblingFiles, m_currentIndex);
         }
@@ -1388,10 +1424,15 @@ void BaseSkin::onFileLoaded(const QString &filePath, FileCategory category)
     // Base implementation does nothing; overridden by derived skins
 }
 
+void BaseSkin::onSiblingFilesUpdated()
+{
+    // Base implementation does nothing; overridden by derived skins
+}
+
 void BaseSkin::scanDirectory(const QString &currentFilePath)
 {
     QFileInfo info(currentFilePath);
-    const QString absPath = info.absoluteFilePath();
+    const QString absPath = QDir::cleanPath(info.absoluteFilePath());
 
     // Fast path: if file is already present in sibling list (including scoped filter/studio playlists),
     // avoid redundant disk scan and preserve the active navigation scope
@@ -1406,10 +1447,8 @@ void BaseSkin::scanDirectory(const QString &currentFilePath)
     m_scopedNavigationActive = false;
     QDir dir = info.dir();
 
-    QDir::Filters filters = QDir::Files;
-    if (info.isDir()) {
-        filters = QDir::Dirs | QDir::NoDotAndDotDot;
-    }
+    const bool isDirTarget = info.isDir();
+    QDir::Filters filters = isDirTarget ? (QDir::Dirs | QDir::NoDotAndDotDot) : QDir::Files;
     QStringList entries = dir.entryList(filters, QDir::NoSort);
 
     // Natural numeric sorting identical to Dolphin / KDE Plasma and terminal (ls -v)
@@ -1419,12 +1458,21 @@ void BaseSkin::scanDirectory(const QString &currentFilePath)
     std::sort(entries.begin(), entries.end(), collator);
 
     m_siblingFiles.clear();
+    m_siblingFiles.reserve(entries.size());
+
+    // Read setting once outside the loop instead of creating QSettings per sibling file
+    const bool showUnsupported = isDirTarget ? true : BuildConfig::showUnsupportedFiles();
 
     for (const QString &f : entries) {
         if (f.startsWith('.')) continue;
-        QString absPath = dir.absoluteFilePath(f);
-        if (PluginManager::isNativeSupported(absPath) || BuildConfig::showUnsupportedFiles()) {
-            m_siblingFiles.append(absPath);
+        const QString entryAbsPath = dir.absoluteFilePath(f);
+        if (isDirTarget || showUnsupported || entryAbsPath == absPath) {
+            m_siblingFiles.append(entryAbsPath);
+        } else {
+            const QString ext = QFileInfo(f).suffix().toLower();
+            if (PluginManager::isExtensionNativeSupportedFast(ext)) {
+                m_siblingFiles.append(entryAbsPath);
+            }
         }
     }
 
@@ -2779,8 +2827,15 @@ void BaseSkin::closeEvent(QCloseEvent *event)
     int keepAliveMin = settings.value("background_keep_alive_minutes", 0).toInt();
 
     if (keepAliveMin != 0) {
-        // Always clear active Zoom & Pan mode before hiding to background daemon so reopening starts fresh
+        // Always clear active Zoom & Pan mode and drop stale folder/RAM caches before hiding to standby
+        // so reopening after external filesystem changes (new folders, edited files) always shows fresh content.
         toggleZoomTool(false);
+        PreloadCacheManager::instance().clear();
+        m_siblingFiles.clear();
+        m_currentIndex = -1;
+        if (m_folderViewer) {
+            m_folderViewer->clear();
+        }
         event->ignore();
         hide();
         m_isDaemonMode = true;
@@ -3907,18 +3962,26 @@ void BaseSkin::openCurrentFolderInGallery()
     // Toggle behavior: if already inside Folder Gallery, return to active file or selected item
     if (m_currentCategory == FileCategory::Folder) {
         QString targetPath;
+        QStringList contextFiles;
         if (m_folderViewer) {
+            contextFiles = m_folderViewer->visibleFilePaths();
             QString selected = m_folderViewer->selectedFilePath();
             if (!selected.isEmpty() && !QFileInfo(selected).isDir()) {
                 targetPath = selected;
             }
         }
         if (targetPath.isEmpty() && !m_previousFilePathBeforeGallery.isEmpty() && QFileInfo::exists(m_previousFilePathBeforeGallery)) {
-            targetPath = m_previousFilePathBeforeGallery;
+            const QString cleanPrev = QDir::cleanPath(QFileInfo(m_previousFilePathBeforeGallery).absoluteFilePath());
+            if (!m_folderViewer || contextFiles.contains(cleanPrev)) {
+                targetPath = m_previousFilePathBeforeGallery;
+            }
+        }
+        if (targetPath.isEmpty() && !contextFiles.isEmpty()) {
+            targetPath = contextFiles.first();
         }
 
         if (!targetPath.isEmpty()) {
-            openFileFromGalleryWithZoom(targetPath);
+            openFileFromGalleryWithZoom(targetPath, contextFiles);
             return;
         }
         return;
