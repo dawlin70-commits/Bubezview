@@ -1233,16 +1233,32 @@ except Exception:
     rm -f "$app_install_dir"/*.tmp "$app_install_dir"/*.old 2>/dev/null || true
 
     # Installa e sincronizza i plugin modulari (.so) nella cartella dedicata dell'applicazione
+    # (scarta/rimuove eventuali .so orfani con dipendenze mancanti da build incrementali precedenti)
     local plugins_dir="$app_install_dir/plugins"
     mkdir -p "$plugins_dir"
     if [ -d "$build_dir/plugins" ]; then
-        find "$build_dir/plugins" -type f -name "*.so" -exec cp -f {} "$plugins_dir/" \; 2>/dev/null || true
+        for so_file in "$build_dir/plugins"/*.so; do
+            [ -f "$so_file" ] || continue
+            if command -v ldd >/dev/null 2>&1 && ldd "$so_file" 2>/dev/null | grep -q "not found"; then
+                rm -f "$so_file" "$plugins_dir/$(basename "$so_file")" 2>/dev/null || true
+                continue
+            fi
+            cp -f "$so_file" "$plugins_dir/" 2>/dev/null || true
+        done
+    fi
+    if command -v ldd >/dev/null 2>&1; then
+        for installed_so in "$plugins_dir"/*.so; do
+            [ -f "$installed_so" ] || continue
+            if ldd "$installed_so" 2>/dev/null | grep -q "not found"; then
+                rm -f "$installed_so" 2>/dev/null || true
+            fi
+        done
     fi
 
-    # Aggiorna il launcher istantaneo D-Bus-first così punta sempre al binario nativo aggiornato
+    # Aggiorna il launcher istantaneo D-Bus-first con auto-riparazione su exit 127 (libreria mancante)
     cat <<LAUNCHER_EOF > "$app_install_dir/bubezview-launch.sh"
 #!/bin/sh
-# BubezView instant D-Bus wakeup launcher (native installation)
+# BubezView instant D-Bus wakeup launcher (native build with exit-127 library auto-repair)
 if [ "\$#" -ge 1 ] && command -v dbus-send >/dev/null 2>&1; then
     if dbus-send --session --type=method_call --print-reply=literal --reply-timeout=300 \\
         --dest=org.bubez.BubezView /org/bubez/BubezView \\
@@ -1250,7 +1266,39 @@ if [ "\$#" -ge 1 ] && command -v dbus-send >/dev/null 2>&1; then
         exit 0
     fi
 fi
-exec "$app_install_dir/$final_exe_name" "\$@"
+"$app_install_dir/$final_exe_name" "\$@"
+rc=\$?
+if [ "\$rc" -eq 127 ] && command -v ldd >/dev/null 2>&1 && ldd "$app_install_dir/$final_exe_name" 2>/dev/null | grep -q "not found"; then
+    INSTALLER="$app_install_dir/Install.sh"
+    [ ! -x "\$INSTALLER" ] && INSTALLER="$app_install_dir/Install"
+    if [ -x "\$INSTALLER" ]; then
+        DO_REBUILD=0
+        if command -v kdialog >/dev/null 2>&1; then
+            kdialog --title "BubezView — Library Update Detected" --yesno "System libraries were updated and BubezView needs a quick rebuild.\n\nRecompile automatically now?" && DO_REBUILD=1
+        elif command -v zenity >/dev/null 2>&1; then
+            zenity --question --title="BubezView — Library Update Detected" --text="System libraries were updated and BubezView needs a quick rebuild.\n\nRecompile automatically now?" && DO_REBUILD=1
+        fi
+        if [ "\$DO_REBUILD" -eq 1 ]; then
+            if command -v zenity >/dev/null 2>&1; then
+                ("\$INSTALLER" --update --cli >/tmp/bubezview_autorepair.log 2>&1; echo "\$?" > /tmp/bubezview_autorepair.rc) | \\
+                    zenity --progress --pulsate --auto-close --no-cancel --title="BubezView — Recompiling" --text="Recompiling BubezView for updated system libraries...\nPlease wait." 2>/dev/null
+                rep_rc=\$(cat /tmp/bubezview_autorepair.rc 2>/dev/null || echo 1)
+            else
+                command -v notify-send >/dev/null 2>&1 && notify-send "BubezView" "Recompiling for updated system libraries..."
+                "\$INSTALLER" --update --cli >/tmp/bubezview_autorepair.log 2>&1
+                rep_rc=\$?
+            fi
+            if [ "\$rep_rc" -eq 0 ]; then
+                exec "$app_install_dir/$final_exe_name" "\$@"
+            elif command -v kdialog >/dev/null 2>&1; then
+                kdialog --title "BubezView — Rebuild Failed" --error "Automatic recompilation failed.\nSee /tmp/bubezview_autorepair.log for details."
+            elif command -v zenity >/dev/null 2>&1; then
+                zenity --error --title="BubezView — Rebuild Failed" --text="Automatic recompilation failed.\nSee /tmp/bubezview_autorepair.log for details."
+            fi
+        fi
+    fi
+fi
+exit "\$rc"
 LAUNCHER_EOF
     chmod +x "$app_install_dir/bubezview-launch.sh" 2>/dev/null || true
 

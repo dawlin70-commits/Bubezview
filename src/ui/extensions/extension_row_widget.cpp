@@ -255,6 +255,9 @@ void ExtensionRowWidget::updateButtonStates()
                 (hwProfile == BuildConfig::HardwareProfile::MissingOnly && !hasSys)) {
                 wantsSource = true;
             }
+            if (!qEnvironmentVariable("APPIMAGE").isEmpty()) {
+                wantsSource = false;
+            }
             if (wantsSource && (m_mod.canCompile || PackageManagerHelper::isCompilableEngine(m_mod.id))) {
                 m_btnInstall->setToolTip(tr("Not installed.\nClick to compile '%1' from source into ~/.local.").arg(m_mod.displayName));
             } else {
@@ -381,6 +384,9 @@ void ExtensionRowWidget::handleInstallClicked()
             hwProfile == BuildConfig::HardwareProfile::AllStable ||
             (hwProfile == BuildConfig::HardwareProfile::MissingOnly && !hasSys)) {
             wantsSource = true;
+        }
+        if (!qEnvironmentVariable("APPIMAGE").isEmpty()) {
+            wantsSource = false;
         }
 
         if (m_mod.id == QLatin1String("engine-folder")) {

@@ -54,6 +54,7 @@ set(APP_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/settings_appearance_tab.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/settings_extensions_tab.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/settings_extra_tab.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/settings_about_tab.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/settings_integration_tab.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/settings/settings_performance_tab.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/dialogs/share_dialog.cpp

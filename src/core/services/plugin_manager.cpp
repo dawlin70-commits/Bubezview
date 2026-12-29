@@ -10,6 +10,7 @@
 #include "interfaces/i_video_studio_plugin.h"
 #include "package_manager_helper.h"
 #include "build_config.h"
+#include "ui/extensions/build_console_dialog.h"
 #ifdef HAVE_LIBARCHIVE
 #include "viewers/archive/archive_viewer.h"
 #endif
@@ -33,6 +34,7 @@
 #include <QApplication>
 #include <QEventLoop>
 #include <QSet>
+#include <QTimer>
 #include <QThread>
 
 const QStringList PluginManager::s_imageExtensions = {
@@ -357,13 +359,81 @@ void PluginManager::discoverPlugins()
     emit pluginsChanged();
 }
 
+void PluginManager::promptRebuildIfIncompatible(QWidget *parentWin)
+{
+    if (m_rebuildPromptShown || m_incompatiblePlugins.isEmpty()) return;
+    if (!qEnvironmentVariable("APPIMAGE").isEmpty()) return;
+    if (!QApplication::instance() || QGuiApplication::platformName() == QLatin1String("offscreen")) {
+        return;
+    }
+
+    QPointer<QWidget> targetParent(parentWin);
+    if (!targetParent) {
+        targetParent = QApplication::activeWindow();
+    }
+    if (!targetParent) {
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w && w->isVisible()) {
+                targetParent = w;
+                break;
+            }
+        }
+    }
+    if (!targetParent || !targetParent->isVisible()) {
+        return;
+    }
+
+    if (m_rebuildPromptScheduled) return;
+    m_rebuildPromptScheduled = true;
+
+    QTimer::singleShot(150, this, [this, targetParent]() {
+        m_rebuildPromptScheduled = false;
+        if (m_rebuildPromptShown || m_incompatiblePlugins.isEmpty() || !targetParent || !targetParent->isVisible()) {
+            return;
+        }
+
+        m_rebuildPromptShown = true;
+        const QString pluginList = m_incompatiblePlugins.join(QStringLiteral(", "));
+        const auto reply = QMessageBox::question(
+            targetParent,
+            tr("System Library Update Detected"),
+            tr("<p>System libraries (such as Qt or Poppler/MPV) were updated and the following "
+               "BubezView plugin(s) could not be loaded:</p>"
+               "<p><code>%1</code></p>"
+               "<p>Would you like to recompile BubezView automatically now to restore them?</p>")
+                .arg(pluginList.toHtmlEscaped()),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::Yes);
+        if (reply == QMessageBox::Yes) {
+            BuildConsoleDialog console(targetParent);
+            console.startBuild();
+            console.exec();
+        }
+    });
+}
+
 void PluginManager::loadPluginFromFile(const QString &filePath)
 {
     QPluginLoader *loader = new QPluginLoader(filePath, this);
     QObject *instance = loader->instance();
     if (!instance) {
-        qDebug() << "[PluginManager] Failed to load plugin from" << filePath << ":" << loader->errorString();
+        const QString errStr = loader->errorString();
+        qDebug() << "[PluginManager] Failed to load plugin from" << filePath << ":" << errStr;
         delete loader;
+
+        // Zero-overhead native ABI/Qt-upgrade detection: only runs when a bubez_*.so actually fails to load.
+        // Language-independent (QPluginLoader::errorString() is localized by Qt into Italian/etc.).
+        // Never triggers in AppImage mode or headless/offscreen test runs.
+        if (qEnvironmentVariable("APPIMAGE").isEmpty() && !m_rebuildPromptShown && !errStr.isEmpty()) {
+            const QString fname = QFileInfo(filePath).fileName();
+            const QString lowerName = fname.toLower();
+            if (lowerName.startsWith(QLatin1String("bubez_")) || lowerName.startsWith(QLatin1String("libbubez_"))) {
+                if (!m_incompatiblePlugins.contains(fname)) {
+                    m_incompatiblePlugins.append(fname);
+                }
+                promptRebuildIfIncompatible(nullptr);
+            }
+        }
         return;
     }
     qDebug() << "[PluginManager] Successfully loaded plugin from" << filePath;

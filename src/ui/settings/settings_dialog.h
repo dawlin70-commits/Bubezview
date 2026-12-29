@@ -23,6 +23,7 @@ class SettingsIntegrationTab;
 class SettingsPerformanceTab;
 class SettingsExtensionsTab;
 class SettingsExtraTab;
+class SettingsAboutTab;
 
 /**
  * @class SettingsDialog
@@ -43,7 +44,8 @@ public:
         Performance = 2,        ///< Compiler level (-O2/-O3), prefetching, and standby
         Extensions = 3,         ///< Interactive functional module catalog
         SystemTools = 4,        ///< System maintenance, diagnostics, cache, and integrations
-        Extra = 4               ///< Backwards-compatible alias for SystemTools
+        Extra = 4,              ///< Backwards-compatible alias for SystemTools
+        About = 5               ///< Application version, distribution mode, and updater
     };
 
     /**
@@ -119,6 +121,7 @@ private:
     SettingsPerformanceTab *m_performanceTab = nullptr;
     SettingsExtensionsTab *m_extensionsTab = nullptr;
     SettingsExtraTab *m_extraTab = nullptr;
+    SettingsAboutTab *m_aboutTab = nullptr;
 
     // Initial build config snapshot for pending changes tracking
     bool m_initialPdfStatic = false;

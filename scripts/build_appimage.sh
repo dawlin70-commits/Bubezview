@@ -96,6 +96,20 @@ cp build_appimage/plugins/*.so build_appimage/AppDir/usr/bin/plugins/
 cp resources/bubezview.desktop build_appimage/AppDir/usr/share/applications/bubezview.desktop
 cp resources/icons/bubezview.png build_appimage/AppDir/usr/share/icons/hicolor/256x256/apps/bubezview.png
 
+# Bundle lightweight self-contained CLI tools (FFmpeg/FFprobe, QPDF, 7-Zip, Chromaprint fpcalc, Tesseract OCR)
+for cli_bin in /usr/bin/ffmpeg /usr/bin/ffprobe /usr/bin/qpdf /usr/bin/7zz /usr/bin/fpcalc /usr/bin/tesseract; do
+    if [ -x \"\$cli_bin\" ]; then
+        cp -L \"\$cli_bin\" build_appimage/AppDir/usr/bin/
+    fi
+done
+if [ -x build_appimage/AppDir/usr/bin/7zz ] && [ ! -e build_appimage/AppDir/usr/bin/7z ]; then
+    ln -sf 7zz build_appimage/AppDir/usr/bin/7z
+fi
+if [ -f /usr/share/tesseract-ocr/5/tessdata/eng.traineddata ]; then
+    mkdir -p build_appimage/AppDir/usr/share/tessdata
+    cp -f /usr/share/tesseract-ocr/5/tessdata/eng.traineddata build_appimage/AppDir/usr/share/tessdata/
+fi
+
 export APPIMAGE_EXTRACT_AND_RUN=1
 export QMAKE=/usr/bin/qmake6
 export EXTRA_PLATFORM_PLUGINS='libqwayland-egl.so;libqwayland-generic.so;libqoffscreen.so'
@@ -108,8 +122,36 @@ export PATH=\"/tmp/appimage_tools:\$PATH\"
     --executable build_appimage/AppDir/usr/bin/bubezview \
     --desktop-file build_appimage/AppDir/usr/share/applications/bubezview.desktop \
     --icon-file build_appimage/AppDir/usr/share/icons/hicolor/256x256/apps/bubezview.png \
+    --deploy-deps-only build_appimage/AppDir/usr/bin \
     --deploy-deps-only build_appimage/AppDir/usr/bin/plugins \
-    --plugin qt \
+    --plugin qt
+
+# Prune host-bridging plugins/libraries that cause ABI mismatches on newer distros:
+# - GStreamer (we use self-contained libffmpegmediaplugin.so + libmpv)
+# - GPU driver loaders (VA-API, VDPAU, Vulkan ICD) which must match the host Mesa/NVIDIA drivers
+rm -f build_appimage/AppDir/usr/plugins/multimedia/libgstreamermediaplugin.so
+rm -f build_appimage/AppDir/usr/lib/libgst*.so*
+rm -f build_appimage/AppDir/usr/lib/libva*.so* \
+      build_appimage/AppDir/usr/lib/libvdpau*.so* \
+      build_appimage/AppDir/usr/lib/libvulkan*.so*
+
+# Write isolated AppRun wrapper to prevent host Qt/GStreamer env vars from leaking into AppImage
+# and expose bundled CLI tools (ffmpeg, ffprobe, qpdf, 7z, fpcalc, tesseract) on PATH
+cat <<'APPRUN_EOF' > /tmp/bubez_AppRun
+#!/bin/sh
+SELF=\"\$(readlink -f \"\$0\")\"
+HERE=\"\${SELF%/*}\"
+unset QT_PLUGIN_PATH QML2_IMPORT_PATH GST_PLUGIN_PATH GST_PLUGIN_SYSTEM_PATH GST_PLUGIN_SYSTEM_PATH_1_0
+export PATH=\"\${HERE}/usr/bin:\${PATH}\"
+export TESSDATA_PREFIX=\"\${TESSDATA_PREFIX:-\${HERE}/usr/share/tessdata}\"
+export QT_MEDIA_BACKEND=\"\${QT_MEDIA_BACKEND:-ffmpeg}\"
+exec \"\${HERE}/usr/bin/bubezview\" \"\$@\"
+APPRUN_EOF
+chmod +x /tmp/bubez_AppRun
+
+/tmp/appimage_tools/linuxdeploy-x86_64.AppImage \
+    --appdir build_appimage/AppDir \
+    --custom-apprun /tmp/bubez_AppRun \
     --output appimage
 
 chown ${HOST_UID}:${HOST_GID} '${OUTPUT_FILE}' 2>/dev/null || true

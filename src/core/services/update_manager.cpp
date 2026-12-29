@@ -279,8 +279,12 @@ void UpdateManager::checkForUpdates(bool silent)
             info.sha256 = sha256;
             info.signature = signature;
             info.isAuthentic = isAuthentic;
+            m_hasAvailableUpdate = true;
+            m_availableUpdate = info;
             emit updateAvailable(info);
         } else {
+            m_hasAvailableUpdate = false;
+            m_availableUpdate = ReleaseInfo{};
             emit alreadyUpToDate();
         }
     });

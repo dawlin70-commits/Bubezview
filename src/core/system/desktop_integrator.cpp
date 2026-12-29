@@ -80,18 +80,69 @@ static QString ensureFastLauncherScript(const QString &appPath)
     QString quotedApp = appPath;
     quotedApp.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
 
-    const QString script = QStringLiteral(
-        "#!/bin/sh\n"
-        "# BubezView instant D-Bus wakeup launcher (works for both native builds and AppImage)\n"
-        "if [ \"$#\" -ge 1 ] && command -v dbus-send >/dev/null 2>&1; then\n"
-        "    if dbus-send --session --type=method_call --print-reply=literal --reply-timeout=300 \\\n"
-        "        --dest=org.bubez.BubezView /org/bubez/BubezView \\\n"
-        "        org.nemo.Preview.ShowFile \"string:$1\" int32:0 boolean:false >/dev/null 2>&1; then\n"
-        "        exit 0\n"
-        "    fi\n"
-        "fi\n"
-        "exec '%1' \"$@\"\n"
-    ).arg(quotedApp);
+    const bool isAppImage = !qEnvironmentVariable("APPIMAGE").isEmpty();
+    QString script;
+    if (isAppImage) {
+        script = QStringLiteral(
+            "#!/bin/sh\n"
+            "# BubezView instant D-Bus wakeup launcher (AppImage)\n"
+            "if [ \"$#\" -ge 1 ] && command -v dbus-send >/dev/null 2>&1; then\n"
+            "    if dbus-send --session --type=method_call --print-reply=literal --reply-timeout=300 \\\n"
+            "        --dest=org.bubez.BubezView /org/bubez/BubezView \\\n"
+            "        org.nemo.Preview.ShowFile \"string:$1\" int32:0 boolean:false >/dev/null 2>&1; then\n"
+            "        exit 0\n"
+            "    fi\n"
+            "fi\n"
+            "exec '%1' \"$@\"\n"
+        ).arg(quotedApp);
+    } else {
+        // Native build: zero-overhead startup; only if the dynamic linker exits with 127
+        // (missing shared library after a rolling-release upgrade), offer automatic rebuild.
+        script = QStringLiteral(
+            "#!/bin/sh\n"
+            "# BubezView instant D-Bus wakeup launcher (native build with exit-127 library auto-repair)\n"
+            "if [ \"$#\" -ge 1 ] && command -v dbus-send >/dev/null 2>&1; then\n"
+            "    if dbus-send --session --type=method_call --print-reply=literal --reply-timeout=300 \\\n"
+            "        --dest=org.bubez.BubezView /org/bubez/BubezView \\\n"
+            "        org.nemo.Preview.ShowFile \"string:$1\" int32:0 boolean:false >/dev/null 2>&1; then\n"
+            "        exit 0\n"
+            "    fi\n"
+            "fi\n"
+            "'%1' \"$@\"\n"
+            "rc=$?\n"
+            "if [ \"$rc\" -eq 127 ] && command -v ldd >/dev/null 2>&1 && ldd '%1' 2>/dev/null | grep -q \"not found\"; then\n"
+            "    INSTALLER=\"$HOME/.local/share/bubezview/Install.sh\"\n"
+            "    [ ! -x \"$INSTALLER\" ] && INSTALLER=\"$HOME/.local/share/bubezview/Install\"\n"
+            "    if [ -x \"$INSTALLER\" ]; then\n"
+            "        DO_REBUILD=0\n"
+            "        if command -v kdialog >/dev/null 2>&1; then\n"
+            "            kdialog --title \"BubezView — Library Update Detected\" --yesno \"System libraries were updated and BubezView needs a quick rebuild.\\n\\nRecompile automatically now?\" && DO_REBUILD=1\n"
+            "        elif command -v zenity >/dev/null 2>&1; then\n"
+            "            zenity --question --title=\"BubezView — Library Update Detected\" --text=\"System libraries were updated and BubezView needs a quick rebuild.\\n\\nRecompile automatically now?\" && DO_REBUILD=1\n"
+            "        fi\n"
+            "        if [ \"$DO_REBUILD\" -eq 1 ]; then\n"
+            "            if command -v zenity >/dev/null 2>&1; then\n"
+            "                (\"$INSTALLER\" --update --cli >/tmp/bubezview_autorepair.log 2>&1; echo \"$?\" > /tmp/bubezview_autorepair.rc) | \\\n"
+            "                    zenity --progress --pulsate --auto-close --no-cancel --title=\"BubezView — Recompiling\" --text=\"Recompiling BubezView for updated system libraries...\\nPlease wait.\" 2>/dev/null\n"
+            "                rep_rc=$(cat /tmp/bubezview_autorepair.rc 2>/dev/null || echo 1)\n"
+            "            else\n"
+            "                command -v notify-send >/dev/null 2>&1 && notify-send \"BubezView\" \"Recompiling for updated system libraries...\"\n"
+            "                \"$INSTALLER\" --update --cli >/tmp/bubezview_autorepair.log 2>&1\n"
+            "                rep_rc=$?\n"
+            "            fi\n"
+            "            if [ \"$rep_rc\" -eq 0 ]; then\n"
+            "                exec '%1' \"$@\"\n"
+            "            elif command -v kdialog >/dev/null 2>&1; then\n"
+            "                kdialog --title \"BubezView — Rebuild Failed\" --error \"Automatic recompilation failed.\\nSee /tmp/bubezview_autorepair.log for details.\"\n"
+            "            elif command -v zenity >/dev/null 2>&1; then\n"
+            "                zenity --error --title=\"BubezView — Rebuild Failed\" --text=\"Automatic recompilation failed.\\nSee /tmp/bubezview_autorepair.log for details.\"\n"
+            "            fi\n"
+            "        fi\n"
+            "    fi\n"
+            "fi\n"
+            "exit \"$rc\"\n"
+        ).arg(quotedApp);
+    }
 
     QFile f(scriptPath);
     if (f.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {

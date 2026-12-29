@@ -106,6 +106,12 @@ int main(int argc, char *argv[])
         }
     }
 
+    // In portable AppImage mode, force Qt6Multimedia's self-contained FFmpeg backend so
+    // GStreamer never loads ABI-incompatible host plugins (which causes SIGSEGV on newer distros).
+    if (!qEnvironmentVariable("APPIMAGE").isEmpty() && !qEnvironmentVariableIsSet("QT_MEDIA_BACKEND")) {
+        qputenv("QT_MEDIA_BACKEND", "ffmpeg");
+    }
+
     // Fast-path single-instance D-Bus handoff BEFORE QApplication / Wayland / X11 / QSS initialization:
     // If a BubezView instance is already running (e.g. in RAM standby), forward the target file
     // via a direct D-Bus method call (no XML introspection) and exit in ~2 ms so Dolphin/KIO
@@ -386,7 +392,7 @@ int main(int argc, char *argv[])
             ThemeManager::setPreset(preset);
             ThemeManager::applyTheme(&app, nullptr);
 
-            for (int i = 0; i < 5; ++i) {
+            for (int i = 0; i < 6; ++i) {
                 SettingsDialog dlg(nullptr, static_cast<SettingsDialog::TabIndex>(i));
                 dlg.show();
                 for (int w = 0; w < 10; ++w) {
@@ -765,6 +771,7 @@ int main(int argc, char *argv[])
             return 0;
         }
         window.show();
+        PluginManager::instance().promptRebuildIfIncompatible(&window);
 
         if (parser.isSet(screenshotOption)) {
             // Allow asynchronous workers and rendering to complete
@@ -789,6 +796,7 @@ int main(int argc, char *argv[])
                 return 0;
             }
             window.show();
+        PluginManager::instance().promptRebuildIfIncompatible(&window);
         } else {
             return 0;
         }

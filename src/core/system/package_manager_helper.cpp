@@ -17,6 +17,7 @@
 #include <QAbstractButton>
 #include <QProgressDialog>
 #include <QApplication>
+#include <QClipboard>
 #include <QRegularExpression>
 #include <QMutex>
 #include <QMutexLocker>
@@ -242,10 +243,22 @@ QString PackageManagerHelper::getInstallCommand(const QString &componentId)
             return QString("sudo apk add %1").arg(pkg);
         case DistroFamily::Gentoo:
             return QString("sudo emerge --ask %1").arg(pkg);
-        case DistroFamily::Immutable:
-            return QString("# Immutable system. Use overlay or compile from source:\nrpm-ostree install %1  # (on Fedora Silverblue)\n# or compile directly from source in BubezView").arg(pkg);
+        case DistroFamily::Immutable: {
+            if (QFile::exists(QStringLiteral("/etc/NIXOS")) || QFile::exists(QStringLiteral("/nix/store"))) {
+                return QStringLiteral("# Add to /etc/nixos/configuration.nix:\nenvironment.systemPackages = with pkgs; [ %1 ];\n# Then apply:\nsudo nixos-rebuild switch").arg(pkg);
+            }
+            QFile osRel(QStringLiteral("/etc/os-release"));
+            QString osText;
+            if (osRel.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                osText = QString::fromUtf8(osRel.readAll()).toLower();
+            }
+            if (osText.contains(QLatin1String("microos")) || osText.contains(QLatin1String("aeon")) || osText.contains(QLatin1String("kalpa"))) {
+                return QStringLiteral("sudo transactional-update pkg install %1").arg(pkg);
+            }
+            return QStringLiteral("rpm-ostree install %1").arg(pkg);
+        }
         default:
-            return QObject::tr("Install package '%1' using the system package manager.").arg(pkg);
+            return QObject::tr("Install package '%1' using your distribution's package manager.").arg(pkg);
     }
 }
 
@@ -352,10 +365,59 @@ bool PackageManagerHelper::installComponentInteractive(const QString &componentI
         return false;
     }
 
+    const bool isAppImage = !qEnvironmentVariable("APPIMAGE").isEmpty();
+    const bool allowSourceCompile = (compilable && !isAppImage);
+
+    auto showManualInstallDialog = [&](const QString &title, const QString &introHtml, const QString &errDetail) -> bool {
+        const QString cmd = getInstallCommand(componentId);
+        const QString errBlock = errDetail.isEmpty()
+            ? QString()
+            : QObject::tr("<p><b>Details:</b> %1</p>").arg(errDetail.trimmed().toHtmlEscaped());
+        const QString actionLabel = (fam == DistroFamily::Immutable)
+            ? QObject::tr("Apply this configuration / command on your immutable system:")
+            : QObject::tr("Run this command in your terminal:");
+
+        QMessageBox dlg(parentWidget);
+        dlg.setWindowTitle(title);
+        dlg.setIcon(QMessageBox::Information);
+        dlg.setText(QStringLiteral("%1%2<p>%3</p><pre style='padding:8px;'>%4</pre>")
+                        .arg(introHtml, errBlock, actionLabel, cmd.toHtmlEscaped()));
+
+        QAbstractButton *btnCopy = dlg.addButton(QObject::tr("📋 Copy Command"), QMessageBox::ActionRole);
+        QAbstractButton *btnCompileFallback = nullptr;
+        if (allowSourceCompile) {
+            btnCompileFallback = dlg.addButton(QObject::tr("Compile from Source"), QMessageBox::ActionRole);
+        }
+        dlg.addButton(QObject::tr("Close"), QMessageBox::RejectRole);
+        dlg.exec();
+
+        if (dlg.clickedButton() == btnCopy) {
+            if (QClipboard *cb = QApplication::clipboard()) {
+                cb->setText(cmd);
+            }
+            return false;
+        }
+        if (btnCompileFallback && dlg.clickedButton() == btnCompileFallback) {
+            return triggerEngineCompilation(componentId, parentWidget);
+        }
+        return false;
+    };
+
+    if (fam == DistroFamily::Immutable || fam == DistroFamily::Unknown) {
+        const QString intro = (fam == DistroFamily::Immutable)
+            ? QObject::tr("<h3>Immutable System Detected (%1)</h3>"
+                          "<p>The component <b>%2</b> (<code>%3</code>) should be layered or added to your system configuration.</p>")
+                  .arg(distroDisplayName(), displayName, pkg)
+            : QObject::tr("<h3>Manual Installation Required</h3>"
+                          "<p>Your distribution (%1) is not handled automatically. Install <b>%2</b> (<code>%3</code>) manually.</p>")
+                  .arg(distroDisplayName(), displayName, pkg);
+        return showManualInstallDialog(QObject::tr("Manual Installation Instructions"), intro, QString());
+    }
+
     const auto hwProf = BuildConfig::instance().activeHardwareProfile();
     const auto mode = BuildConfig::instance().componentSourceMode(componentId);
 
-    if (compilable && hwProf != BuildConfig::HardwareProfile::SystemPackages) {
+    if (allowSourceCompile && hwProf != BuildConfig::HardwareProfile::SystemPackages) {
         if (mode == BuildConfig::ComponentSourceMode::LocalSource ||
             hwProf == BuildConfig::HardwareProfile::AllSource ||
             hwProf == BuildConfig::HardwareProfile::AllStable ||
@@ -410,26 +472,11 @@ bool PackageManagerHelper::installComponentInteractive(const QString &componentI
         return true;
     }
 
-    // Installation failed! If it is a compilable engine, prompt the backup plan
-    if (compilable) {
-        QMessageBox failMsg(parentWidget);
-        failMsg.setWindowTitle(QObject::tr("Installation Failed — Backup Plan"));
-        failMsg.setText(QObject::tr("<h3>System installation failed</h3>"
-                                   "<p>Could not install package <code>%1</code> via the system package manager.</p>"
-                                   "<p><b>Error details:</b> %2</p>"
-                                   "<p><b>Backup plan:</b> Would you like to compile the engine from source?</p>")
-                                   .arg(pkg, installError.isEmpty() ? QObject::tr("Unknown error") : installError.trimmed().toHtmlEscaped()));
-        QAbstractButton *btnCompileFallback = failMsg.addButton(QObject::tr("Compile from Source"), QMessageBox::ActionRole);
-        QAbstractButton *btnCancelFallback = failMsg.addButton(QObject::tr("Cancel"), QMessageBox::RejectRole);
-        Q_UNUSED(btnCancelFallback);
-        failMsg.exec();
-
-        if (failMsg.clickedButton() == btnCompileFallback) {
-            return triggerEngineCompilation(componentId, parentWidget);
-        }
-    }
-
-    return false;
+    // Automated installation failed: always present copyable terminal / immutable config instructions
+    const QString failIntro = QObject::tr("<h3>Automated installation could not complete</h3>"
+                                          "<p>Could not install package <code>%1</code> automatically on <b>%2</b>.</p>")
+                                  .arg(pkg, distroDisplayName());
+    return showManualInstallDialog(QObject::tr("Manual Installation Command"), failIntro, installError);
 }
 
 bool PackageManagerHelper::runPrivilegedInstall(const QStringList &packageNames, QWidget *parentWidget, QString *outError)

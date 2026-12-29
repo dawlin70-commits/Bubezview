@@ -9,6 +9,7 @@
 #include "settings/settings_performance_tab.h"
 #include "settings/settings_extensions_tab.h"
 #include "settings/settings_extra_tab.h"
+#include "settings/settings_about_tab.h"
 #include "build_config.h"
 #include "build_console_dialog.h"
 #include "theme_manager.h"
@@ -149,6 +150,9 @@ void SettingsDialog::setupUi()
     connect(m_extraTab, &SettingsExtraTab::recompileRequested, this, [this](const QString &t) { startRecompilation(t); });
     m_tabWidget->addTab(m_extraTab, tr("System Tools"));
 
+    m_aboutTab = new SettingsAboutTab(this);
+    m_tabWidget->addTab(m_aboutTab, tr("Info"));
+
     containerLayout->addWidget(m_tabWidget, 1);
 
     // Pending recompile notification banner
@@ -210,6 +214,7 @@ void SettingsDialog::updateAllThemeStyles()
     if (m_performanceTab) m_performanceTab->updateThemeStyles();
     if (m_extensionsTab) m_extensionsTab->updateThemeStyles();
     if (m_extraTab) m_extraTab->updateThemeStyles();
+    if (m_aboutTab) m_aboutTab->updateThemeStyles();
 
     if (m_container) {
         if (active == ThemePreset::ZincGray) {

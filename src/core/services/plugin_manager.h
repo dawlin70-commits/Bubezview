@@ -89,6 +89,13 @@ public:
     static bool isNativeSupported(const QString &filePath);
 
     /**
+     * @brief Prompts the user once per session to recompile plugins if any .so failed to load
+     *        due to a system Qt or shared-library ABI upgrade (zero overhead when healthy).
+     * @param parentWin Optional visible parent window for the modal confirmation dialog.
+     */
+    void promptRebuildIfIncompatible(QWidget *parentWin = nullptr);
+
+    /**
      * @brief Scans system and user plugin directories to locate and load valid viewer plugins (.so).
      */
     void discoverPlugins();
@@ -233,4 +240,8 @@ private:
     IVideoStudioPlugin *m_videoStudioPlugin = nullptr;
     QPluginLoader *m_videoStudioLoader = nullptr;
     QString m_videoStudioPath;
+
+    QStringList m_incompatiblePlugins;
+    bool m_rebuildPromptScheduled = false;
+    bool m_rebuildPromptShown = false;
 };

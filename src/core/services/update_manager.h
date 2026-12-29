@@ -82,6 +82,18 @@ public:
      */
     QString findInstallerScript() const;
 
+    /**
+     * @brief Returns whether a newer release has been detected during this session.
+     * @return True if an update is cached and available to install.
+     */
+    bool hasAvailableUpdate() const { return m_hasAvailableUpdate; }
+
+    /**
+     * @brief Returns the cached ReleaseInfo for the latest detected update.
+     * @return ReleaseInfo populated by the most recent update check, or empty struct if up to date.
+     */
+    ReleaseInfo availableUpdate() const { return m_availableUpdate; }
+
 signals:
     /**
      * @brief Emitted when a newer release is discovered on the server.
@@ -108,4 +120,6 @@ private:
     UpdateManager &operator=(const UpdateManager &) = delete;
 
     QNetworkAccessManager m_networkManager;
+    bool m_hasAvailableUpdate = false;
+    ReleaseInfo m_availableUpdate;
 };
