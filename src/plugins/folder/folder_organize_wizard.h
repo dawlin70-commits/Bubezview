@@ -203,8 +203,29 @@ private:
     void trashWorkingFiles(const QStringList &paths);
     /** @brief Rotates a photo 90° clockwise losslessly (EXIF Orientation for JPEG/WebP, mtime-safe fallback for PNG/BMP). */
     void rotateWorkingPhoto(const QString &filePath);
-    /** @brief Opens the Set Location dialog (offline GeoLocator search + Google Lens) to tag explicit, checked, or visible photos losslessly. */
+    /** @brief City-only suggestion aggregated during a photo-by-photo Gemini AI scan (never includes exact landmarks). */
+    struct SuggestedCityInfo {
+        QString city;               ///< Municipality name (e.g. "Ampezzo").
+        QString countryCode;        ///< 2-letter ISO country code (e.g. "IT").
+        bool hasGps = false;        ///< True if municipality-center coordinates are available.
+        double latitude = 0.0;      ///< Municipality-center latitude.
+        double longitude = 0.0;     ///< Municipality-center longitude.
+        int photoCount = 0;         ///< Number of photos recognized in this city during the scan.
+
+        QString displayCity() const {
+            if (city.isEmpty()) return QString();
+            return countryCode.isEmpty() ? city : QStringLiteral("%1 (%2)").arg(city, countryCode);
+        }
+    };
+
+    /** @brief Opens the Set Location dialog (Gemini AI recognition + offline GeoLocator search + Google Lens) to tag explicit, checked, or visible photos losslessly. */
     void openSetLocationDialog(const QStringList &explicitPaths = {});
+    /** @brief Runs photo-by-photo Gemini AI recognition across @p targetPaths, saves recognized places losslessly, and opens the unrecognized review dialog at the end. */
+    void runPhotoByPhotoGeminiScan(const QStringList &targetPaths);
+    /** @brief Opens the end-of-scan review dialog showing unrecognized photos and suggesting the cities (without exact landmarks) found during the scan. */
+    void openUnrecognizedPhotosLocationDialog(const QStringList &unrecognizedPaths,
+                                              int recognizedCount,
+                                              const QVector<SuggestedCityInfo> &suggestedCities);
     /** @brief Writes only Location/GPS metadata losslessly to @p paths (preserving capture dates and other fields). */
     void applyLocationToPhotos(const QStringList &paths, const QString &city, const QString &country,
                                const QString &landmark, bool hasGps, double lat, double lon);

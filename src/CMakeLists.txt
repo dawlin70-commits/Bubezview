@@ -9,6 +9,7 @@ set(APP_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/core/system/dbus_previewer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/system/desktop_integrator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/services/exif_parser.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/services/gemini_location_service.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/services/geo_locator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/services/image_processor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/system/gpu_acceleration_manager.cpp
@@ -30,6 +31,7 @@ set(APP_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/extensions/fallback_notice_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/dialogs/font_resolution_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/dialogs/frameless_dialog.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/dialogs/gemini_api_key_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/filmstrip_widget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/extensions/first_run_wizard.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/dialogs/goto_folder_dialog.cpp

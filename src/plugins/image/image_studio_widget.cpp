@@ -6,7 +6,14 @@
 #include "image_studio_widget.h"
 #include "core/services/theme_manager.h"
 #include "core/services/exif_parser.h"
+#include "core/services/gemini_location_service.h"
 #include "core/services/geo_locator.h"
+#include "ui/dialogs/frameless_dialog.h"
+#include "ui/dialogs/gemini_api_key_dialog.h"
+#include "ui/vector_icons.h"
+
+#include <QAction>
+#include <QMenu>
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -412,6 +419,37 @@ void ImageStudioWidget::setupUi()
             addLabeledInput(tr("Place / Landmark"), m_editMetaLocation, tr("e.g. Piazza Garibaldi"));
             addLabeledInput(tr("GPS Coordinates (lat, lon)"), m_editMetaGps, tr("e.g. 41.891930, 12.511330"));
 
+            m_btnGeminiLocate = new QPushButton(tr("Identify Place with Gemini AI"), card);
+            m_btnGeminiLocate->setObjectName(QStringLiteral("ImageStudioPrimaryBtn"));
+            m_btnGeminiLocate->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Sparkles, QColor("#ffffff"), 14));
+            m_btnGeminiLocate->setIconSize(QSize(14, 14));
+            m_btnGeminiLocate->setCursor(Qt::PointingHandCursor);
+            m_btnGeminiLocate->setMinimumHeight(28);
+            m_btnGeminiLocate->setToolTip(
+                tr("Automatically recognizes city, country, landmark, and GPS coordinates via Google Gemini AI (requires your free personal API key). Right-click to change saved API key."));
+            m_btnGeminiLocate->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(m_btnGeminiLocate, &QPushButton::clicked, this, &ImageStudioWidget::identifyLocationWithGemini);
+            connect(m_btnGeminiLocate, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+                if (!m_btnGeminiLocate) return;
+                QMenu menu(this);
+                QAction *actKey = menu.addAction(tr("Configure Gemini API Key..."));
+                connect(actKey, &QAction::triggered, this, [this]() {
+                    if (GeminiApiKeyDialog::promptApiKey(this->window())) {
+                        if (m_onMetadataStatus) {
+                            m_onMetadataStatus(tr("Gemini API key saved"));
+                        }
+                    }
+                });
+                menu.exec(m_btnGeminiLocate->mapToGlobal(pos));
+            });
+            cardLay->addWidget(m_btnGeminiLocate);
+
+            m_lblGeminiStatus = new QLabel(card);
+            m_lblGeminiStatus->setObjectName(QStringLiteral("ImageStudioValLabel"));
+            m_lblGeminiStatus->setWordWrap(true);
+            m_lblGeminiStatus->hide();
+            cardLay->addWidget(m_lblGeminiStatus);
+
             m_btnGoogleLens = new QPushButton(tr("Search Place with Google Lens"), card);
             m_btnGoogleLens->setObjectName(QStringLiteral("ImageStudioSecBtn"));
             m_btnGoogleLens->setCursor(Qt::PointingHandCursor);
@@ -637,6 +675,10 @@ void ImageStudioWidget::refreshMetadataFields()
         m_listCityResults->clear();
         m_listCityResults->setVisible(false);
     }
+    if (m_lblGeminiStatus) {
+        m_lblGeminiStatus->clear();
+        m_lblGeminiStatus->hide();
+    }
     const bool dbAvailable = GeoLocator::instance().isDatabaseAvailable();
     if (m_btnDownloadCityDb) {
         m_btnDownloadCityDb->setVisible(!dbAvailable);
@@ -823,6 +865,95 @@ bool ImageStudioWidget::eventFilter(QObject *watched, QEvent *event)
     return IImageStudioWidget::eventFilter(watched, event);
 }
 
+void ImageStudioWidget::identifyLocationWithGemini()
+{
+    if (m_sourceImage.isNull() && m_sourceFilePath.isEmpty()) {
+        return;
+    }
+
+    if (!GeminiLocationService::instance().hasApiKey()) {
+        if (!GeminiApiKeyDialog::promptApiKey(this->window())) {
+            return;
+        }
+    }
+
+    hideCityPopup();
+    if (m_btnGeminiLocate) {
+        m_btnGeminiLocate->setEnabled(false);
+    }
+    if (m_lblGeminiStatus) {
+        m_lblGeminiStatus->setText(tr("⏳ Analyzing photo with Gemini AI..."));
+        m_lblGeminiStatus->show();
+    }
+    if (m_onMetadataStatus) {
+        m_onMetadataStatus(tr("Analyzing photo with Gemini AI..."));
+    }
+
+    const QString requestedPath = m_sourceFilePath;
+    auto handleResult = [this, requestedPath](const GeminiLocationService::LocationResult &res) {
+        if (m_btnGeminiLocate) {
+            m_btnGeminiLocate->setEnabled(true);
+        }
+        // Ignore stale callback if the user switched to a different image while in flight
+        if (!requestedPath.isEmpty() && !m_sourceFilePath.isEmpty() && m_sourceFilePath != requestedPath) {
+            return;
+        }
+
+        if (!res.ok) {
+            if (res.authError) {
+                GeminiLocationService::instance().setApiKey(QString());
+                FramelessDialog::showMessage(
+                    this->window(),
+                    tr("Invalid Gemini API Key"),
+                    tr("Google Gemini rejected the API key:\n\n%1\n\nPlease enter a valid personal key.")
+                        .arg(res.errorMessage),
+                    FramelessDialog::MessageSeverity::Warning);
+            }
+            if (m_lblGeminiStatus) {
+                m_lblGeminiStatus->setText(QStringLiteral("⚠ ") + res.errorMessage);
+                m_lblGeminiStatus->show();
+            }
+            if (m_onMetadataStatus) {
+                m_onMetadataStatus(res.errorMessage);
+            }
+            return;
+        }
+
+        if (m_editMetaCity && !res.city.isEmpty()) {
+            m_editMetaCity->setText(res.city);
+        }
+        if (m_editMetaCountry && !res.countryCode.isEmpty()) {
+            m_editMetaCountry->setText(res.countryCode);
+        }
+        if (m_editMetaLocation && !res.landmark.isEmpty()) {
+            m_editMetaLocation->setText(res.landmark);
+        }
+        if (m_editMetaGps && res.hasGps) {
+            m_editMetaGps->setText(QStringLiteral("%1, %2")
+                                       .arg(QString::number(res.latitude, 'f', 6),
+                                            QString::number(res.longitude, 'f', 6)));
+        }
+
+        const QString summary = (!res.displayCity().isEmpty() && !res.landmark.isEmpty())
+            ? QStringLiteral("%1 — %2").arg(res.displayCity(), res.landmark)
+            : (!res.displayCity().isEmpty() ? res.displayCity() : res.landmark);
+
+        if (m_lblGeminiStatus) {
+            m_lblGeminiStatus->setText(tr("✓ Identified: %1").arg(summary));
+            m_lblGeminiStatus->show();
+        }
+        if (m_onMetadataStatus) {
+            m_onMetadataStatus(tr("Gemini AI identified: %1").arg(summary));
+        }
+    };
+
+    if (!m_sourceImage.isNull()) {
+        GeminiLocationService::instance().identifyLocationFromImageAsync(this, m_sourceImage, std::move(handleResult));
+    } else {
+        GeminiLocationService::instance().identifyLocationFromFileAsync(this, m_sourceFilePath, std::move(handleResult));
+    }
+}
+
 void ImageStudioWidget::searchLocationWithGoogleLens()
 {
     if (!m_sourceImage.isNull()) {
@@ -986,10 +1117,16 @@ void ImageStudioWidget::updateTheme()
         "   color: #ffffff; border: none; border-radius: 8px; padding: 0px 10px; font-weight: 600; font-size: 11.5px;"
         "}"
         "QPushButton#ImageStudioPrimaryBtn:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #7dd3fc, stop:1 #3b82f6); }"
+        "QPushButton#ImageStudioPrimaryBtn:disabled {"
+        "   background: %7; color: %5; border: 1px solid %4;"
+        "}"
         "QPushButton#ImageStudioSecBtn {"
         "   background-color: %7; color: %2; border: 1px solid %4; border-radius: 8px; padding: 0px 8px; font-weight: 600; font-size: 11px;"
         "}"
         "QPushButton#ImageStudioSecBtn:hover { background-color: %8; }"
+        "QMenu { background-color: %3; color: %2; border: 1px solid %4; border-radius: 8px; padding: 4px; }"
+        "QMenu::item { padding: 5px 12px; border-radius: 5px; font-size: 11.5px; }"
+        "QMenu::item:selected { background-color: #0284c7; color: #ffffff; }"
     ).arg(bg, text, cardBg, border, subText, inputBg, secBtnBg, secBtnHover);
 
     const QString scrollCss = ThemeManager::scrollBarStyleSheet(preset);

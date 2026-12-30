@@ -86,6 +86,7 @@ private:
     void onCitySearchTextChanged(const QString &text);
     void applySelectedCityItem(QListWidgetItem *item);
     void hideCityPopup();
+    void identifyLocationWithGemini();
     void searchLocationWithGoogleLens();
     void saveMetadataLossless();
     void stripMetadataLossless();
@@ -132,6 +133,8 @@ private:
     QLineEdit *m_editMetaGps = nullptr;
     QLineEdit *m_editMetaAuthor = nullptr;
     QLineEdit *m_editMetaDescription = nullptr;
+    QPushButton *m_btnGeminiLocate = nullptr;
+    QLabel *m_lblGeminiStatus = nullptr;
     QPushButton *m_btnGoogleLens = nullptr;
     QPushButton *m_btnDownloadCityDb = nullptr;
     QPushButton *m_btnMetaSave = nullptr;

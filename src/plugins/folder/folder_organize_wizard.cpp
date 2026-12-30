@@ -9,7 +9,9 @@
 #include "video_tag_dialog.h"
 #include "core/services/deep_content_search.h"
 #include "core/services/exif_parser.h"
+#include "core/services/gemini_location_service.h"
 #include "core/services/geo_locator.h"
+#include "ui/dialogs/gemini_api_key_dialog.h"
 #include "core/audio/audio_processor.h"
 #include "audio_tag_dialog.h"
 #include "cover_selection_dialog.h"
@@ -41,6 +43,8 @@
 #include <QFileDialog>
 #include <QDialog>
 #include <QMenu>
+#include <QShortcut>
+#include <QCursor>
 #include <QDateEdit>
 #include <QRadioButton>
 #include "theme_manager.h"
@@ -4610,6 +4614,21 @@ void FolderOrganizeWizard::populateGroupedPhotoSections(const QHash<QString, con
         lblTitle->setToolTip(lblTitle->text());
         hdr->addWidget(lblTitle, 1);
 
+        auto collectCheckedOrAllInEvent = [this, evId, evPaths]() -> QStringList {
+            QStringList checkedInGroup;
+            const QString prefix = evId + QLatin1Char('|');
+            for (const auto &sec : m_groupSections) {
+                if (!sec.list) continue;
+                if (sec.groupId != evId && !sec.groupId.startsWith(prefix)) continue;
+                for (int i = 0; i < sec.list->count(); ++i) {
+                    if (QListWidgetItem *it = sec.list->item(i); it && it->checkState() == Qt::Checked) {
+                        checkedInGroup.append(it->data(WizardGalleryDelegate::kRolePath).toString());
+                    }
+                }
+            }
+            return checkedInGroup.isEmpty() ? evPaths : checkedInGroup;
+        };
+
         auto *btnLoc = new QPushButton(tr("Location"), card);
         btnLoc->setObjectName(QStringLiteral("StudioMicroPill"));
         btnLoc->setProperty("tone", QStringLiteral("teal"));
@@ -4617,9 +4636,9 @@ void FolderOrganizeWizard::populateGroupedPhotoSections(const QHash<QString, con
         btnLoc->setFixedHeight(24);
         btnLoc->setIconSize(QSize(14, 14));
         btnLoc->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::MapPin, tealAccent, 14));
-        btnLoc->setToolTip(tr("Set location / GPS metadata for photos in this group"));
-        connect(btnLoc, &QPushButton::clicked, this, [this, evPaths]() {
-            openSetLocationDialog(evPaths);
+        btnLoc->setToolTip(tr("Set or auto-recognize location / GPS metadata for photos in this group"));
+        connect(btnLoc, &QPushButton::clicked, this, [this, collectCheckedOrAllInEvent]() {
+            openSetLocationDialog(collectCheckedOrAllInEvent());
         });
         hdr->addWidget(btnLoc);
 
@@ -4631,8 +4650,8 @@ void FolderOrganizeWizard::populateGroupedPhotoSections(const QHash<QString, con
         btnDate->setIconSize(QSize(14, 14));
         btnDate->setIcon(VectorIcons::createDuotoneUiIcon(VectorIcons::UiIcon::Calendar, blueAccent, 14));
         btnDate->setToolTip(tr("Change date / event for photos in this group"));
-        connect(btnDate, &QPushButton::clicked, this, [this, evPaths]() {
-            openChangeDateEventDialog(evPaths);
+        connect(btnDate, &QPushButton::clicked, this, [this, collectCheckedOrAllInEvent]() {
+            openChangeDateEventDialog(collectCheckedOrAllInEvent());
         });
         hdr->addWidget(btnDate);
 
@@ -5993,9 +6012,9 @@ void FolderOrganizeWizard::openSetLocationDialog(const QStringList &explicitPath
 
     FramelessDialog dlg(this);
     dlg.setWindowTitle(tr("Set Photo Location"));
-    dlg.setMinimumWidth(460);
+    dlg.setMinimumWidth(540);
     QVBoxLayout *lay = dlg.contentLayout();
-    lay->setContentsMargins(16, 12, 16, 14);
+    lay->setContentsMargins(6, 4, 6, 6);
     lay->setSpacing(10);
 
     auto *lblScope = new QLabel(
@@ -6004,24 +6023,68 @@ void FolderOrganizeWizard::openSetLocationDialog(const QStringList &explicitPath
             : tr("Applying location to %1 visible photo(s) in this view. Original capture dates and other metadata are preserved.").arg(targetPaths.size()),
         &dlg);
     lblScope->setWordWrap(true);
+    lblScope->setContentsMargins(0, 2, 0, 2);
     lay->addWidget(lblScope);
 
-    // 1. Optional Google Lens identification on a single representative photo
+    // 1. Automatic Gemini AI recognition (photo-by-photo for groups, direct for single photo) + Google Lens
+    const bool isMultiPhoto = (targetPaths.size() > 1);
+    bool startBatchPhotoScan = false;
+
     auto *lensRow = new QHBoxLayout();
     lensRow->setSpacing(8);
+
+    auto *btnGemini = new QPushButton(
+        isMultiPhoto ? tr("Identify Photo by Photo with Gemini AI") : tr("Identify with Gemini AI"),
+        &dlg);
+    btnGemini->setIcon(VectorIcons::createUiIcon(VectorIcons::UiIcon::Sparkles, QColor("#ffffff"), 15));
+    btnGemini->setIconSize(QSize(15, 15));
+    btnGemini->setMinimumHeight(32);
+    btnGemini->setCursor(Qt::PointingHandCursor);
+    btnGemini->setToolTip(
+        isMultiPhoto
+            ? tr("Analyzes each of the %1 photos individually via Google Gemini AI, saves recognized places, and opens unrecognized photos at the end suggesting the cities found. Right-click to change saved API key.")
+                  .arg(targetPaths.size())
+            : tr("Automatically recognizes city and landmark in \"%1\" via Google Gemini AI (requires your free personal API key). Right-click to change saved API key.")
+                  .arg(QFileInfo(repPath).fileName()));
+    btnGemini->setStyleSheet(QStringLiteral(
+        "QPushButton { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0ea5e9, stop:1 #2563eb); "
+        "color: #ffffff; border: 1px solid rgba(125, 211, 252, 0.45); border-radius: 8px; "
+        "padding: 5px 12px; font-weight: 700; font-size: 12px; }"
+        "QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #38bdf8, stop:1 #3b82f6); }"
+        "QPushButton:disabled { background: rgba(148, 163, 184, 0.20); color: rgba(148, 163, 184, 0.75); border-color: rgba(148, 163, 184, 0.25); }"));
+    btnGemini->setContextMenuPolicy(Qt::CustomContextMenu);
+
     auto *btnLens = new QPushButton(tr("Search Place with Google Lens"), &dlg);
+    btnLens->setMinimumHeight(32);
     btnLens->setCursor(Qt::PointingHandCursor);
     btnLens->setToolTip(tr("Copies a fast preview of \"%1\" to clipboard and opens Google Lens (press Ctrl+V there).").arg(QFileInfo(repPath).fileName()));
+
+    lensRow->addWidget(btnGemini);
     lensRow->addWidget(btnLens);
     lensRow->addStretch(1);
     lay->addLayout(lensRow);
 
     auto *lblLensHint = new QLabel(
-        tr("Don't remember the place? Identify \"%1\" with Google Lens, then type the city below.").arg(QFileInfo(repPath).fileName()),
+        isMultiPhoto
+            ? tr("Photos taken in different places? Click \"Identify Photo by Photo with Gemini AI\" to tag each photo individually — unrecognized ones will open at the end with suggested cities.")
+            : tr("Don't remember the place? Identify \"%1\" automatically with Gemini AI or via Google Lens, or type the city below.")
+                  .arg(QFileInfo(repPath).fileName()),
         &dlg);
     lblLensHint->setObjectName(QStringLiteral("StudioHintLabel"));
     lblLensHint->setWordWrap(true);
+    lblLensHint->setContentsMargins(0, 1, 0, 1);
     lay->addWidget(lblLensHint);
+
+    connect(btnGemini, &QWidget::customContextMenuRequested, &dlg, [&dlg, btnGemini, lblLensHint](const QPoint &pos) {
+        QMenu menu(&dlg);
+        QAction *actKey = menu.addAction(tr("Configure Gemini API Key..."));
+        connect(actKey, &QAction::triggered, &dlg, [&dlg, lblLensHint]() {
+            if (GeminiApiKeyDialog::promptApiKey(&dlg)) {
+                lblLensHint->setText(tr("✓ Gemini API key saved."));
+            }
+        });
+        menu.exec(btnGemini->mapToGlobal(pos));
+    });
 
     connect(btnLens, &QPushButton::clicked, &dlg, [repPath, lblLensHint]() {
         QImageReader reader(repPath);
@@ -6043,12 +6106,14 @@ void FolderOrganizeWizard::openSetLocationDialog(const QStringList &explicitPath
     auto *cityHdrRow = new QHBoxLayout();
     cityHdrRow->addWidget(new QLabel(tr("City / Place:"), &dlg), 1);
     auto *btnDlGeo = new QPushButton(tr("Download Cities DB (~3 MB)"), &dlg);
+    btnDlGeo->setMinimumHeight(30);
     btnDlGeo->setCursor(Qt::PointingHandCursor);
     btnDlGeo->setVisible(!GeoLocator::instance().isDatabaseAvailable());
     cityHdrRow->addWidget(btnDlGeo);
     lay->addLayout(cityHdrRow);
 
     auto *editCity = new QLineEdit(&dlg);
+    editCity->setMinimumHeight(32);
     editCity->setPlaceholderText(tr("Type a city name (e.g. Ampezzo, Trieste)..."));
     editCity->setClearButtonEnabled(true);
     lay->addWidget(editCity);
@@ -6062,10 +6127,12 @@ void FolderOrganizeWizard::openSetLocationDialog(const QStringList &explicitPath
     auto *lblGpsState = new QLabel(tr("Pick a city from the list to also write exact GPS coordinates."), &dlg);
     lblGpsState->setObjectName(QStringLiteral("StudioHintLabel"));
     lblGpsState->setWordWrap(true);
+    lblGpsState->setContentsMargins(0, 1, 0, 1);
     lay->addWidget(lblGpsState);
 
     lay->addWidget(new QLabel(tr("Specific place / landmark (optional):"), &dlg));
     auto *editLandmark = new QLineEdit(&dlg);
+    editLandmark->setMinimumHeight(32);
     editLandmark->setPlaceholderText(tr("e.g. Lago di Sauris, Piazza Unità"));
     editLandmark->setClearButtonEnabled(true);
     lay->addWidget(editLandmark);
@@ -6111,12 +6178,92 @@ void FolderOrganizeWizard::openSetLocationDialog(const QStringList &explicitPath
     auto *btnRow = new QHBoxLayout();
     btnRow->addStretch(1);
     auto *btnCancel = new QPushButton(tr("Cancel"), &dlg);
+    btnCancel->setMinimumHeight(32);
     auto *btnApply = new QPushButton(tr("Apply to %1 Photo(s)").arg(targetPaths.size()), &dlg);
+    btnApply->setMinimumHeight(32);
     btnApply->setObjectName(QStringLiteral("StudioSuccessBtn"));
     btnApply->setEnabled(false);
     btnRow->addWidget(btnCancel);
     btnRow->addWidget(btnApply);
     lay->addLayout(btnRow);
+
+    connect(btnGemini, &QPushButton::clicked, &dlg,
+            [&dlg, isMultiPhoto, &startBatchPhotoScan, repPath, btnGemini, lblLensHint, lblGpsState, editCity, editLandmark, resultsList, btnApply,
+             &hasSelectedGps, &selectedLat, &selectedLon, &selectedCity, &selectedCountry]() {
+        if (!GeminiLocationService::instance().hasApiKey()) {
+            if (!GeminiApiKeyDialog::promptApiKey(&dlg)) {
+                return;
+            }
+        }
+
+        if (isMultiPhoto) {
+            startBatchPhotoScan = true;
+            dlg.reject();
+            return;
+        }
+
+        btnGemini->setEnabled(false);
+        lblLensHint->setText(tr("⏳ Analyzing \"%1\" with Gemini AI...").arg(QFileInfo(repPath).fileName()));
+
+        GeminiLocationService::instance().identifyLocationFromFileAsync(
+            &dlg, repPath,
+            [&dlg, btnGemini, lblLensHint, lblGpsState, editCity, editLandmark, resultsList, btnApply,
+             &hasSelectedGps, &selectedLat, &selectedLon, &selectedCity, &selectedCountry]
+            (const GeminiLocationService::LocationResult &res) {
+                btnGemini->setEnabled(true);
+                if (!res.ok) {
+                    if (res.authError) {
+                        GeminiLocationService::instance().setApiKey(QString());
+                        FramelessDialog::showMessage(
+                            &dlg,
+                            tr("Invalid Gemini API Key"),
+                            tr("Google Gemini rejected the API key:\n\n%1\n\nPlease enter a valid personal key.")
+                                .arg(res.errorMessage),
+                            FramelessDialog::MessageSeverity::Warning);
+                    }
+                    lblLensHint->setText(QStringLiteral("⚠ ") + res.errorMessage);
+                    dlg.adjustSize();
+                    return;
+                }
+
+                selectedCity = res.city;
+                selectedCountry = res.countryCode;
+
+                editCity->blockSignals(true);
+                editCity->setText(res.displayCity());
+                editCity->blockSignals(false);
+                resultsList->setVisible(false);
+
+                if (!res.landmark.isEmpty()) {
+                    editLandmark->setText(res.landmark);
+                }
+
+                if (res.hasGps) {
+                    hasSelectedGps = true;
+                    selectedLat = res.latitude;
+                    selectedLon = res.longitude;
+                    const QString placeLabel = !res.displayCity().isEmpty() ? res.displayCity() : res.landmark;
+                    lblGpsState->setText(tr("GPS ready: %1 (%2, %3)")
+                        .arg(placeLabel)
+                        .arg(selectedLat, 0, 'f', 4)
+                        .arg(selectedLon, 0, 'f', 4));
+                } else {
+                    hasSelectedGps = false;
+                    lblGpsState->setText(
+                        GeoLocator::instance().isDatabaseAvailable()
+                            ? tr("Pick a city from the list to also write exact GPS coordinates.")
+                            : tr("City identified. Download Cities DB (~3 MB) to also write GPS coordinates."));
+                }
+
+                const QString summary = (!res.displayCity().isEmpty() && !res.landmark.isEmpty())
+                    ? QStringLiteral("%1 — %2").arg(res.displayCity(), res.landmark)
+                    : (!res.displayCity().isEmpty() ? res.displayCity() : res.landmark);
+                lblLensHint->setText(tr("✓ Gemini AI identified: %1").arg(summary));
+
+                btnApply->setEnabled(!selectedCity.isEmpty() || !editLandmark->text().trimmed().isEmpty());
+                dlg.adjustSize();
+            });
+    });
 
     connect(editCity, &QLineEdit::textChanged, &dlg,
             [&hasSelectedGps, &selectedCity, &selectedCountry, lblGpsState, btnApply, editCity, editLandmark, runCitySearch]() {
@@ -6157,8 +6304,14 @@ void FolderOrganizeWizard::openSetLocationDialog(const QStringList &explicitPath
     connect(btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject);
     connect(btnApply, &QPushButton::clicked, &dlg, &QDialog::accept);
 
+    dlg.adjustSize();
     editCity->setFocus();
-    if (dlg.exec() != QDialog::Accepted) return;
+    const int dlgCode = dlg.exec();
+    if (startBatchPhotoScan) {
+        runPhotoByPhotoGeminiScan(targetPaths);
+        return;
+    }
+    if (dlgCode != QDialog::Accepted) return;
 
     const QString finalCity = selectedCity.isEmpty() ? editCity->text().trimmed() : selectedCity;
     const QString finalCountry = selectedCountry;
@@ -6166,6 +6319,1083 @@ void FolderOrganizeWizard::openSetLocationDialog(const QStringList &explicitPath
     if (finalCity.isEmpty() && finalLandmark.isEmpty()) return;
 
     applyLocationToPhotos(targetPaths, finalCity, finalCountry, finalLandmark, hasSelectedGps, selectedLat, selectedLon);
+}
+
+void FolderOrganizeWizard::runPhotoByPhotoGeminiScan(const QStringList &targetPaths)
+{
+    if (targetPaths.isEmpty()) return;
+
+    QStringList exifPaths;
+    exifPaths.reserve(targetPaths.size());
+    for (const QString &p : targetPaths) {
+        if (ExifParser::isPhotoExifFormat(p)) {
+            exifPaths.append(p);
+        }
+    }
+
+    if (exifPaths.isEmpty()) {
+        FramelessDialog::showMessage(
+            this,
+            tr("Unsupported Photo Format"),
+            tr("Lossless EXIF/XMP location tagging is supported for JPEG and WebP photos."),
+            FramelessDialog::MessageSeverity::Warning);
+        return;
+    }
+
+    if (!GeminiLocationService::instance().hasApiKey()) {
+        if (!GeminiApiKeyDialog::promptApiKey(this)) {
+            return;
+        }
+    }
+
+    // Modal progress dialog for chunked photo-by-photo Gemini AI scan
+    FramelessDialog progDlg(this);
+    progDlg.setWindowTitle(tr("Gemini AI — Photo-by-Photo Recognition"));
+    progDlg.setResizable(false);
+    progDlg.setMinimumWidth(480);
+
+    const bool isDark = ThemeManager::isDarkTheme();
+    const QString textCol = isDark ? QStringLiteral("#f1f5f9") : QStringLiteral("#0f172a");
+    const QString subCol = isDark ? QStringLiteral("#94a3b8") : QStringLiteral("#475569");
+    const QString barBg = isDark ? QStringLiteral("#1e2430") : QStringLiteral("#e2e8f0");
+    const QString borderCol = isDark ? QStringLiteral("rgba(255, 255, 255, 0.14)")
+                                     : QStringLiteral("rgba(15, 23, 42, 0.14)");
+    const QString btnBg = isDark ? QStringLiteral("#253041") : QStringLiteral("#ffffff");
+
+    QVBoxLayout *pLay = progDlg.contentLayout();
+    pLay->setContentsMargins(10, 6, 10, 8);
+    pLay->setSpacing(10);
+
+    auto *lblProgressTitle = new QLabel(
+        tr("Analyzing photo %1 of %2 individually with Gemini AI...").arg(0).arg(exifPaths.size()),
+        &progDlg);
+    lblProgressTitle->setWordWrap(true);
+    lblProgressTitle->setStyleSheet(QStringLiteral("background: transparent; color: %1; font-size: 13px; font-weight: 600;").arg(textCol));
+    pLay->addWidget(lblProgressTitle);
+
+    auto *bar = new QProgressBar(&progDlg);
+    bar->setRange(0, exifPaths.size());
+    bar->setValue(0);
+    bar->setTextVisible(false);
+    bar->setFixedHeight(12);
+    bar->setStyleSheet(QStringLiteral(
+        "QProgressBar { background-color: %1; border: 1px solid %2; border-radius: 6px; }"
+        "QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0ea5e9, stop:1 #2563eb); border-radius: 5px; }")
+        .arg(barBg, borderCol));
+    pLay->addWidget(bar);
+
+    auto *lblStats = new QLabel(
+        tr("Recognized: %1  •  Unrecognized: %2").arg(0).arg(0),
+        &progDlg);
+    lblStats->setWordWrap(true);
+    lblStats->setStyleSheet(QStringLiteral("background: transparent; color: %1; font-size: 12px;").arg(subCol));
+    pLay->addWidget(lblStats);
+
+    auto *pBtnRow = new QHBoxLayout();
+    pBtnRow->addStretch(1);
+    auto *btnStop = new QPushButton(tr("Stop"), &progDlg);
+    btnStop->setMinimumHeight(32);
+    btnStop->setMinimumWidth(96);
+    btnStop->setCursor(Qt::PointingHandCursor);
+    btnStop->setStyleSheet(QStringLiteral(
+        "QPushButton { background-color: %1; color: %2; border: 1px solid %3; border-radius: 8px; padding: 5px 14px; font-size: 12px; font-weight: 600; }")
+        .arg(btnBg, textCol, borderCol));
+    pBtnRow->addWidget(btnStop);
+    pLay->addLayout(pBtnRow);
+
+    auto cancelFlag = std::make_shared<std::atomic<bool>>(false);
+    bool scanCompletedCallbackFired = false;
+    bool scanWasCancelled = false;
+    bool scanAuthError = false;
+    QString scanFatalError;
+    QVector<GeminiLocationService::BatchPhotoResult> batchResults;
+
+    connect(btnStop, &QPushButton::clicked, &progDlg, [cancelFlag, btnStop, lblProgressTitle]() {
+        cancelFlag->store(true);
+        btnStop->setEnabled(false);
+        lblProgressTitle->setText(tr("Stopping after current request..."));
+    });
+    connect(&progDlg, &QDialog::rejected, &progDlg, [cancelFlag]() {
+        cancelFlag->store(true);
+    });
+
+    GeminiLocationService::instance().identifyLocationsBatchAsync(
+        &progDlg,
+        exifPaths,
+        cancelFlag,
+        [bar, lblProgressTitle, lblStats](int processed, int total, int recognizedSoFar) {
+            bar->setValue(processed);
+            lblProgressTitle->setText(
+                tr("Analyzing photo %1 of %2 individually with Gemini AI...").arg(processed).arg(total));
+            lblStats->setText(
+                tr("Recognized: %1  •  Unrecognized: %2").arg(recognizedSoFar).arg(qMax(0, processed - recognizedSoFar)));
+        },
+        [&progDlg, &scanCompletedCallbackFired, &scanWasCancelled, &scanAuthError, &scanFatalError, &batchResults]
+        (const QVector<GeminiLocationService::BatchPhotoResult> &results,
+         bool cancelled,
+         bool authError,
+         const QString &fatalError) {
+            scanCompletedCallbackFired = true;
+            scanWasCancelled = cancelled;
+            scanAuthError = authError;
+            scanFatalError = fatalError;
+            batchResults = results;
+            progDlg.accept();
+        });
+
+    progDlg.adjustSize();
+    progDlg.exec();
+    cancelFlag->store(true);
+
+    if (!scanCompletedCallbackFired) {
+        setWizardStatus(false, tr("Gemini AI recognition stopped."));
+        return;
+    }
+
+    if (scanAuthError) {
+        GeminiLocationService::instance().setApiKey(QString());
+        FramelessDialog::showMessage(
+            this,
+            tr("Invalid Gemini API Key"),
+            tr("Google Gemini rejected the API key:\n\n%1\n\nPlease enter a valid personal key.")
+                .arg(scanFatalError),
+            FramelessDialog::MessageSeverity::Warning);
+        return;
+    }
+
+    if (!scanFatalError.isEmpty() && batchResults.isEmpty()) {
+        FramelessDialog::showMessage(
+            this,
+            tr("Gemini AI Error"),
+            scanFatalError,
+            FramelessDialog::MessageSeverity::Warning);
+        return;
+    }
+
+    if (scanWasCancelled && batchResults.isEmpty()) {
+        setWizardStatus(false, tr("Gemini AI recognition stopped."));
+        return;
+    }
+
+    // Write each recognized photo's individual location + exact landmark + GPS losslessly,
+    // while collecting city-only suggestions (without exact landmarks) for unrecognized photos.
+    int recognizedSaved = 0;
+    QStringList unrecognizedPaths;
+    QHash<QString, SuggestedCityInfo> cityBucketMap;
+
+    struct SavedRecordPatch {
+        QString displayLocation;
+        bool hasGps = false;
+        double lat = 0.0;
+        double lon = 0.0;
+    };
+    QHash<QString, SavedRecordPatch> savedPatches;
+    QSet<QString> analyzedSet;
+
+    for (const auto &item : batchResults) {
+        analyzedSet.insert(item.filePath);
+        const GeminiLocationService::LocationResult &r = item.result;
+        if (!r.ok) {
+            unrecognizedPaths.append(item.filePath);
+            continue;
+        }
+
+        const ExifData cur = ExifParser::parseFile(item.filePath);
+        PhotoMetadataUpdate meta;
+        QDateTime origDt;
+        if (!cur.dateTimeOriginal.isEmpty()) {
+            origDt = QDateTime::fromString(cur.dateTimeOriginal.left(19), QStringLiteral("yyyy:MM:dd HH:mm:ss"));
+            if (!origDt.isValid()) {
+                origDt = QDateTime::fromString(cur.dateTimeOriginal.left(19), QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+            }
+        }
+        if (!origDt.isValid()) {
+            origDt = ExifParser::oldestFileTimestamp(item.filePath);
+        }
+        meta.dateTimeOriginal = origDt;
+        meta.description = cur.description;
+        meta.author = cur.author;
+        meta.city = r.city.isEmpty() ? cur.city : r.city;
+        meta.country = r.countryCode.isEmpty() ? cur.country : r.countryCode;
+        meta.location = r.landmark.isEmpty() ? cur.location : r.landmark;
+
+        if (r.hasGps) {
+            meta.hasGps = true;
+            meta.latitude = r.latitude;
+            meta.longitude = r.longitude;
+        } else if (cur.gps.hasGps) {
+            meta.hasGps = true;
+            meta.latitude = cur.gps.latitude;
+            meta.longitude = cur.gps.longitude;
+        }
+
+        if (ExifParser::writeMetadataLossless(item.filePath, meta)) {
+            ++recognizedSaved;
+            QString effectiveLoc;
+            const QString c = meta.city.trimmed();
+            const QString cc = meta.country.trimmed();
+            if (!c.isEmpty()) {
+                effectiveLoc = (!cc.isEmpty() && cc.size() <= 3)
+                    ? QStringLiteral("%1 (%2)").arg(c, cc.toUpper())
+                    : c;
+            } else if (!meta.location.trimmed().isEmpty()) {
+                effectiveLoc = meta.location.trimmed();
+            }
+            if (meta.hasGps && !effectiveLoc.isEmpty()) {
+                GeoLocator::instance().setCachedLocation(meta.latitude, meta.longitude, effectiveLoc);
+            }
+            savedPatches.insert(item.filePath, {effectiveLoc, r.hasGps, r.latitude, r.longitude});
+        } else {
+            unrecognizedPaths.append(item.filePath);
+        }
+
+        // Collect city-only suggestion (municipality + country + municipality-center GPS, NEVER landmark)
+        if (!r.city.trimmed().isEmpty()) {
+            const QString bucketKey = r.city.trimmed().toLower() + QLatin1Char('|') + r.countryCode.trimmed().toUpper();
+            SuggestedCityInfo &info = cityBucketMap[bucketKey];
+            if (info.city.isEmpty()) {
+                info.city = r.city.trimmed();
+                info.countryCode = r.countryCode.trimmed().toUpper();
+            }
+            if (!info.hasGps && r.hasCityGps) {
+                info.hasGps = true;
+                info.latitude = r.cityLatitude;
+                info.longitude = r.cityLongitude;
+            }
+            ++info.photoCount;
+        }
+    }
+
+    // If the user clicked Stop mid-scan after some chunks succeeded, include remaining unanalyzed files
+    if (scanWasCancelled) {
+        for (const QString &p : exifPaths) {
+            if (!analyzedSet.contains(p)) {
+                unrecognizedPaths.append(p);
+            }
+        }
+    }
+
+    if (!savedPatches.isEmpty()) {
+        for (WizardFileRecord &rec : m_categoryRecords) {
+            auto it = savedPatches.constFind(rec.path);
+            if (it == savedPatches.constEnd()) continue;
+            if (!it->displayLocation.isEmpty()) {
+                rec.location = it->displayLocation;
+            }
+            if (it->hasGps) {
+                rec.hasGps = true;
+                rec.gpsLat = it->lat;
+                rec.gpsLon = it->lon;
+            }
+        }
+        rebuildPhotoEvents();
+        populatePlanGallery(m_activePlan);
+    }
+
+    if (unrecognizedPaths.isEmpty()) {
+        setWizardStatus(false, tr("Gemini AI recognized and updated location on all %1 photo(s).").arg(recognizedSaved));
+        FramelessDialog::showMessage(
+            this,
+            tr("Recognition Complete"),
+            tr("Gemini AI identified and saved the location for all %1 photo(s).").arg(recognizedSaved),
+            FramelessDialog::MessageSeverity::Info);
+        return;
+    }
+
+    QVector<SuggestedCityInfo> suggestedCities;
+    suggestedCities.reserve(cityBucketMap.size());
+    for (auto it = cityBucketMap.cbegin(); it != cityBucketMap.cend(); ++it) {
+        suggestedCities.append(it.value());
+    }
+    std::sort(suggestedCities.begin(), suggestedCities.end(),
+              [](const SuggestedCityInfo &a, const SuggestedCityInfo &b) {
+                  if (a.photoCount != b.photoCount) return a.photoCount > b.photoCount;
+                  return a.city.localeAwareCompare(b.city) < 0;
+              });
+
+    setWizardStatus(
+        false,
+        tr("Gemini AI tagged %1 photo(s); %2 photo(s) remaining for review.")
+            .arg(recognizedSaved)
+            .arg(unrecognizedPaths.size()));
+
+    openUnrecognizedPhotosLocationDialog(unrecognizedPaths, recognizedSaved, suggestedCities);
+}
+
+void FolderOrganizeWizard::openUnrecognizedPhotosLocationDialog(
+    const QStringList &unrecognizedPaths,
+    int recognizedCount,
+    const QVector<SuggestedCityInfo> &suggestedCities)
+{
+    if (unrecognizedPaths.isEmpty()) return;
+
+    constexpr int kRoleFilePath = Qt::UserRole;
+    constexpr int kRoleChecked  = Qt::UserRole + 1;
+    constexpr int kRoleBasePix  = Qt::UserRole + 2;
+
+    const bool isDark = ThemeManager::isDarkTheme();
+    const QString textCol = isDark ? QStringLiteral("#f1f5f9") : QStringLiteral("#0f172a");
+    const QString hintCol = isDark ? QStringLiteral("#94a3b8") : QStringLiteral("#475569");
+    const QString cardBg = isDark ? QStringLiteral("#141820") : QStringLiteral("#ffffff");
+    const QString borderCol = isDark ? QStringLiteral("rgba(255, 255, 255, 0.14)")
+                                     : QStringLiteral("rgba(15, 23, 42, 0.15)");
+    const QString secBtnBg = isDark ? QStringLiteral("#253041") : QStringLiteral("#ffffff");
+    const QString secBtnHover = isDark ? QStringLiteral("#303e54") : QStringLiteral("#f1f5f9");
+
+    // Pre-cache any thumbnails already loaded in the gallery so the dialog opens instantaneously
+    QHash<QString, QPixmap> cachedThumbs;
+    for (const auto &sec : m_groupSections) {
+        if (!sec.list) continue;
+        for (int i = 0; i < sec.list->count(); ++i) {
+            if (QListWidgetItem *it = sec.list->item(i)) {
+                const QString p = it->data(WizardGalleryDelegate::kRolePath).toString();
+                if (!p.isEmpty() && !cachedThumbs.contains(p)) {
+                    const QPixmap pm = it->data(WizardGalleryDelegate::kRoleThumb).value<QPixmap>();
+                    if (!pm.isNull()) cachedThumbs.insert(p, pm);
+                }
+            }
+        }
+    }
+
+    auto renderSelectableThumbIcon = [isDark](const QPixmap &baseThumb, bool checked) -> QIcon {
+        constexpr int kW = 112;
+        constexpr int kH = 84;
+        QPixmap canvas(kW, kH);
+        canvas.fill(Qt::transparent);
+
+        QPainter p(&canvas);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+        const QRectF box(2.0, 2.0, kW - 4.0, kH - 4.0);
+        QPainterPath clip;
+        clip.addRoundedRect(box, 8.0, 8.0);
+        p.fillPath(clip, isDark ? QColor("#1b2029") : QColor("#e2e8f0"));
+
+        if (!baseThumb.isNull()) {
+            const QPixmap scaled = baseThumb.scaled(kW - 4, kH - 4, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+            const int sx = qMax(0, (scaled.width() - (kW - 4)) / 2);
+            const int sy = qMax(0, (scaled.height() - (kH - 4)) / 2);
+            p.save();
+            p.setClipPath(clip);
+            p.drawPixmap(2, 2, scaled, sx, sy, kW - 4, kH - 4);
+            p.restore();
+        }
+
+        // Border highlight when checked
+        p.setPen(QPen(checked ? QColor("#0ea5e9")
+                              : (isDark ? QColor(255, 255, 255, 42) : QColor(15, 23, 42, 38)),
+                      checked ? 2.2 : 1.0));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(box, 8.0, 8.0);
+
+        // Top-left selection badge
+        const QRectF badge(7.0, 7.0, 20.0, 20.0);
+        p.setPen(QPen(checked ? QColor("#38bdf8") : QColor(255, 255, 255, 190), 1.4));
+        p.setBrush(checked ? QColor("#0284c7") : QColor(15, 23, 42, 130));
+        p.drawRoundedRect(badge, 6.0, 6.0);
+
+        if (checked) {
+            QPainterPath chk;
+            chk.moveTo(badge.left() + 5.0, badge.center().y() + 0.5);
+            chk.lineTo(badge.left() + 8.6, badge.bottom() - 5.2);
+            chk.lineTo(badge.right() - 4.6, badge.top() + 5.6);
+            p.setPen(QPen(Qt::white, 2.1, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.setBrush(Qt::NoBrush);
+            p.drawPath(chk);
+        }
+
+        // Top-right enlarge/zoom badge (single-click or double-click card to open enlarged preview)
+        const QRectF zoomBadge(kW - 27.0, 7.0, 20.0, 20.0);
+        p.setPen(QPen(QColor(255, 255, 255, 175), 1.2));
+        p.setBrush(QColor(15, 23, 42, 145));
+        p.drawRoundedRect(zoomBadge, 6.0, 6.0);
+        p.setPen(QPen(Qt::white, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(QRectF(zoomBadge.left() + 4.5, zoomBadge.top() + 4.5, 7.5, 7.5));
+        p.drawLine(QPointF(zoomBadge.left() + 11.0, zoomBadge.top() + 11.0),
+                   QPointF(zoomBadge.right() - 4.5, zoomBadge.bottom() - 4.5));
+
+        p.end();
+        return QIcon(canvas);
+    };
+
+    FramelessDialog dlg(this);
+    dlg.setWindowTitle(tr("Unrecognized Photos (%1)").arg(unrecognizedPaths.size()));
+    dlg.setMinimumSize(620, 590);
+    dlg.resize(660, 640);
+
+    QVBoxLayout *lay = dlg.contentLayout();
+    lay->setContentsMargins(8, 4, 8, 6);
+    lay->setSpacing(8);
+
+    auto *lblSummary = new QLabel(
+        recognizedCount > 0
+            ? tr("✓ Gemini AI automatically tagged %1 photo(s). The %2 photo(s) below could not be recognized visually — choose which ones to assign a city to:")
+                  .arg(recognizedCount)
+                  .arg(unrecognizedPaths.size())
+            : tr("Gemini AI could not visually recognize a place in these %1 photo(s). Select the photos below and choose a city:")
+                  .arg(unrecognizedPaths.size()),
+        &dlg);
+    lblSummary->setWordWrap(true);
+    lblSummary->setContentsMargins(0, 2, 0, 2);
+    lay->addWidget(lblSummary);
+
+    // Selection toolbar above thumbnail gallery
+    auto *selRow = new QHBoxLayout();
+    selRow->setSpacing(8);
+    auto *lblSelCount = new QLabel(&dlg);
+    lblSelCount->setObjectName(QStringLiteral("StudioHintLabel"));
+    selRow->addWidget(lblSelCount, 1);
+
+    auto *btnSelAll = new QPushButton(tr("Select All"), &dlg);
+    btnSelAll->setMinimumHeight(28);
+    btnSelAll->setCursor(Qt::PointingHandCursor);
+    auto *btnSelNone = new QPushButton(tr("Deselect All"), &dlg);
+    btnSelNone->setMinimumHeight(28);
+    btnSelNone->setCursor(Qt::PointingHandCursor);
+    selRow->addWidget(btnSelAll);
+    selRow->addWidget(btnSelNone);
+    lay->addLayout(selRow);
+
+    // Visual thumbnail grid of unrecognized photos
+    auto *thumbGrid = new QListWidget(&dlg);
+    thumbGrid->setViewMode(QListView::IconMode);
+    thumbGrid->setResizeMode(QListView::Adjust);
+    thumbGrid->setMovement(QListView::Static);
+    thumbGrid->setWrapping(true);
+    thumbGrid->setWordWrap(false);
+    thumbGrid->setUniformItemSizes(true);
+    thumbGrid->setSelectionMode(QAbstractItemView::NoSelection);
+    thumbGrid->setIconSize(QSize(112, 84));
+    thumbGrid->setGridSize(QSize(132, 114));
+    thumbGrid->setSpacing(6);
+    thumbGrid->setMinimumHeight(135);
+    thumbGrid->setContextMenuPolicy(Qt::CustomContextMenu);
+    thumbGrid->setStyleSheet(QStringLiteral(
+        "QListWidget { background-color: %1; color: %2; border: 1px solid %3; border-radius: 10px; padding: 6px; font-size: 11px; outline: none; }"
+        "QListWidget::item { padding: 2px; border-radius: 8px; }"
+        "QListWidget::item:hover { background-color: %4; }")
+        .arg(cardBg, textCol, borderCol,
+             isDark ? QStringLiteral("rgba(255, 255, 255, 0.06)") : QStringLiteral("rgba(15, 23, 42, 0.06)")));
+
+    // When 0 or 1 city was found, pre-select all thumbnails for 1-click completion;
+    // when 2+ different cities were found in the same section, start unchecked so the user picks per city.
+    const bool checkInitially = (suggestedCities.size() <= 1);
+    const QFontMetrics itemFm(thumbGrid->font());
+
+    for (const QString &p : unrecognizedPaths) {
+        QPixmap basePix = cachedThumbs.value(p);
+        if (basePix.isNull()) {
+            QImageReader reader(p);
+            reader.setAutoTransform(true);
+            const QSize sz = reader.size();
+            if (sz.isValid() && (sz.width() > 224 || sz.height() > 168)) {
+                reader.setScaledSize(sz.scaled(224, 168, Qt::KeepAspectRatio));
+            }
+            const QImage img = reader.read();
+            if (!img.isNull()) basePix = QPixmap::fromImage(img);
+        }
+
+        const QString fname = QFileInfo(p).fileName();
+        auto *it = new QListWidgetItem(
+            renderSelectableThumbIcon(basePix, checkInitially),
+            itemFm.elidedText(fname, Qt::ElideMiddle, 118),
+            thumbGrid);
+        it->setData(kRoleFilePath, p);
+        it->setData(kRoleChecked, checkInitially);
+        it->setData(kRoleBasePix, basePix);
+        it->setToolTip(tr("%1\nClick to select/deselect • Double-click (or top-right 🔍) to enlarge • Right-click for Google Lens").arg(fname));
+    }
+    lay->addWidget(thumbGrid, 1);
+
+    // Suggested cities found during the scan (and any cities manually applied in this session; city-only, NEVER landmarks)
+    QVector<SuggestedCityInfo> dynamicCities = suggestedCities;
+    QVector<QPushButton *> cityChipButtons;
+
+    auto *chipsSection = new QWidget(&dlg);
+    chipsSection->setStyleSheet(QStringLiteral("background: transparent;"));
+    auto *chipsSectionLay = new QVBoxLayout(chipsSection);
+    chipsSectionLay->setContentsMargins(0, 0, 0, 0);
+    chipsSectionLay->setSpacing(6);
+
+    auto *lblSug = new QLabel(
+        tr("Suggested cities (city only, without exact place — assign different cities to different photos):"),
+        chipsSection);
+    lblSug->setWordWrap(true);
+    lblSug->setContentsMargins(0, 2, 0, 0);
+    chipsSectionLay->addWidget(lblSug);
+
+    auto *chipsGrid = new QGridLayout();
+    chipsGrid->setContentsMargins(0, 0, 0, 0);
+    chipsGrid->setHorizontalSpacing(8);
+    chipsGrid->setVerticalSpacing(6);
+    chipsSectionLay->addLayout(chipsGrid);
+    chipsSection->setVisible(!dynamicCities.isEmpty());
+    lay->addWidget(chipsSection);
+
+    // Manual / offline city search box via GeoLocator (city-only, no exact landmark field)
+    auto *cityHdrRow = new QHBoxLayout();
+    cityHdrRow->addWidget(new QLabel(tr("City / Municipality:"), &dlg), 1);
+    auto *btnDlGeo = new QPushButton(tr("Download Cities DB (~3 MB)"), &dlg);
+    btnDlGeo->setMinimumHeight(28);
+    btnDlGeo->setCursor(Qt::PointingHandCursor);
+    btnDlGeo->setVisible(!GeoLocator::instance().isDatabaseAvailable());
+    cityHdrRow->addWidget(btnDlGeo);
+    lay->addLayout(cityHdrRow);
+
+    auto *editCity = new QLineEdit(&dlg);
+    editCity->setMinimumHeight(32);
+    editCity->setPlaceholderText(tr("Type or pick a city (e.g. Ampezzo, Trieste)..."));
+    editCity->setClearButtonEnabled(true);
+    lay->addWidget(editCity);
+
+    auto *resultsList = new QListWidget(&dlg);
+    resultsList->setMinimumHeight(105);
+    resultsList->setMaximumHeight(145);
+    resultsList->setVisible(false);
+    lay->addWidget(resultsList);
+
+    auto *lblGpsState = new QLabel(tr("Pick a suggested city or choose one from the offline list to write city GPS coordinates."), &dlg);
+    lblGpsState->setObjectName(QStringLiteral("StudioHintLabel"));
+    lblGpsState->setWordWrap(true);
+    lblGpsState->setContentsMargins(0, 1, 0, 1);
+    lay->addWidget(lblGpsState);
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->addStretch(1);
+    auto *btnSkip = new QPushButton(tr("Skip / Close"), &dlg);
+    btnSkip->setMinimumHeight(32);
+    btnSkip->setCursor(Qt::PointingHandCursor);
+    auto *btnApply = new QPushButton(tr("Apply City"), &dlg);
+    btnApply->setMinimumHeight(32);
+    btnApply->setObjectName(QStringLiteral("StudioSuccessBtn"));
+    btnApply->setCursor(Qt::PointingHandCursor);
+    btnApply->setEnabled(false);
+    btnRow->addWidget(btnSkip);
+    btnRow->addWidget(btnApply);
+    lay->addLayout(btnRow);
+
+    bool hasSelectedGps = false;
+    double selectedLat = 0.0;
+    double selectedLon = 0.0;
+    QString selectedCity;
+    QString selectedCountry;
+    int activeChipIndex = -1;
+    QVector<GeoLocator::CityMatch> currentMatches;
+    const QString preferredCountry = QLocale::system().name().section(QLatin1Char('_'), 1, 1).toUpper();
+
+    auto updateChipStyles = [&cityChipButtons, &activeChipIndex, isDark, secBtnBg, secBtnHover, textCol, borderCol]() {
+        for (int i = 0; i < cityChipButtons.size(); ++i) {
+            QPushButton *b = cityChipButtons[i];
+            if (!b) continue;
+            if (i == activeChipIndex) {
+                b->setStyleSheet(QStringLiteral(
+                    "QPushButton { background-color: %1; color: %2; border: 1.5px solid #0ea5e9; border-radius: 8px; padding: 4px 10px; font-weight: 700; font-size: 12px; }")
+                    .arg(isDark ? QStringLiteral("rgba(14, 165, 233, 0.22)") : QStringLiteral("rgba(14, 165, 233, 0.14)"),
+                         isDark ? QStringLiteral("#7dd3fc") : QStringLiteral("#0369a1")));
+            } else {
+                b->setStyleSheet(QStringLiteral(
+                    "QPushButton { background-color: %1; color: %2; border: 1px solid %3; border-radius: 8px; padding: 4px 10px; font-weight: 600; font-size: 12px; }"
+                    "QPushButton:hover { background-color: %4; border-color: #38bdf8; }")
+                    .arg(secBtnBg, textCol, borderCol, secBtnHover));
+            }
+        }
+    };
+
+    auto refreshSelectionAndApplyState = [thumbGrid, lblSelCount, btnApply, &selectedCity, editCity]() {
+        int checkedCount = 0;
+        const int totalCount = thumbGrid->count();
+        for (int i = 0; i < totalCount; ++i) {
+            if (QListWidgetItem *it = thumbGrid->item(i)) {
+                if (it->data(kRoleChecked).toBool()) ++checkedCount;
+            }
+        }
+        lblSelCount->setText(
+            totalCount == 0
+                ? QString()
+                : (checkedCount == 0
+                       ? tr("0 of %1 selected — click thumbnails to select").arg(totalCount)
+                       : tr("%1 of %2 selected").arg(checkedCount).arg(totalCount)));
+
+        const QString effCity = selectedCity.isEmpty() ? editCity->text().trimmed() : selectedCity;
+        btnApply->setText(checkedCount > 0
+                              ? tr("Apply City to %1 Photo(s)").arg(checkedCount)
+                              : tr("Apply City"));
+        btnApply->setEnabled(checkedCount > 0 && !effCity.isEmpty());
+    };
+
+    auto selectSuggestedCityIndex = [&](int idx) {
+        if (idx < 0 || idx >= dynamicCities.size()) return;
+        const SuggestedCityInfo &sc = dynamicCities.at(idx);
+        activeChipIndex = idx;
+        selectedCity = sc.city;
+        selectedCountry = sc.countryCode;
+        hasSelectedGps = sc.hasGps;
+        selectedLat = sc.latitude;
+        selectedLon = sc.longitude;
+
+        editCity->blockSignals(true);
+        editCity->setText(sc.displayCity());
+        editCity->blockSignals(false);
+        resultsList->setVisible(false);
+
+        if (hasSelectedGps) {
+            lblGpsState->setText(tr("City GPS ready: %1 (%2, %3)")
+                                     .arg(sc.displayCity())
+                                     .arg(selectedLat, 0, 'f', 4)
+                                     .arg(selectedLon, 0, 'f', 4));
+        } else {
+            lblGpsState->setText(tr("City selected: %1 (without exact landmark)").arg(sc.displayCity()));
+        }
+        updateChipStyles();
+        refreshSelectionAndApplyState();
+    };
+
+    auto rebuildSuggestedCityChips = [&]() {
+        while (QLayoutItem *li = chipsGrid->takeAt(0)) {
+            if (QWidget *w = li->widget()) delete w;
+            delete li;
+        }
+        cityChipButtons.clear();
+
+        chipsSection->setVisible(!dynamicCities.isEmpty());
+        if (dynamicCities.isEmpty()) return;
+
+        constexpr int kMaxChipsPerRow = 3;
+        const int maxChips = qMin<int>(dynamicCities.size(), 9);
+        for (int i = 0; i < maxChips; ++i) {
+            const SuggestedCityInfo &sc = dynamicCities.at(i);
+            auto *chip = new QPushButton(
+                QStringLiteral("%1 (%2)").arg(sc.displayCity()).arg(sc.photoCount),
+                chipsSection);
+            chip->setIcon(VectorIcons::createDuotoneUiIcon(
+                VectorIcons::UiIcon::MapPin, isDark ? QColor("#38bdf8") : QColor("#0284c7"), 14));
+            chip->setIconSize(QSize(14, 14));
+            chip->setMinimumHeight(30);
+            chip->setCursor(Qt::PointingHandCursor);
+            chip->setToolTip(tr("Assign city \"%1\" (%2 photo(s), without exact landmark)")
+                                 .arg(sc.displayCity())
+                                 .arg(sc.photoCount));
+            chipsGrid->addWidget(chip, i / kMaxChipsPerRow, i % kMaxChipsPerRow);
+            cityChipButtons.append(chip);
+            connect(chip, &QPushButton::clicked, &dlg, [selectSuggestedCityIndex, i]() {
+                selectSuggestedCityIndex(i);
+            });
+        }
+        chipsGrid->setColumnStretch(kMaxChipsPerRow, 1);
+        updateChipStyles();
+    };
+
+    rebuildSuggestedCityChips();
+
+    // Helper: open Google Lens for a specific photo path
+    auto openGoogleLensForPhoto = [lblSummary](const QString &photoPath) {
+        QImageReader reader(photoPath);
+        reader.setAutoTransform(true);
+        QImage preview = reader.read();
+        if (!preview.isNull()) {
+            if (preview.width() > 1600 || preview.height() > 1600) {
+                preview = preview.scaled(1600, 1600, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            }
+            if (QClipboard *cb = QGuiApplication::clipboard()) {
+                cb->setImage(preview);
+            }
+        }
+        QDesktopServices::openUrl(QUrl(QStringLiteral("https://www.google.com/?olud")));
+        lblSummary->setText(tr("Copied \"%1\" to clipboard! Press Ctrl+V in Google Lens, then choose or type the city below.")
+                                .arg(QFileInfo(photoPath).fileName()));
+    };
+
+    // Enlarged photo preview lightbox (supports Prev/Next arrows, Space to select/deselect, Google Lens, Esc to close)
+    auto openPhotoLightbox = [&](int startRow) {
+        if (startRow < 0 || startRow >= thumbGrid->count()) return;
+
+        FramelessDialog previewDlg(&dlg);
+        previewDlg.setMinimumSize(620, 500);
+        previewDlg.resize(840, 650);
+
+        QVBoxLayout *pLay = previewDlg.contentLayout();
+        pLay->setContentsMargins(10, 6, 10, 8);
+        pLay->setSpacing(8);
+
+        auto *imgFrame = new QFrame(&previewDlg);
+        imgFrame->setStyleSheet(QStringLiteral(
+            "QFrame { background-color: %1; border: 1px solid %2; border-radius: 10px; }")
+            .arg(isDark ? QStringLiteral("#0d1016") : QStringLiteral("#e8edf5"), borderCol));
+        auto *imgLay = new QVBoxLayout(imgFrame);
+        imgLay->setContentsMargins(8, 8, 8, 8);
+
+        auto *lblBigImg = new QLabel(imgFrame);
+        lblBigImg->setAlignment(Qt::AlignCenter);
+        lblBigImg->setMinimumSize(560, 380);
+        lblBigImg->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
+        imgLay->addWidget(lblBigImg, 1);
+        pLay->addWidget(imgFrame, 1);
+
+        auto *lblMeta = new QLabel(&previewDlg);
+        lblMeta->setObjectName(QStringLiteral("StudioHintLabel"));
+        lblMeta->setAlignment(Qt::AlignCenter);
+        lblMeta->setStyleSheet(QStringLiteral("background: transparent; color: %1; font-size: 12px;").arg(hintCol));
+        pLay->addWidget(lblMeta);
+
+        auto *navRow = new QHBoxLayout();
+        navRow->setSpacing(8);
+
+        auto *btnPrev = new QPushButton(tr("◀ Previous"), &previewDlg);
+        btnPrev->setMinimumHeight(32);
+        btnPrev->setCursor(Qt::PointingHandCursor);
+
+        auto *btnNext = new QPushButton(tr("Next ▶"), &previewDlg);
+        btnNext->setMinimumHeight(32);
+        btnNext->setCursor(Qt::PointingHandCursor);
+
+        auto *btnToggleSel = new QPushButton(&previewDlg);
+        btnToggleSel->setMinimumHeight(32);
+        btnToggleSel->setCursor(Qt::PointingHandCursor);
+
+        auto *btnPreviewLens = new QPushButton(tr("Google Lens"), &previewDlg);
+        btnPreviewLens->setMinimumHeight(32);
+        btnPreviewLens->setCursor(Qt::PointingHandCursor);
+
+        auto *btnClosePrev = new QPushButton(tr("Close"), &previewDlg);
+        btnClosePrev->setMinimumHeight(32);
+        btnClosePrev->setCursor(Qt::PointingHandCursor);
+
+        navRow->addWidget(btnPrev);
+        navRow->addWidget(btnNext);
+        navRow->addStretch(1);
+        navRow->addWidget(btnToggleSel);
+        navRow->addWidget(btnPreviewLens);
+        navRow->addWidget(btnClosePrev);
+        pLay->addLayout(navRow);
+
+        int currentRow = startRow;
+
+        auto refreshPreview = [&]() {
+            if (currentRow < 0 || currentRow >= thumbGrid->count()) return;
+            QListWidgetItem *it = thumbGrid->item(currentRow);
+            if (!it) return;
+
+            const QString filePath = it->data(kRoleFilePath).toString();
+            const QString fname = QFileInfo(filePath).fileName();
+            const bool isChecked = it->data(kRoleChecked).toBool();
+
+            previewDlg.setWindowTitle(
+                tr("%1  (%2 / %3)").arg(fname).arg(currentRow + 1).arg(thumbGrid->count()));
+
+            QImageReader reader(filePath);
+            reader.setAutoTransform(true);
+            const QSize origSz = reader.size();
+            const QSize targetBox(780, 490);
+            if (origSz.isValid() && (origSz.width() > targetBox.width() || origSz.height() > targetBox.height())) {
+                reader.setScaledSize(origSz.scaled(targetBox, Qt::KeepAspectRatio));
+            }
+            const QImage img = reader.read();
+            if (!img.isNull()) {
+                QPixmap pm = QPixmap::fromImage(img);
+                if (pm.width() > targetBox.width() || pm.height() > targetBox.height()) {
+                    pm = pm.scaled(targetBox, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                }
+                lblBigImg->setPixmap(pm);
+            } else {
+                lblBigImg->setText(tr("Unable to load preview"));
+            }
+
+            const ExifData exif = ExifParser::parseFile(filePath);
+            QString dateStr = exif.dateTimeOriginal.left(19);
+            if (dateStr.isEmpty()) {
+                const QDateTime dt = ExifParser::oldestFileTimestamp(filePath);
+                if (dt.isValid()) dateStr = dt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+            }
+            lblMeta->setText(dateStr.isEmpty()
+                                 ? fname
+                                 : QStringLiteral("%1  •  %2").arg(fname, dateStr));
+
+            btnPrev->setEnabled(currentRow > 0);
+            btnNext->setEnabled(currentRow + 1 < thumbGrid->count());
+
+            if (isChecked) {
+                btnToggleSel->setText(tr("✓ Selected"));
+                btnToggleSel->setStyleSheet(QStringLiteral(
+                    "QPushButton { background-color: #0284c7; color: #ffffff; border: 1px solid #38bdf8; "
+                    "border-radius: 8px; padding: 5px 12px; font-weight: 700; font-size: 12px; }"));
+            } else {
+                btnToggleSel->setText(tr("Select Photo"));
+                btnToggleSel->setStyleSheet(QStringLiteral(
+                    "QPushButton { background-color: %1; color: %2; border: 1px solid %3; "
+                    "border-radius: 8px; padding: 5px 12px; font-weight: 600; font-size: 12px; }")
+                    .arg(secBtnBg, textCol, borderCol));
+            }
+        };
+
+        auto toggleCurrentPhoto = [&]() {
+            QListWidgetItem *it = thumbGrid->item(currentRow);
+            if (!it) return;
+            const bool nextChecked = !it->data(kRoleChecked).toBool();
+            it->setData(kRoleChecked, nextChecked);
+            it->setIcon(renderSelectableThumbIcon(it->data(kRoleBasePix).value<QPixmap>(), nextChecked));
+            refreshSelectionAndApplyState();
+            refreshPreview();
+        };
+
+        connect(btnPrev, &QPushButton::clicked, &previewDlg, [&]() {
+            if (currentRow > 0) { --currentRow; refreshPreview(); }
+        });
+        connect(btnNext, &QPushButton::clicked, &previewDlg, [&]() {
+            if (currentRow + 1 < thumbGrid->count()) { ++currentRow; refreshPreview(); }
+        });
+        connect(btnToggleSel, &QPushButton::clicked, &previewDlg, toggleCurrentPhoto);
+        connect(btnPreviewLens, &QPushButton::clicked, &previewDlg, [&]() {
+            if (QListWidgetItem *it = thumbGrid->item(currentRow)) {
+                openGoogleLensForPhoto(it->data(kRoleFilePath).toString());
+            }
+        });
+        connect(btnClosePrev, &QPushButton::clicked, &previewDlg, &QDialog::accept);
+
+        auto *scLeft = new QShortcut(QKeySequence(Qt::Key_Left), &previewDlg);
+        connect(scLeft, &QShortcut::activated, &previewDlg, [btnPrev]() { if (btnPrev->isEnabled()) btnPrev->click(); });
+        auto *scRight = new QShortcut(QKeySequence(Qt::Key_Right), &previewDlg);
+        connect(scRight, &QShortcut::activated, &previewDlg, [btnNext]() { if (btnNext->isEnabled()) btnNext->click(); });
+        auto *scSpace = new QShortcut(QKeySequence(Qt::Key_Space), &previewDlg);
+        connect(scSpace, &QShortcut::activated, &previewDlg, toggleCurrentPhoto);
+
+        refreshPreview();
+        previewDlg.exec();
+    };
+
+    // Right-click on any unrecognized photo thumbnail -> enlarge preview or search with Google Lens
+    connect(thumbGrid, &QWidget::customContextMenuRequested, &dlg,
+            [&dlg, thumbGrid, openPhotoLightbox, openGoogleLensForPhoto](const QPoint &pos) {
+        QListWidgetItem *it = thumbGrid->itemAt(pos);
+        if (!it) return;
+        const int row = thumbGrid->row(it);
+        const QString p = it->data(kRoleFilePath).toString();
+        if (p.isEmpty()) return;
+
+        QMenu menu(&dlg);
+        QAction *actZoom = menu.addAction(tr("Enlarge Preview..."));
+        connect(actZoom, &QAction::triggered, &dlg, [openPhotoLightbox, row]() {
+            openPhotoLightbox(row);
+        });
+        QAction *actLens = menu.addAction(tr("Search \"%1\" with Google Lens").arg(QFileInfo(p).fileName()));
+        connect(actLens, &QAction::triggered, &dlg, [openGoogleLensForPhoto, p]() {
+            openGoogleLensForPhoto(p);
+        });
+        menu.exec(thumbGrid->viewport()->mapToGlobal(pos));
+    });
+
+    bool lastClickOpenedZoom = false;
+
+    connect(thumbGrid, &QListWidget::itemClicked, &dlg,
+            [thumbGrid, renderSelectableThumbIcon, refreshSelectionAndApplyState, openPhotoLightbox, &lastClickOpenedZoom](QListWidgetItem *item) {
+        if (!item) return;
+        // Check if user clicked on the top-right enlarge/zoom badge of the thumbnail icon
+        const QPoint vpPos = thumbGrid->viewport()->mapFromGlobal(QCursor::pos());
+        const QRect itemRect = thumbGrid->visualItemRect(item);
+        const int iconLeft = itemRect.left() + (itemRect.width() - 112) / 2;
+        const QRect zoomHitRect(iconLeft + 112 - 30, itemRect.top() + 4, 28, 28);
+        if (zoomHitRect.contains(vpPos)) {
+            lastClickOpenedZoom = true;
+            openPhotoLightbox(thumbGrid->row(item));
+            return;
+        }
+        lastClickOpenedZoom = false;
+        const bool nextChecked = !item->data(kRoleChecked).toBool();
+        item->setData(kRoleChecked, nextChecked);
+        item->setIcon(renderSelectableThumbIcon(item->data(kRoleBasePix).value<QPixmap>(), nextChecked));
+        refreshSelectionAndApplyState();
+    });
+
+    connect(thumbGrid, &QListWidget::itemDoubleClicked, &dlg,
+            [thumbGrid, renderSelectableThumbIcon, refreshSelectionAndApplyState, openPhotoLightbox, &lastClickOpenedZoom](QListWidgetItem *item) {
+        if (!item) return;
+        if (!lastClickOpenedZoom) {
+            // Revert the toggle caused by the first click of the double-click sequence
+            const bool restored = !item->data(kRoleChecked).toBool();
+            item->setData(kRoleChecked, restored);
+            item->setIcon(renderSelectableThumbIcon(item->data(kRoleBasePix).value<QPixmap>(), restored));
+            refreshSelectionAndApplyState();
+        }
+        openPhotoLightbox(thumbGrid->row(item));
+    });
+
+    connect(btnSelAll, &QPushButton::clicked, &dlg,
+            [thumbGrid, renderSelectableThumbIcon, refreshSelectionAndApplyState]() {
+        for (int i = 0; i < thumbGrid->count(); ++i) {
+            if (QListWidgetItem *it = thumbGrid->item(i)) {
+                if (!it->data(kRoleChecked).toBool()) {
+                    it->setData(kRoleChecked, true);
+                    it->setIcon(renderSelectableThumbIcon(it->data(kRoleBasePix).value<QPixmap>(), true));
+                }
+            }
+        }
+        refreshSelectionAndApplyState();
+    });
+
+    connect(btnSelNone, &QPushButton::clicked, &dlg,
+            [thumbGrid, renderSelectableThumbIcon, refreshSelectionAndApplyState]() {
+        for (int i = 0; i < thumbGrid->count(); ++i) {
+            if (QListWidgetItem *it = thumbGrid->item(i)) {
+                if (it->data(kRoleChecked).toBool()) {
+                    it->setData(kRoleChecked, false);
+                    it->setIcon(renderSelectableThumbIcon(it->data(kRoleBasePix).value<QPixmap>(), false));
+                }
+            }
+        }
+        refreshSelectionAndApplyState();
+    });
+
+    auto runCitySearch = [editCity, resultsList, &currentMatches, preferredCountry]() {
+        const QString q = editCity->text().trimmed();
+        resultsList->clear();
+        currentMatches.clear();
+        if (q.size() < 2 || !GeoLocator::instance().isDatabaseAvailable()) {
+            resultsList->setVisible(false);
+            return;
+        }
+        currentMatches = GeoLocator::instance().searchCities(q, 10, preferredCountry);
+        for (const auto &m : currentMatches) {
+            resultsList->addItem(m.displayName());
+        }
+        resultsList->setVisible(!currentMatches.isEmpty());
+    };
+
+    connect(btnDlGeo, &QPushButton::clicked, &dlg, [&dlg, btnDlGeo, lblGpsState, runCitySearch]() {
+        btnDlGeo->setEnabled(false);
+        GeoLocator::instance().downloadOrUpdateDatabaseAsync(
+            &dlg,
+            [lblGpsState](int, const QString &status) {
+                lblGpsState->setText(status);
+            },
+            [btnDlGeo, lblGpsState, runCitySearch](bool ok, const QString &msg) {
+                btnDlGeo->setEnabled(true);
+                btnDlGeo->setVisible(!ok);
+                lblGpsState->setText(msg);
+                if (ok) runCitySearch();
+            });
+    });
+
+    connect(editCity, &QLineEdit::textChanged, &dlg,
+            [&activeChipIndex, &hasSelectedGps, &selectedCity, &selectedCountry,
+             editCity, lblGpsState, updateChipStyles, refreshSelectionAndApplyState, runCitySearch]() {
+        activeChipIndex = -1;
+        hasSelectedGps = false;
+        selectedCity = editCity->text().trimmed();
+        selectedCountry.clear();
+        lblGpsState->setText(tr("Pick a city from the list to also write city GPS coordinates."));
+        updateChipStyles();
+        refreshSelectionAndApplyState();
+        runCitySearch();
+    });
+
+    connect(resultsList, &QListWidget::itemClicked, &dlg,
+            [resultsList, editCity, lblGpsState, &currentMatches, &activeChipIndex,
+             &hasSelectedGps, &selectedLat, &selectedLon, &selectedCity, &selectedCountry,
+             updateChipStyles, refreshSelectionAndApplyState](QListWidgetItem *item) {
+        const int rowIdx = resultsList->row(item);
+        if (rowIdx < 0 || rowIdx >= currentMatches.size()) return;
+        const GeoLocator::CityMatch &m = currentMatches.at(rowIdx);
+        activeChipIndex = -1;
+        hasSelectedGps = true;
+        selectedLat = m.latitude;
+        selectedLon = m.longitude;
+        selectedCity = m.name;
+        selectedCountry = m.countryCode;
+
+        editCity->blockSignals(true);
+        editCity->setText(m.displayName());
+        editCity->blockSignals(false);
+        resultsList->setVisible(false);
+        lblGpsState->setText(tr("City GPS ready: %1 (%2, %3)")
+                                 .arg(m.displayName())
+                                 .arg(selectedLat, 0, 'f', 4)
+                                 .arg(selectedLon, 0, 'f', 4));
+        updateChipStyles();
+        refreshSelectionAndApplyState();
+    });
+
+    connect(btnSkip, &QPushButton::clicked, &dlg, &QDialog::reject);
+
+    connect(btnApply, &QPushButton::clicked, &dlg,
+            [this, &dlg, thumbGrid, lblSummary, editCity,
+             &dynamicCities, &activeChipIndex, &selectedCity, &selectedCountry, &hasSelectedGps, &selectedLat, &selectedLon,
+             rebuildSuggestedCityChips, refreshSelectionAndApplyState]() {
+        const QString finalCity = selectedCity.isEmpty() ? editCity->text().trimmed() : selectedCity;
+        const QString finalCountry = selectedCountry;
+        if (finalCity.isEmpty()) return;
+
+        QStringList chosenPaths;
+        QList<int> rowsToRemove;
+        for (int i = 0; i < thumbGrid->count(); ++i) {
+            if (QListWidgetItem *it = thumbGrid->item(i)) {
+                if (it->data(kRoleChecked).toBool()) {
+                    chosenPaths.append(it->data(kRoleFilePath).toString());
+                    rowsToRemove.append(i);
+                }
+            }
+        }
+        if (chosenPaths.isEmpty()) return;
+
+        // Apply ONLY the city and city-level GPS — never an exact landmark
+        applyLocationToPhotos(chosenPaths, finalCity, finalCountry, /*finalLandmark=*/QString(),
+                              hasSelectedGps, selectedLat, selectedLon);
+
+        // Remember this applied city in the quick-pick chips so it can be reused with 1 click on other photos
+        int foundCityIdx = -1;
+        for (int i = 0; i < dynamicCities.size(); ++i) {
+            if (dynamicCities[i].city.compare(finalCity, Qt::CaseInsensitive) == 0 &&
+                dynamicCities[i].countryCode.compare(finalCountry, Qt::CaseInsensitive) == 0) {
+                foundCityIdx = i;
+                break;
+            }
+        }
+        if (foundCityIdx >= 0) {
+            dynamicCities[foundCityIdx].photoCount += chosenPaths.size();
+            activeChipIndex = foundCityIdx;
+        } else {
+            SuggestedCityInfo added;
+            added.city = finalCity;
+            added.countryCode = finalCountry;
+            added.hasGps = hasSelectedGps;
+            added.latitude = selectedLat;
+            added.longitude = selectedLon;
+            added.photoCount = chosenPaths.size();
+            dynamicCities.append(added);
+            activeChipIndex = dynamicCities.size() - 1;
+        }
+        rebuildSuggestedCityChips();
+
+        for (int k = rowsToRemove.size() - 1; k >= 0; --k) {
+            delete thumbGrid->takeItem(rowsToRemove[k]);
+        }
+
+        if (thumbGrid->count() == 0) {
+            dlg.accept();
+            return;
+        }
+
+        const QString appliedLabel = finalCountry.isEmpty()
+            ? finalCity
+            : QStringLiteral("%1 (%2)").arg(finalCity, finalCountry);
+        dlg.setWindowTitle(tr("Unrecognized Photos (%1)").arg(thumbGrid->count()));
+        lblSummary->setText(
+            tr("✓ Applied \"%1\" to %2 photo(s). %3 unrecognized photo(s) remaining:")
+                .arg(appliedLabel)
+                .arg(chosenPaths.size())
+                .arg(thumbGrid->count()));
+        refreshSelectionAndApplyState();
+    });
+
+    // Pre-select the top suggested city if any cities were found in this scan
+    if (!cityChipButtons.isEmpty()) {
+        selectSuggestedCityIndex(0);
+    } else {
+        updateChipStyles();
+        refreshSelectionAndApplyState();
+    }
+
+    dlg.exec();
 }
 
 void FolderOrganizeWizard::applyLocationToPhotos(const QStringList &paths, const QString &finalCity,

@@ -10443,6 +10443,236 @@ Pulisci prima le cartelle vuote o i file temporanei inutili, oppure sposta i fil
         <source>Files</source>
         <translation>File</translation>
     </message>
+    <message>
+        <source>Identify with Gemini AI</source>
+        <translation>Riconosci con Gemini AI</translation>
+    </message>
+    <message>
+        <source>Automatically recognizes city and landmark in &quot;%1&quot; via Google Gemini AI (requires your free personal API key). Right-click to change saved API key.</source>
+        <translation>Riconosce automaticamente città e punto di interesse in &quot;%1&quot; tramite Google Gemini AI (richiede la tua chiave API personale gratuita). Clic destro per cambiare la chiave salvata.</translation>
+    </message>
+    <message>
+        <source>Configure Gemini API Key...</source>
+        <translation>Configura chiave API di Gemini...</translation>
+    </message>
+    <message>
+        <source>✓ Gemini API key saved.</source>
+        <translation>✓ Chiave API di Gemini salvata.</translation>
+    </message>
+    <message>
+        <source>Don&apos;t remember the place? Identify &quot;%1&quot; automatically with Gemini AI or via Google Lens, or type the city below.</source>
+        <translation>Non ricordi il posto? Riconosci &quot;%1&quot; automaticamente con Gemini AI o con Google Lens, oppure scrivi la città qui sotto.</translation>
+    </message>
+    <message>
+        <source>⏳ Analyzing &quot;%1&quot; with Gemini AI...</source>
+        <translation>⏳ Analisi di &quot;%1&quot; con Gemini AI in corso...</translation>
+    </message>
+    <message>
+        <source>Invalid Gemini API Key</source>
+        <translation>Chiave API di Gemini non valida</translation>
+    </message>
+    <message>
+        <source>Google Gemini rejected the API key:
+
+%1
+
+Please enter a valid personal key.</source>
+        <translation>Google Gemini ha rifiutato la chiave API:
+
+%1
+
+Inserisci una chiave personale valida.</translation>
+    </message>
+    <message>
+        <source>City identified. Download Cities DB (~3 MB) to also write GPS coordinates.</source>
+        <translation>Città riconosciuta. Scarica l&apos;elenco città (~3 MB) per scrivere anche le coordinate GPS.</translation>
+    </message>
+    <message>
+        <source>✓ Gemini AI identified: %1</source>
+        <translation>✓ Riconosciuto da Gemini AI: %1</translation>
+    </message>
+    <message>
+        <source>Set or auto-recognize location / GPS metadata for photos in this group</source>
+        <translation>Imposta o riconosci automaticamente luogo / GPS per le foto di questo gruppo</translation>
+    </message>
+    <message>
+        <source>Identify Photo by Photo with Gemini AI</source>
+        <translation>Riconosci foto per foto con Gemini AI</translation>
+    </message>
+    <message>
+        <source>Analyzes each of the %1 photos individually via Google Gemini AI, saves recognized places, and opens unrecognized photos at the end suggesting the cities found. Right-click to change saved API key.</source>
+        <translation>Analizza singolarmente ognuna delle %1 foto tramite Google Gemini AI, salva i luoghi riconosciuti e alla fine apre le foto non trovate consigliando le città emerse. Clic destro per cambiare la chiave salvata.</translation>
+    </message>
+    <message>
+        <source>Photos taken in different places? Click &quot;Identify Photo by Photo with Gemini AI&quot; to tag each photo individually — unrecognized ones will open at the end with suggested cities.</source>
+        <translation>Foto scattate in posti diversi? Clicca su &quot;Riconosci foto per foto con Gemini AI&quot; per analizzare ogni foto singolarmente: quelle non trovate si apriranno alla fine con le città consigliate.</translation>
+    </message>
+    <message>
+        <source>Unsupported Photo Format</source>
+        <translation>Formato foto non supportato</translation>
+    </message>
+    <message>
+        <source>Lossless EXIF/XMP location tagging is supported for JPEG and WebP photos.</source>
+        <translation>La scrittura lossless del luogo EXIF/XMP è supportata per foto JPEG e WebP.</translation>
+    </message>
+    <message>
+        <source>Gemini AI — Photo-by-Photo Recognition</source>
+        <translation>Gemini AI — Riconoscimento foto per foto</translation>
+    </message>
+    <message>
+        <source>Analyzing photo %1 of %2 individually with Gemini AI...</source>
+        <translation>Analisi foto %1 di %2 singolarmente con Gemini AI...</translation>
+    </message>
+    <message>
+        <source>Recognized: %1  •  Unrecognized: %2</source>
+        <translation>Riconosciute: %1  •  Non trovate: %2</translation>
+    </message>
+    <message>
+        <source>Stopping after current request...</source>
+        <translation>Interruzione al termine della richiesta in corso...</translation>
+    </message>
+    <message>
+        <source>Gemini AI recognition stopped.</source>
+        <translation>Riconoscimento Gemini AI interrotto.</translation>
+    </message>
+    <message>
+        <source>Gemini AI Error</source>
+        <translation>Errore Gemini AI</translation>
+    </message>
+    <message>
+        <source>Gemini AI recognized and updated location on all %1 photo(s).</source>
+        <translation>Gemini AI ha riconosciuto e aggiornato il luogo su tutte le %1 foto.</translation>
+    </message>
+    <message>
+        <source>Recognition Complete</source>
+        <translation>Riconoscimento completato</translation>
+    </message>
+    <message>
+        <source>Gemini AI identified and saved the location for all %1 photo(s).</source>
+        <translation>Gemini AI ha identificato e salvato il luogo per tutte le %1 foto.</translation>
+    </message>
+    <message>
+        <source>Gemini AI tagged %1 photo(s); %2 photo(s) remaining for review.</source>
+        <translation>Gemini AI ha assegnato il luogo a %1 foto; restano %2 foto da verificare.</translation>
+    </message>
+    <message>
+        <source>Unrecognized Photos (%1)</source>
+        <translation>Foto non riconosciute (%1)</translation>
+    </message>
+    <message>
+        <source>✓ Gemini AI automatically tagged %1 photo(s). The %2 photo(s) below could not be recognized visually — choose which ones to assign a city to:</source>
+        <translation>✓ Gemini AI ha assegnato automaticamente il luogo a %1 foto. Le %2 foto qui sotto non sono state riconosciute visivamente — scegli a quali assegnare una città:</translation>
+    </message>
+    <message>
+        <source>Gemini AI could not visually recognize a place in these %1 photo(s). Select the photos below and choose a city:</source>
+        <translation>Gemini AI non ha trovato indizi visivi riconoscibili in queste %1 foto. Seleziona le foto qui sotto e scegli una città:</translation>
+    </message>
+    <message>
+        <source>Select All</source>
+        <translation>Seleziona tutte</translation>
+    </message>
+    <message>
+        <source>%1
+Click to select/deselect • Double-click (or top-right 🔍) to enlarge • Right-click for Google Lens</source>
+        <translation>%1
+Clic per selezionare/deselezionare • Doppio clic (o 🔍 in alto a destra) per ingrandire • Clic destro per Google Lens</translation>
+    </message>
+    <message>
+        <source>Enlarge Preview...</source>
+        <translation>Ingrandisci anteprima...</translation>
+    </message>
+    <message>
+        <source>Search &quot;%1&quot; with Google Lens</source>
+        <translation>Cerca &quot;%1&quot; con Google Lens</translation>
+    </message>
+    <message>
+        <source>Copied &quot;%1&quot; to clipboard! Press Ctrl+V in Google Lens, then choose or type the city below.</source>
+        <translation>Copiata &quot;%1&quot; negli appunti! Premi Ctrl+V in Google Lens, poi scegli o scrivi la città qui sotto.</translation>
+    </message>
+    <message>
+        <source>Suggested cities (city only, without exact place — assign different cities to different photos):</source>
+        <translation>Città consigliate (solo città, senza luogo esatto — puoi assegnare città diverse a foto diverse):</translation>
+    </message>
+    <message>
+        <source>Assign city &quot;%1&quot; (%2 photo(s), without exact landmark)</source>
+        <translation>Assegna la città &quot;%1&quot; (%2 foto, senza luogo esatto)</translation>
+    </message>
+    <message>
+        <source>◀ Previous</source>
+        <translation>◀ Precedente</translation>
+    </message>
+    <message>
+        <source>Next ▶</source>
+        <translation>Successiva ▶</translation>
+    </message>
+    <message>
+        <source>Google Lens</source>
+        <translation>Google Lens</translation>
+    </message>
+    <message>
+        <source>Unable to load preview</source>
+        <translation>Impossibile caricare l&apos;anteprima</translation>
+    </message>
+    <message>
+        <source>✓ Selected</source>
+        <translation>✓ Selezionata</translation>
+    </message>
+    <message>
+        <source>Select Photo</source>
+        <translation>Seleziona foto</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>Chiudi</translation>
+    </message>
+    <message>
+        <source>City / Municipality:</source>
+        <translation>Città / Comune:</translation>
+    </message>
+    <message>
+        <source>Type or pick a city (e.g. Ampezzo, Trieste)...</source>
+        <translation>Scrivi o scegli una città (es. Ampezzo, Trieste)...</translation>
+    </message>
+    <message>
+        <source>Pick a suggested city or choose one from the offline list to write city GPS coordinates.</source>
+        <translation>Scegli una città consigliata oppure cercala nella lista offline per scrivere le coordinate GPS della città.</translation>
+    </message>
+    <message>
+        <source>Skip / Close</source>
+        <translation>Salta / Chiudi</translation>
+    </message>
+    <message>
+        <source>Apply City</source>
+        <translation>Applica città</translation>
+    </message>
+    <message>
+        <source>0 of %1 selected — click thumbnails to select</source>
+        <translation>0 di %1 selezionate — clicca sulle miniature per selezionarle</translation>
+    </message>
+    <message>
+        <source>%1 of %2 selected</source>
+        <translation>%1 di %2 selezionate</translation>
+    </message>
+    <message>
+        <source>Apply City to %1 Photo(s)</source>
+        <translation>Applica città a %1 foto</translation>
+    </message>
+    <message>
+        <source>City GPS ready: %1 (%2, %3)</source>
+        <translation>GPS città pronto: %1 (%2, %3)</translation>
+    </message>
+    <message>
+        <source>City selected: %1 (without exact landmark)</source>
+        <translation>Città selezionata: %1 (senza luogo esatto)</translation>
+    </message>
+    <message>
+        <source>Pick a city from the list to also write city GPS coordinates.</source>
+        <translation>Scegli una città dalla lista per scrivere anche le coordinate GPS della città.</translation>
+    </message>
+    <message>
+        <source>✓ Applied &quot;%1&quot; to %2 photo(s). %3 unrecognized photo(s) remaining:</source>
+        <translation>✓ Applicata &quot;%1&quot; a %2 foto. Restano %3 foto non riconosciute:</translation>
+    </message>
 </context>
 <context>
     <name>FolderSavePlannerPage</name>
@@ -13295,6 +13525,54 @@ I pixel dell'immagine e il profilo colore non verranno modificati.</translation>
         <location filename="../src/plugins/image/image_studio_widget.cpp" line="934" />
         <source>Failed to strip metadata from this file. Check write permissions.</source>
         <translation>Impossibile rimuovere i metadati da questo file. Controlla i permessi di scrittura.</translation>
+    </message>
+    <message>
+        <source>Identify Place with Gemini AI</source>
+        <translation>Riconosci luogo con Gemini AI</translation>
+    </message>
+    <message>
+        <source>Automatically recognizes city, country, landmark, and GPS coordinates via Google Gemini AI (requires your free personal API key). Right-click to change saved API key.</source>
+        <translation>Riconosce automaticamente città, paese, punto di interesse e coordinate GPS tramite Google Gemini AI (richiede la tua chiave API personale gratuita). Clic destro per cambiare la chiave salvata.</translation>
+    </message>
+    <message>
+        <source>Configure Gemini API Key...</source>
+        <translation>Configura chiave API di Gemini...</translation>
+    </message>
+    <message>
+        <source>Gemini API key saved</source>
+        <translation>Chiave API di Gemini salvata</translation>
+    </message>
+    <message>
+        <source>⏳ Analyzing photo with Gemini AI...</source>
+        <translation>⏳ Analisi foto con Gemini AI in corso...</translation>
+    </message>
+    <message>
+        <source>Analyzing photo with Gemini AI...</source>
+        <translation>Analisi foto con Gemini AI in corso...</translation>
+    </message>
+    <message>
+        <source>Invalid Gemini API Key</source>
+        <translation>Chiave API di Gemini non valida</translation>
+    </message>
+    <message>
+        <source>Google Gemini rejected the API key:
+
+%1
+
+Please enter a valid personal key.</source>
+        <translation>Google Gemini ha rifiutato la chiave API:
+
+%1
+
+Inserisci una chiave personale valida.</translation>
+    </message>
+    <message>
+        <source>✓ Identified: %1</source>
+        <translation>✓ Riconosciuto: %1</translation>
+    </message>
+    <message>
+        <source>Gemini AI identified: %1</source>
+        <translation>Riconosciuto da Gemini AI: %1</translation>
     </message>
 </context>
 <context>
@@ -22100,6 +22378,96 @@ La riproduzione si ferma al termine della traccia. Clicca per attivare.</transla
         <location filename="../src/main.cpp" line="351" />
         <source>File or folder to preview (optional)</source>
         <translation>File o cartella da visualizzare in anteprima (facoltativo)</translation>
+    </message>
+</context>
+<context>
+    <name>GeminiApiKeyDialog</name>
+    <message>
+        <source>Identify Place — Gemini API Key</source>
+        <translation>Riconosci luogo — Chiave API di Gemini</translation>
+    </message>
+    <message>
+        <source>Identify Place recognizes cities, monuments, and scenic spots in your photos using Google Gemini AI. Enter your personal API key below (stored locally in settings).</source>
+        <translation>Riconosci luogo identifica città, monumenti e luoghi panoramici nelle tue foto tramite Google Gemini AI. Inserisci qui sotto la tua chiave API personale (salvata localmente nelle impostazioni).</translation>
+    </message>
+    <message>
+        <source>Don&apos;t have a key? &lt;a href=&quot;https://aistudio.google.com/apikey&quot; style=&quot;color:%1;&quot;&gt;Get a free personal Gemini API key on Google AI Studio&lt;/a&gt;</source>
+        <translation>Non hai una chiave? &lt;a href=&quot;https://aistudio.google.com/apikey&quot; style=&quot;color:%1;&quot;&gt;Ottieni una chiave API personale gratuita su Google AI Studio&lt;/a&gt;</translation>
+    </message>
+    <message>
+        <source>Paste your personal Gemini API key...</source>
+        <translation>Incolla la tua chiave API personale di Gemini...</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>Annulla</translation>
+    </message>
+    <message>
+        <source>Save &amp;&amp; Continue</source>
+        <translation>Salva e continua</translation>
+    </message>
+    <message>
+        <source>Please enter a valid Gemini API key.</source>
+        <translation>Inserisci una chiave API di Gemini valida.</translation>
+    </message>
+</context>
+<context>
+    <name>GeminiLocationService</name>
+    <message>
+        <source>Invalid Gemini API key. Please check your key from Google AI Studio.</source>
+        <translation>Chiave API Gemini non valida. Controlla la tua chiave su Google AI Studio.</translation>
+    </message>
+    <message>
+        <source>Gemini API key rejected (HTTP %1). Verify that the key is active in Google AI Studio.</source>
+        <translation>Chiave API Gemini rifiutata (HTTP %1). Verifica che la chiave sia attiva su Google AI Studio.</translation>
+    </message>
+    <message>
+        <source>Gemini free-tier rate limit reached (HTTP 429). Wait a moment and try again.</source>
+        <translation>Limite gratuito di richieste Gemini raggiunto (HTTP 429). Attendi qualche istante e riprova.</translation>
+    </message>
+    <message>
+        <source>Gemini service is temporarily busy (HTTP %1). Please retry shortly.</source>
+        <translation>Il servizio Gemini è temporaneamente occupato (HTTP %1). Riprova tra poco.</translation>
+    </message>
+    <message>
+        <source>Please enter a Gemini API key first.</source>
+        <translation>Inserisci prima una chiave API Gemini.</translation>
+    </message>
+    <message>
+        <source>API key verified and ready to use.</source>
+        <translation>Chiave API verificata e pronta all&apos;uso.</translation>
+    </message>
+    <message>
+        <source>No photo selected.</source>
+        <translation>Nessuna foto selezionata.</translation>
+    </message>
+    <message>
+        <source>Could not decode image file for AI recognition.</source>
+        <translation>Impossibile decodificare il file immagine per il riconoscimento AI.</translation>
+    </message>
+    <message>
+        <source>Gemini API key not configured.</source>
+        <translation>Chiave API Gemini non configurata.</translation>
+    </message>
+    <message>
+        <source>Could not prepare photo thumbnail for analysis.</source>
+        <translation>Impossibile preparare la miniatura della foto per l&apos;analisi.</translation>
+    </message>
+    <message>
+        <source>Received malformed response from Gemini API.</source>
+        <translation>Ricevuta risposta non valida dall&apos;API Gemini.</translation>
+    </message>
+    <message>
+        <source>Gemini returned an empty analysis for this photo.</source>
+        <translation>Gemini ha restituito un&apos;analisi vuota per questa foto.</translation>
+    </message>
+    <message>
+        <source>Could not parse geographic JSON returned by Gemini.</source>
+        <translation>Impossibile interpretare i dati geografici JSON restituiti da Gemini.</translation>
+    </message>
+    <message>
+        <source>No recognizable place or geographic landmark found in this photo.</source>
+        <translation>Nessun luogo o punto di interesse geografico riconoscibile trovato in questa foto.</translation>
     </message>
 </context>
 </TS>
