@@ -4,8 +4,8 @@ cmake_minimum_required(VERSION 3.16)
 # BubezView — Modern Modular Document & Media Viewer
 # Root Build System Configuration
 # ==============================================================================
-project(bubezview VERSION 0.6.6 LANGUAGES CXX)
-set(BUBEZVIEW_VERSION_STRING "0.6.6")
+project(bubezview VERSION 0.7.0 LANGUAGES CXX)
+set(BUBEZVIEW_VERSION_STRING "0.7.0")
 add_compile_definitions(BUBEZVIEW_VERSION="${BUBEZVIEW_VERSION_STRING}")
 
 set(CMAKE_CXX_STANDARD 17)
@@ -83,20 +83,31 @@ if(NOT MSVC)
             add_compile_options(${_CUSTOM_FLAGS_LIST})
             message(STATUS "Custom Compiler Flags: ${CUSTOM_CXX_FLAGS}")
         endif()
-    elseif(OPTIMIZE_FOR_NATIVE_CPU AND (OPTIMIZATION_LEVEL STREQUAL "O2" OR OPTIMIZATION_LEVEL STREQUAL "O3"))
-        add_compile_options(-march=native -mcrc32 -funroll-loops -falign-loops=32 -fomit-frame-pointer -pipe)
-        message(STATUS "CPU Instruction Tuning: -march=native -mcrc32 -funroll-loops -falign-loops=32 -fomit-frame-pointer -pipe")
+    elseif(OPTIMIZE_FOR_NATIVE_CPU AND OPTIMIZATION_LEVEL STREQUAL "O3")
+        # Maximum Power (-O3): native CPU instructions, aggressive loop unrolling, alignment, and low call overhead
+        add_compile_options(-march=native -funroll-loops -falign-loops=32 -fno-semantic-interposition -fomit-frame-pointer -pipe)
+        message(STATUS "CPU Instruction Tuning (Maximum Power -O3): -march=native -funroll-loops -falign-loops=32 -fno-semantic-interposition -fomit-frame-pointer -pipe")
+    elseif(OPTIMIZE_FOR_NATIVE_CPU AND OPTIMIZATION_LEVEL STREQUAL "O2")
+        # Responsive (-O2): lean native build for faster startup, lower cache footprint, and lighter compilation
+        add_compile_options(-march=native -fno-semantic-interposition -fomit-frame-pointer -pipe)
+        message(STATUS "CPU Instruction Tuning (Responsive -O2): -march=native -fno-semantic-interposition -fomit-frame-pointer -pipe")
     endif()
 endif()
 
-# Link-Time Optimization (LTO): only enable on O3 when requested or default
-if(OPTIMIZATION_LEVEL STREQUAL "O3" AND (NOT CUSTOM_CXX_FLAGS OR CUSTOM_CXX_FLAGS MATCHES "-flto"))
+# Link-Time Optimization (LTO): enabled on both Responsive (-O2) and Maximum Power (-O3)
+# for smaller binaries, lower cache footprint, and better runtime efficiency.
+if((OPTIMIZATION_LEVEL STREQUAL "O2" OR OPTIMIZATION_LEVEL STREQUAL "O3") AND (NOT CUSTOM_CXX_FLAGS OR CUSTOM_CXX_FLAGS MATCHES "-flto"))
     include(CheckIPOSupported)
     check_ipo_supported(RESULT ipo_supported OUTPUT ipo_error)
     if(ipo_supported)
         set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+        if(OPTIMIZATION_LEVEL STREQUAL "O3")
+            add_compile_options(-fdevirtualize-at-ltrans)
+            message(STATUS "IPO / Link-Time Optimization (LTO): ENABLED (Parallel: -flto=auto -fdevirtualize-at-ltrans)")
+        else()
+            message(STATUS "IPO / Link-Time Optimization (LTO): ENABLED (Parallel: -flto=auto)")
+        endif()
         add_link_options("-flto=auto")
-        message(STATUS "IPO / Link-Time Optimization (LTO): ENABLED (Parallel: -flto=auto)")
     endif()
 else()
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
@@ -105,7 +116,7 @@ endif()
 # -----------------------------------------------------------------------------
 # 3. Dependencies Discovery
 # -----------------------------------------------------------------------------
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Xml DBus PrintSupport Test Network OpenGLWidgets Svg Multimedia MultimediaWidgets)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Xml DBus PrintSupport Test Network OpenGL OpenGLWidgets Svg Multimedia MultimediaWidgets)
 find_package(PkgConfig REQUIRED)
 
 # Prioritize user-compiled libraries in ~/.local/lib/pkgconfig if present

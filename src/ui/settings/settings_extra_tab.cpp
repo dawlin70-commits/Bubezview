@@ -4,6 +4,7 @@
  */
 
 #include "settings_extra_tab.h"
+#include "settings_appearance_tab.h"
 #include "dialogs/frameless_dialog.h"
 #include "first_run_wizard.h"
 #include "build_console_dialog.h"
@@ -516,10 +517,14 @@ void SettingsExtraTab::launchSetupWizard()
 {
     FirstRunWizard wizard(this);
     if (wizard.exec() == QDialog::Accepted) {
-        const QStringList pendingBuild = wizard.pendingBuildComponents();
-        if (!pendingBuild.isEmpty()) {
+        QStringList buildQueue = wizard.pendingBuildComponents();
+        const bool rebuildCore = wizard.requiresCoreRecompilation();
+        if (!buildQueue.isEmpty() || rebuildCore) {
+            if (rebuildCore) {
+                buildQueue.append(QString()); // Rebuild BubezView + all internal plugins after external engines
+            }
             BuildConsoleDialog console(this);
-            console.startBuildComponents(pendingBuild);
+            console.startBuildComponents(buildQueue);
             console.exec();
         }
         emit setupWizardCompleted();
@@ -612,37 +617,93 @@ void SettingsExtraTab::uninstallApplication()
 {
     FramelessDialog dlg(this);
     dlg.setWindowTitle(tr("Uninstall BubezView"));
-    dlg.setMinimumWidth(460);
+    dlg.setMinimumWidth(440);
+
+    const bool isDark = ThemeManager::isDark(ThemeManager::effectivePreset(ThemeManager::currentPreset()));
+    const QString textPrimary = isDark ? QStringLiteral("#f1f5f9") : QStringLiteral("#0f172a");
+    const QString textMuted   = isDark ? QStringLiteral("#94a3b8") : QStringLiteral("#475569");
+    const QString cardBg      = isDark ? QStringLiteral("rgba(255, 255, 255, 0.05)") : QStringLiteral("rgba(15, 23, 42, 0.04)");
+    const QString cardBorder  = isDark ? QStringLiteral("rgba(255, 255, 255, 0.12)") : QStringLiteral("rgba(15, 23, 42, 0.12)");
+    const QString dividerBg   = isDark ? QStringLiteral("rgba(255, 255, 255, 0.08)") : QStringLiteral("rgba(15, 23, 42, 0.08)");
 
     QVBoxLayout *dlgLay = dlg.contentLayout();
-    dlgLay->setSpacing(12);
-    dlgLay->setContentsMargins(18, 12, 18, 18);
-
-    QLabel *lblTitle = new QLabel(tr("<h3>Uninstall BubezView</h3>"), &dlg);
-    dlgLay->addWidget(lblTitle);
+    dlgLay->setSpacing(14);
+    dlgLay->setContentsMargins(20, 14, 20, 18);
 
     QLabel *lblDesc = new QLabel(
-        tr("You are about to remove <b>BubezView</b> from your user account.<br><br>"
-           "The following user-level components will be removed:<br>"
-           "• User executables (<code>~/.local/bin/bubezview*</code>)<br>"
-           "• Extensions and modules (<code>~/.local/lib/bubezview/</code>)<br>"
-           "• Application menu entry (<code>bubezview.desktop</code>)<br>"
-           "• File manager context menu actions (Dolphin, Nautilus, Nemo)"),
+        tr("BubezView, its installed extensions, and desktop menu entries will be removed from your account."),
         &dlg
     );
     lblDesc->setWordWrap(true);
+    lblDesc->setStyleSheet(QStringLiteral("background: transparent; color: %1; font-size: 13px; font-weight: 400;").arg(textMuted));
     dlgLay->addWidget(lblDesc);
 
-    QCheckBox *chkCache = new QCheckBox(tr("Clear and remove thumbnail cache (~/.cache/Bubez)"), &dlg);
-    chkCache->setChecked(true);
-    dlgLay->addWidget(chkCache);
+    // High-contrast cleanup options card using CapsuleToggleSwitch for unmistakable visibility
+    QFrame *optCard = new QFrame(&dlg);
+    optCard->setObjectName(QStringLiteral("uninstallOptionsCard"));
+    optCard->setStyleSheet(QStringLiteral(
+        "#uninstallOptionsCard { background: %1; border: 1px solid %2; border-radius: 10px; }"
+    ).arg(cardBg, cardBorder));
 
-    QCheckBox *chkConfig = new QCheckBox(tr("Remove personal settings, history, and layout (~/.config/Bubez)"), &dlg);
-    chkConfig->setChecked(false);
-    dlgLay->addWidget(chkConfig);
+    QVBoxLayout *optLay = new QVBoxLayout(optCard);
+    optLay->setContentsMargins(14, 10, 14, 10);
+    optLay->setSpacing(10);
 
-    QLabel *lblWarn = new QLabel(tr("<span style='color: #ef4444; font-weight: 500;'>⚠️ The application will close once uninstallation completes.</span>"), &dlg);
+    auto makeOptionRow = [&](const QString &title, const QString &subtitle, bool checkedDefault) -> CapsuleToggleSwitch * {
+        QWidget *row = new QWidget(optCard);
+        row->setStyleSheet(QStringLiteral("background: transparent;"));
+        QHBoxLayout *rowLay = new QHBoxLayout(row);
+        rowLay->setContentsMargins(0, 2, 0, 2);
+        rowLay->setSpacing(12);
+
+        QVBoxLayout *txtLay = new QVBoxLayout();
+        txtLay->setContentsMargins(0, 0, 0, 0);
+        txtLay->setSpacing(2);
+
+        QLabel *lblTitle = new QLabel(title, row);
+        lblTitle->setStyleSheet(QStringLiteral("background: transparent; color: %1; font-size: 13px; font-weight: 600;").arg(textPrimary));
+        txtLay->addWidget(lblTitle);
+
+        if (!subtitle.isEmpty()) {
+            QLabel *lblSub = new QLabel(subtitle, row);
+            lblSub->setWordWrap(true);
+            lblSub->setStyleSheet(QStringLiteral("background: transparent; color: %1; font-size: 11px; font-weight: 400;").arg(textMuted));
+            txtLay->addWidget(lblSub);
+        }
+
+        auto *toggle = new CapsuleToggleSwitch(row);
+        toggle->setCheckedAnimated(checkedDefault);
+        rowLay->addLayout(txtLay, 1);
+        rowLay->addWidget(toggle, 0, Qt::AlignVCenter);
+        optLay->addWidget(row);
+        return toggle;
+    };
+
+    CapsuleToggleSwitch *chkCache = makeOptionRow(
+        tr("Clear thumbnail cache"),
+        tr("Frees cached preview thumbnails"),
+        true
+    );
+
+    QFrame *div = new QFrame(optCard);
+    div->setFixedHeight(1);
+    div->setStyleSheet(QStringLiteral("background: %1; border: none;").arg(dividerBg));
+    optLay->addWidget(div);
+
+    CapsuleToggleSwitch *chkConfig = makeOptionRow(
+        tr("Remove all personal settings and data"),
+        tr("Deletes preferences, history, and saved layouts"),
+        false
+    );
+
+    dlgLay->addWidget(optCard);
+
+    QLabel *lblWarn = new QLabel(
+        tr("BubezView will close automatically once uninstallation completes."),
+        &dlg
+    );
     lblWarn->setWordWrap(true);
+    lblWarn->setStyleSheet(QStringLiteral("background: transparent; color: #f87171; font-size: 12px; font-weight: 500;"));
     dlgLay->addWidget(lblWarn);
 
     QDialogButtonBox *btnBox = new QDialogButtonBox(&dlg);
@@ -655,7 +716,7 @@ void SettingsExtraTab::uninstallApplication()
                        "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #dc2626, stop:1 #b91c1c);"
                        "  color: white;"
                        "  font-weight: bold;"
-                       "  padding: 6px 14px;"
+                       "  padding: 6px 16px;"
                        "  border: 1px solid rgba(239, 68, 68, 0.4);"
                        "  border-radius: 6px;"
                        "}"
@@ -667,6 +728,8 @@ void SettingsExtraTab::uninstallApplication()
     connect(btnBox, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(btnBox, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
     dlgLay->addWidget(btnBox);
+
+    dlg.adjustSize();
 
     if (dlg.exec() != QDialog::Accepted) {
         return;

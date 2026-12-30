@@ -891,6 +891,15 @@ void FolderViewer::setCardHiddenForTransition(const QString &filePath, bool hidd
     }
 }
 
+QRect FolderViewer::galleryViewportRect() const
+{
+    if (m_listWidget && m_listWidget->viewport()) {
+        const QPoint topLeft = m_listWidget->viewport()->mapTo(const_cast<FolderViewer *>(this), QPoint(0, 0));
+        return QRect(topLeft, m_listWidget->viewport()->size());
+    }
+    return rect();
+}
+
 void FolderViewer::selectItemByPath(const QString &filePath, bool ensureVisible)
 {
     if (!m_listWidget || filePath.isEmpty()) return;
@@ -1451,6 +1460,8 @@ void FolderViewer::updateTheme()
         filterFocusBg = "rgba(15, 18, 22, 0.7)";
         filterFocusBorder = "rgba(61, 174, 233, 0.65)";
     }
+
+    m_canvasBgColor = QColor(canvasBg);
 
     const QString topBarBg = (preset == ThemePreset::ZincGray) ? QStringLiteral("#36373b") : canvasBg;
     m_topBar->setStyleSheet(QStringLiteral("background-color: %1; border: none;").arg(topBarBg));

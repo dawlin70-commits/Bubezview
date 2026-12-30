@@ -181,6 +181,18 @@ public:
     QString cardHiddenForTransition() const { return m_cardHiddenForTransition; }
 
     /**
+     * @brief Returns the active gallery canvas background color for seamless transition masking.
+     * @return Solid background color matching the current theme preset.
+     */
+    QColor canvasBackgroundColor() const { return m_canvasBgColor; }
+
+    /**
+     * @brief Returns the gallery list viewport rectangle in coordinates of FolderViewer.
+     * @return Viewport rect in local coordinates, or rect() if unavailable.
+     */
+    QRect galleryViewportRect() const;
+
+    /**
      * @brief Returns the absolute path of the currently selected card in the gallery.
      * @return File or folder path, or empty string if no selection.
      */
@@ -331,6 +343,7 @@ private:
 
     QString m_currentFolder;
     QString m_cardHiddenForTransition;
+    QColor m_canvasBgColor = QColor(QStringLiteral("#17191c"));
     quint64 m_loadGeneration = 0;
     std::shared_ptr<std::atomic<quint64>> m_deepFilterGeneration = std::make_shared<std::atomic<quint64>>(0);
     bool m_showFolders = false;

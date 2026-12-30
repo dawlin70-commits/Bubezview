@@ -17,6 +17,8 @@
 #include <QButtonGroup>
 #include <QStackedWidget>
 
+class QGroupBox;
+class QEvent;
 class TopBarPreviewWidget;
 
 /**
@@ -71,6 +73,28 @@ public:
      */
     QStringList pendingBuildComponents() const;
 
+    /**
+     * @brief Returns whether the main BubezView binary must be recompiled to match
+     *        the selected optimization mode ("O2" vs "O3") relative to BUBEZ_OPT_LEVEL.
+     * @return True if a core BubezView rebuild is needed (always false in AppImage mode).
+     */
+    bool requiresCoreRecompilation() const;
+
+    /**
+     * @brief Returns the selected optimization mode ("O2" or "O3").
+     * @return Optimization level string ("O2" or "O3").
+     */
+    QString optimizationLevel() const { return m_optLevel; }
+
+protected:
+    /**
+     * @brief Handles resize and click interception on the dimmed Build Strategy card in AppImage mode.
+     * @param watched Watched object (strategy card or AppImage overlay).
+     * @param event Incoming Qt event.
+     * @return True if handled and consumed.
+     */
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
     QWidget *createWelcomePage();
     QWidget *createSpacebarPage();
@@ -103,11 +127,18 @@ private:
     // Page 2: Performance & Compilation Strategy
     int m_selectedTier = 1;    ///< 0 = System, 1 = Missing Only, 2 = Max Performance
     int m_recommendedTier = 1; ///< Hardware-recommended tier computed from CpuInfo::recommendedProfile()
+    QString m_optLevel = QStringLiteral("O2"); ///< "O2" (Responsive) or "O3" (Maximum Power)
+    QGroupBox *m_grpTier = nullptr;
     QPushButton *m_btnTierSystem = nullptr;
     QPushButton *m_btnTierMissing = nullptr;
     QPushButton *m_btnTierMax = nullptr;
     QButtonGroup *m_tierGroup = nullptr;
     QLabel *m_lblTierDesc = nullptr;
+    QWidget *m_optSegmentBox = nullptr;
+    QPushButton *m_btnOptO2 = nullptr;
+    QPushButton *m_btnOptO3 = nullptr;
+    QLabel *m_lblOptModeSub = nullptr;
+    QWidget *m_appImageOverlay = nullptr;
     QComboBox *m_comboStandby = nullptr;
 
     // Page 3: Summary & Launch Confirmation
@@ -128,6 +159,9 @@ private:
     void selectTheme(const QString &themeCode);
     void styleThemeButton(QPushButton *btn, bool active);
     void selectCompilationTier(int tier);
+    void selectOptimizationLevel(const QString &level);
+    void syncOptimizationModeUi();
     void styleTierButton(QPushButton *btn, bool active);
+    void showAppImageUnavailableNotice();
     void runSpacebarAutoTest();
 };

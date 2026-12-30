@@ -12,11 +12,13 @@
 #include <QVBoxLayout>
 #include <QLabel>
 #include <QList>
+#include <QPointer>
+#include <QTimer>
 #include "core/interfaces/i_pdf_viewer.h"
 
 /**
  * @class PdfHistoryCard
- * @brief Discrete clickable slide card representing a past snapshot with thumbnail preview.
+ * @brief Photo-first clickable slide card representing a past snapshot with edge-to-edge preview.
  */
 class PdfHistoryCard : public QFrame
 {
@@ -24,11 +26,14 @@ class PdfHistoryCard : public QFrame
 
 public:
     explicit PdfHistoryCard(const PdfHistoryStep &step, QWidget *parent = nullptr);
-    int stepIndex() const { return m_stepIndex; }
-    bool isCurrent() const { return m_isCurrent; }
+    int stepIndex() const { return m_step.index; }
+    bool isCurrent() const { return m_step.isCurrent; }
+    const PdfHistoryStep &step() const { return m_step; }
 
 signals:
     void clicked(int index);
+    void hovered(PdfHistoryCard *card);
+    void unhovered(PdfHistoryCard *card);
 
 protected:
     void mousePressEvent(QMouseEvent *event) override;
@@ -38,17 +43,14 @@ protected:
 private:
     void updateStyle(bool hovered);
 
-    int m_stepIndex;
-    bool m_isCurrent;
-    QLabel *m_lblThumbnail;
-    QLabel *m_lblTitle;
-    QLabel *m_lblTime;
-    QLabel *m_lblBadge;
+    PdfHistoryStep m_step;
+    QLabel *m_lblThumbnail = nullptr;
+    QLabel *m_lblTitle = nullptr;
 };
 
 /**
  * @class PdfHistoryWidget
- * @brief Compact scrollable grid of visual snapshots (newest first) allowing 1-click restore to past edits.
+ * @brief Compact scrollable photo-first grid of visual snapshots (newest first) with hover zoom preview.
  */
 class PdfHistoryWidget : public FramelessDialog
 {
@@ -56,6 +58,7 @@ class PdfHistoryWidget : public FramelessDialog
 
 public:
     explicit PdfHistoryWidget(QWidget *parent = nullptr);
+    ~PdfHistoryWidget() override;
 
     /**
      * @brief Populates the grid with recorded history steps (displayed newest-first).
@@ -77,12 +80,23 @@ signals:
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
 
 private:
+    void showHoverPreviewFor(PdfHistoryCard *card);
+    void hideHoverPreview();
+
     static constexpr int kGridColumns = 5;
 
-    QScrollArea *m_scrollArea;
-    QWidget *m_cardContainer;
-    QGridLayout *m_cardLayout;
-    QLabel *m_lblEmpty;
+    QScrollArea *m_scrollArea = nullptr;
+    QWidget *m_cardContainer = nullptr;
+    QGridLayout *m_cardLayout = nullptr;
+    QLabel *m_lblEmpty = nullptr;
+
+    // Floating enlarged hover preview popup
+    QFrame *m_hoverPopup = nullptr;
+    QLabel *m_hoverImgLabel = nullptr;
+    QLabel *m_hoverCaptionLabel = nullptr;
+    QTimer *m_hoverTimer = nullptr;
+    QPointer<PdfHistoryCard> m_hoveredCard;
 };

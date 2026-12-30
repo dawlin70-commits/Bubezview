@@ -70,6 +70,7 @@ cmake -G Ninja -B build_appimage -S . \
     -DCMAKE_BUILD_TYPE=Release \
     -DOPTIMIZATION_LEVEL=O2 \
     -DOPTIMIZE_FOR_NATIVE_CPU=OFF \
+    -DCUSTOM_CXX_FLAGS="-march=x86-64-v2 -fno-semantic-interposition -fomit-frame-pointer -flto=auto -pipe" \
     -DBUILD_ALL_PLUGINS=ON \
     -DENABLE_INTERNAL_OFFICE=ON \
     -DBUILD_TESTS=OFF

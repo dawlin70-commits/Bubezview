@@ -200,8 +200,8 @@ void SettingsAppearanceTab::setupUi()
     m_comboTransition = new QComboBox(m_grpTransition);
     m_comboTransition->setView(new QListView(m_comboTransition));
     m_comboTransition->setCursor(Qt::PointingHandCursor);
-    m_comboTransition->addItem(tr("Zoom & Fade"), static_cast<int>(TransitionEffect::ZoomFade));
-    m_comboTransition->addItem(tr("Parallax Slide"), static_cast<int>(TransitionEffect::ParallaxSlide));
+    m_comboTransition->addItem(tr("Card Stack"), static_cast<int>(TransitionEffect::ZoomFade));
+    m_comboTransition->addItem(tr("Slide"), static_cast<int>(TransitionEffect::ParallaxSlide));
     m_comboTransition->addItem(tr("Cross Fade"), static_cast<int>(TransitionEffect::CrossFade));
     m_comboTransition->addItem(tr("None (instant)"), static_cast<int>(TransitionEffect::None));
 

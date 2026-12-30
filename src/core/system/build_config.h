@@ -209,6 +209,12 @@ public:
     static bool hasSourceBinary(const QString &componentId);
 
     /**
+     * @brief Returns all external compilable engines currently installed from source in ~/.local.
+     * @return Ordered list of component IDs (e.g. "poppler", "libarchive", "7zip") ready for recompilation.
+     */
+    static QStringList installedSourceComponents();
+
+    /**
      * @brief Checks if a component is available either via system package/binary or local source binary.
      * @param componentId Component identifier ("qpdf", "pdfimages", "tesseract", "poppler", etc.)
      * @return True if available on host.

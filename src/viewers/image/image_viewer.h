@@ -1,25 +1,32 @@
+/**
+ * @file image_viewer.h
+ * @brief Hardware-accelerated OpenGL photo viewer and non-destructive grading host widget.
+ */
+
 #pragma once
 
 #include "core/interfaces/i_pdf_viewer.h"
-#include <QWidget>
-#include <QImage>
-#include <QPixmap>
-#include <QScrollArea>
-#include <QResizeEvent>
-#include <QWheelEvent>
+#include "core/services/image_adjustments.h"
 #include "core/services/image_processor.h"
 
-class ImageCanvasWidget;
+#include <QAbstractScrollArea>
+#include <QImage>
+#include <QPixmap>
+#include <QResizeEvent>
+#include <QWheelEvent>
+#include <QWidget>
+
+class ImageStageScrollArea;
 class IImageStudioWidget;
-class QTimer;
 
 /**
- * @brief High-performance hardware-accelerated image viewer widget.
+ * @brief High-performance hardware-accelerated photo viewer and editing canvas.
  *
- * Supports smooth rendering, panning, zooming, 90-degree rotations,
- * horizontal/vertical flipping, and color inversion.
- * Features full QScrollArea support with high-contrast visible scrollbars
- * and mouse click-and-drag panning.
+ * Uses a viewport-sized OpenGL surface (GpuImageViewport) inside a virtualized QAbstractScrollArea
+ * when hardware GPU acceleration is enabled, with automatic live fallback to a virtualized QPainter
+ * viewport when GPU acceleration is disabled or running in headless offscreen tests.
+ * Uploads full-resolution photos to VRAM once (with trilinear mipmaps and crisp high-zoom pixel
+ * grids), eliminating CPU QImage::scaled() allocations on zoom and window resize.
  */
 class ImageViewer : public QWidget {
     Q_OBJECT
@@ -29,7 +36,7 @@ public:
     ~ImageViewer() override;
 
     /**
-     * @brief Loads an image from disk into memory.
+     * @brief Loads an image from disk into memory and uploads it once to the active canvas.
      * @param filePath Absolute path of the image file.
      * @return True if loaded successfully; false otherwise.
      */
@@ -43,12 +50,18 @@ public:
     bool loadImage(const QImage &image);
 
     /**
-     * @brief Clears currently loaded image and frees backing pixmap cache.
+     * @brief Clears currently loaded image and frees GPU/CPU backing resources.
      */
     void clear();
-    
+
     QSize imageSize() const { return m_originalImage.size(); }
-    const QImage &originalImage() const { return m_originalImage; }
+
+    /**
+     * @brief Returns the current working image (automatically committing any unbaked live adjustments
+     *        when queried by external save/export/clipboard callers if needed via renderedImage()).
+     */
+    const QImage &originalImage() const;
+
     double zoomFactor() const { return m_zoomFactor; }
 
     void resetZoom();
@@ -60,7 +73,7 @@ public:
 
     /**
      * @brief Zooms into or out of the image anchored at a specific viewport position.
-     * Keeps the pixel beneath the viewport coordinate fixed after scaling.
+     * Keeps the image coordinate beneath viewportPos pinned with sub-pixel precision.
      * @param viewportPos Target focus point in viewport coordinates.
      * @param factor Zoom multiplier factor (e.g. 1.25 for zoom-in, 0.8 for zoom-out).
      */
@@ -70,16 +83,14 @@ public:
     bool isZoomToolActive() const { return m_zoomToolActive; }
 
     /**
-     * @brief Returns the inner QScrollArea holding the image canvas.
-     * @return Pointer to scroll area.
+     * @brief Returns the inner virtualized QAbstractScrollArea hosting the GPU/CPU viewport.
      */
-    QScrollArea *scrollArea() const { return m_scrollArea; }
+    QAbstractScrollArea *scrollArea() const;
 
     /**
-     * @brief Returns the canvas widget rendering the image and crop selection.
-     * @return Pointer to inner canvas widget.
+     * @brief Returns the active inner viewport widget rendering the photo.
      */
-    QWidget *canvasWidget() const { return reinterpret_cast<QWidget*>(m_canvas); }
+    QWidget *canvasWidget() const;
 
     /**
      * @brief Returns the coordinated background color matching the active theme preset.
@@ -88,28 +99,21 @@ public:
 
     /**
      * @brief Transparency background rendering mode for images with an alpha channel.
-     *
-     * Checkerboard is the fixed application-wide default: the user-facing setting was
-     * removed because it is the only mode that keeps every kind of transparent image
-     * readable (dark signatures, white logos, soft shadows). The other modes are kept
-     * for internal/programmatic use only.
      */
     enum class TransparencyMode {
-        White,        ///< Solid pure white background.
-        Checkerboard, ///< Subtle checkerboard pattern (Photoshop / GIMP style). Default.
-        Theme,        ///< Theme coordinated background color (Dark Slate / Breeze Dark / Native).
-        Black         ///< Solid black background.
+        White = 0,        ///< Solid pure white background.
+        Checkerboard = 1, ///< Subtle checkerboard pattern (Photoshop / GIMP style). Default.
+        Theme = 2,        ///< Theme coordinated background color.
+        Black = 3         ///< Solid black background.
     };
 
     /**
      * @brief Gets the current transparency background mode of this viewer.
-     * @return Active mode (Checkerboard unless changed programmatically).
      */
     TransparencyMode transparencyMode() const;
 
     /**
      * @brief Sets transparency background mode for this viewer and refreshes canvas.
-     * @param mode Mode to apply. Not persisted to settings.
      */
     void setTransparencyMode(TransparencyMode mode);
 
@@ -129,6 +133,32 @@ public:
      */
     void setEditMode(bool editMode);
     bool isEditMode() const { return m_isEditMode; }
+
+    /**
+     * @brief Updates real-time non-destructive GPU/CPU photo grading parameters (120+ Hz live preview).
+     * @param adjustments Normalized parametric grading state.
+     */
+    void setLiveAdjustments(const ImageAdjustments &adjustments);
+
+    /**
+     * @brief Returns the active non-destructive grading parameter state.
+     */
+    const ImageAdjustments &liveAdjustments() const { return m_liveAdjustments; }
+
+    /**
+     * @brief Returns true if non-identity live grading parameters are currently active.
+     */
+    bool hasLiveAdjustments() const { return !m_liveAdjustments.isIdentity(); }
+
+    /**
+     * @brief Permanently bakes active non-destructive live adjustments onto m_originalImage with Undo tracking.
+     */
+    void commitLiveAdjustments();
+
+    /**
+     * @brief Discards any unbaked live grading adjustments without altering m_originalImage.
+     */
+    void resetLiveAdjustments();
 
     /**
      * @brief Attaches a modular Image Studio panel loaded from bubez_image.so.
@@ -172,7 +202,6 @@ public:
 
     /**
      * @brief Returns the currently selected Image Studio tool page index.
-     * @return Integer value of ImageStudioTool (0..3).
      */
     int activeStudioTool() const { return m_activeStudioTool; }
 
@@ -184,137 +213,90 @@ public:
     void invertColors();
 
     // Undo / Redo support
-    bool canUndo() const { return !m_undoStack.isEmpty(); }
+    bool canUndo() const { return !m_undoStack.isEmpty() || hasLiveAdjustments(); }
     bool canRedo() const { return !m_redoStack.isEmpty(); }
     void undo();
     void redo();
     void clearUndoRedo();
 
-    // Geometric cropping & visual tools
     /**
      * @brief Rescales the original image to target dimensions with full Undo/Redo tracking.
-     * @param newWidth Target width in pixels.
-     * @param newHeight Target height in pixels.
-     * @param mode Resampling interpolation quality (SmoothTransformation or FastTransformation).
      */
     void resizeImage(int newWidth, int newHeight, Qt::TransformationMode mode = Qt::SmoothTransformation);
 
     /**
-     * @brief Replaces the current image with a modified version (e.g. from Photo Studio) with full Undo/Redo tracking.
-     * @param newImage The modified image.
+     * @brief Replaces the current image with a modified version with full Undo/Redo tracking.
      */
     void applyModifiedImage(const QImage &newImage);
 
     /**
      * @brief Applies Light, Contrast, Saturation, Hue, Temperature, and RGB adjustments with Undo/Redo tracking.
-     * @param brightness Level in range [-100, 100].
-     * @param contrast Level in range [-100, 100].
-     * @param saturation Level in range [-100, 100].
-     * @param hue Hue angle shift in degrees in range [-180, 180].
-     * @param temperature Color temperature in range [-100, 100].
-     * @param red Red channel adjustment in range [-100, 100].
-     * @param green Green channel adjustment in range [-100, 100].
-     * @param blue Blue channel adjustment in range [-100, 100].
      */
     void adjustImage(int brightness, int contrast, int saturation,
                      int hue = 0, int temperature = 0,
                      int red = 0, int green = 0, int blue = 0);
 
     /**
-     * @brief Crops the original image to the specified rectangle.
-     * @param cropRect Bounding rectangle in original image coordinates.
+     * @brief Crops the original image to the specified rectangle in image pixel coordinates.
      */
     void applyCrop(const QRect &cropRect);
 
     /**
      * @brief Toggles interactive visual cropping mode on the canvas.
-     * @param active True to activate crop selection; false to cancel.
      */
     void setCropModeActive(bool active);
     bool isCropModeActive() const;
     void confirmCrop();
     void cancelCropMode();
 
-    bool isModified() const { return m_isModified; }
+    bool isModified() const { return m_isModified || hasLiveAdjustments(); }
     void setModified(bool mod);
 
     /**
-     * @brief Refreshes scrollbar styles and canvas background based on active theme preset.
+     * @brief Refreshes scrollbar styles and stage gradient based on active theme preset.
      */
     void updateTheme();
 
     /**
-     * @brief Handles wheel zoom, pan, and adjacent image file navigation.
-     * @param event The wheel event.
+     * @brief Handles wheel zoom, pan, and scrollbar navigation.
      */
     void handleWheel(QWheelEvent *event);
 
 signals:
-    /**
-     * @brief Emitted when the undo/redo availability changes.
-     * @param canUndo True if undo actions are available.
-     * @param canRedo True if redo actions are available.
-     */
     void undoAvailabilityChanged(bool canUndo, bool canRedo);
-
-    /**
-     * @brief Emitted when interactive crop mode state changes.
-     * @param active True if currently in crop selection mode.
-     */
     void cropModeChanged(bool active);
-    /**
-     * @brief Emitted when the image dirty/modified state changes.
-     * @param modified True if image has unsaved modifications; false otherwise.
-     */
     void modificationChanged(bool modified);
-
-    /**
-     * @brief Emitted when the image zoom factor changes.
-     * @param factor Current zoom scale factor.
-     */
     void zoomChanged(double factor);
-
-    /**
-     * @brief Emitted when the user right-clicks on the canvas or viewport to request a context menu.
-     * @param globalPos Mouse position in global screen coordinates.
-     */
     void contextMenuRequested(const QPoint &globalPos);
-
-    /**
-     * @brief Emitted when the Image Studio panel requests opening the Resize Image dialog.
-     */
     void resizeRequested();
-
-    /**
-     * @brief Emitted when the Image Studio EXIF/Metadata panel saves/strips metadata or copies to Google Lens.
-     * @param message User-facing status notification message.
-     */
     void metadataStatusChanged(const QString &message);
 
 protected:
     void showEvent(QShowEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
-    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-    void updateScaledPixmap();
-    void updateScaledPixmapFast();
+    friend class ImageStageScrollArea;
+
+    void syncStageImage();
+    void syncStageView();
     void pushUndoState();
 
-    QScrollArea *m_scrollArea = nullptr;
-    ImageCanvasWidget *m_canvas = nullptr;
+    ImageStageScrollArea *m_stage = nullptr;
     IImageStudioWidget *m_studioWidget = nullptr;
-    QTimer *m_smoothResizeTimer = nullptr;
 
     QImage m_originalImage;
+    mutable QImage m_bakedReadbackCache;
+    mutable bool m_bakedCacheValid = false;
+    ImageAdjustments m_liveAdjustments;
+
     QList<QImage> m_undoStack;
     QList<QImage> m_redoStack;
-    QPixmap m_scaledPixmap;
-    double m_zoomFactor;
-    bool m_fitToWindow;
-    bool m_zoomToolActive;
-    bool m_isModified;
+    double m_zoomFactor = 1.0;
+    bool m_fitToWindow = true;
+    bool m_zoomToolActive = false;
+    bool m_isModified = false;
     TransparencyMode m_transparencyMode = TransparencyMode::Checkerboard;
 
     bool m_isEditMode = true;

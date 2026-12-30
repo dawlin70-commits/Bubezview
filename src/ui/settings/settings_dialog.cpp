@@ -431,8 +431,11 @@ void SettingsDialog::startRecompilation(const QString &target)
     }
 
     // 2. Persist updated compiler optimization level to disk (if not targeting a specific debug rebuild)
+    bool optLevelChanged = false;
     if (m_performanceTab && target.isEmpty()) {
-        cfg.setOptimizationLevel(m_performanceTab->optimizationLevel());
+        const QString newOpt = m_performanceTab->optimizationLevel();
+        optLevelChanged = (newOpt != m_performanceTab->initialOptimizationLevel());
+        cfg.setOptimizationLevel(newOpt);
     }
     cfg.save();
 
@@ -460,6 +463,16 @@ void SettingsDialog::startRecompilation(const QString &target)
     m_buildConsoleDialog->activateWindow();
     if (!target.isEmpty()) {
         m_buildConsoleDialog->startBuildTarget(target);
+    } else if (optLevelChanged) {
+        // When switching optimization mode (-O2 <-> -O3), rebuild all already-compiled external
+        // engines in ~/.local first, followed by BubezView core + all internal bubez_*.so plugins.
+        QStringList queue = BuildConfig::installedSourceComponents();
+        if (!queue.isEmpty()) {
+            queue.append(QString()); // Empty entry triggers full BubezView + plugins build
+            m_buildConsoleDialog->startBuildComponents(queue);
+        } else {
+            m_buildConsoleDialog->startBuild();
+        }
     } else {
         m_buildConsoleDialog->startBuild();
     }

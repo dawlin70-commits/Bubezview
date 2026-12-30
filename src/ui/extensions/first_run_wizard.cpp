@@ -32,6 +32,13 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QListView>
+#include <QEvent>
+#include <QMouseEvent>
+#include <QSignalBlocker>
+
+#ifndef BUBEZ_OPT_LEVEL
+#define BUBEZ_OPT_LEVEL "O2"
+#endif
 
 namespace {
 
@@ -261,11 +268,11 @@ FirstRunWizard::FirstRunWizard(QWidget *parent)
     setResizable(false);
 
     int targetW = 750;
-    int targetH = 510;
+    int targetH = 540;
     if (QScreen *screen = QGuiApplication::primaryScreen()) {
         const QRect avail = screen->availableGeometry();
         targetW = qMin(targetW, qMax(720, avail.width() - 40));
-        targetH = qMin(targetH, qMax(490, avail.height() - 60));
+        targetH = qMin(targetH, qMax(510, avail.height() - 60));
     }
     setFixedSize(targetW, targetH);
     unsetCursor();
@@ -765,7 +772,7 @@ QWidget *FirstRunWizard::createPerformancePage()
 {
     auto *page = new QWidget(this);
     auto *layout = new QVBoxLayout(page);
-    layout->setSpacing(12);
+    layout->setSpacing(9);
     layout->setContentsMargins(4, 2, 4, 4);
 
     // Header
@@ -794,15 +801,16 @@ QWidget *FirstRunWizard::createPerformancePage()
     lblCpuPill->setTextFormat(Qt::RichText);
     lblCpuPill->setStyleSheet(
         "background-color: rgba(2, 132, 199, 0.08); border: 1px solid rgba(56, 189, 248, 0.35); "
-        "border-radius: 8px; padding: 6px 12px; font-size: 11px;"
+        "border-radius: 8px; padding: 5px 12px; font-size: 11px;"
     );
     layout->addWidget(lblCpuPill);
 
-    // 3 Direct Compilation Strategy Cards (clean, instant, no confusing slider)
-    auto *grpTier = new QGroupBox(tr("Compilation / Execution Strategy"), page);
-    auto *layTier = new QVBoxLayout(grpTier);
-    layTier->setContentsMargins(14, 12, 14, 12);
-    layTier->setSpacing(10);
+    // Card 1: Build Strategy + Optimization Mode (Responsive -O2 / Maximum Power -O3)
+    m_grpTier = new QGroupBox(tr("Build Strategy"), page);
+    m_grpTier->installEventFilter(this);
+    auto *layTier = new QVBoxLayout(m_grpTier);
+    layTier->setContentsMargins(14, 10, 14, 10);
+    layTier->setSpacing(7);
 
     auto *tierRow = new QHBoxLayout();
     tierRow->setSpacing(10);
@@ -820,12 +828,12 @@ QWidget *FirstRunWizard::createPerformancePage()
         m_recommendedTier = 1;
     }
 
-    auto makeTierBtn = [grpTier](const QString &title, const QString &sub, bool isRecommended) {
+    auto makeTierBtn = [this](const QString &title, const QString &sub, bool isRecommended) {
         const QString displayTitle = isRecommended ? (title + QStringLiteral(" ★")) : title;
-        auto *btn = new QPushButton(QString("%1\n%2").arg(displayTitle, sub), grpTier);
+        auto *btn = new QPushButton(QString("%1\n%2").arg(displayTitle, sub), m_grpTier);
         btn->setCheckable(true);
         btn->setCursor(Qt::PointingHandCursor);
-        btn->setMinimumHeight(46);
+        btn->setMinimumHeight(42);
         return btn;
     };
 
@@ -842,15 +850,85 @@ QWidget *FirstRunWizard::createPerformancePage()
     tierRow->addWidget(m_btnTierMax, 1);
     layTier->addLayout(tierRow);
 
-    m_lblTierDesc = new QLabel(grpTier);
+    m_lblTierDesc = new QLabel(m_grpTier);
+    m_lblTierDesc->setObjectName(QStringLiteral("WizardSubLabel"));
     m_lblTierDesc->setTextFormat(Qt::RichText);
     m_lblTierDesc->setWordWrap(true);
-    m_lblTierDesc->setStyleSheet("font-size: 13px; font-weight: 600; margin-top: 8px; border: none; background: transparent;");
     layTier->addWidget(m_lblTierDesc);
+
+    // Subtle divider between Strategy buttons and Optimization Mode row
+    auto *divTier = new QFrame(m_grpTier);
+    divTier->setObjectName(QStringLiteral("WizardDivider"));
+    divTier->setFrameShape(QFrame::HLine);
+    divTier->setFrameShadow(QFrame::Plain);
+    layTier->addWidget(divTier);
+
+    // Optimization Mode Row: 2-state segmented selector (Responsive -O2 vs Maximum Power -O3)
+    m_optSegmentBox = new QWidget(m_grpTier);
+    m_optSegmentBox->setObjectName(QStringLiteral("OptSegmentBox"));
+    auto *laySeg = new QHBoxLayout(m_optSegmentBox);
+    laySeg->setContentsMargins(3, 3, 3, 3);
+    laySeg->setSpacing(3);
+
+    m_btnOptO2 = new QPushButton(tr("Responsive"), m_optSegmentBox);
+    m_btnOptO2->setObjectName(QStringLiteral("OptSegmentBtn"));
+    m_btnOptO2->setCheckable(true);
+    m_btnOptO2->setCursor(Qt::PointingHandCursor);
+    m_btnOptO2->setToolTip(tr("Balanced compilation (-O2): smaller binary, faster startup, ideal for quick everyday use."));
+
+    m_btnOptO3 = new QPushButton(tr("Maximum Power"), m_optSegmentBox);
+    m_btnOptO3->setObjectName(QStringLiteral("OptSegmentBtn"));
+    m_btnOptO3->setCheckable(true);
+    m_btnOptO3->setCursor(Qt::PointingHandCursor);
+    m_btnOptO3->setToolTip(tr("Aggressive compilation (-O3): higher throughput for heavy files, large images, PDFs, and OCR."));
+
+    auto *optGroup = new QButtonGroup(m_optSegmentBox);
+    optGroup->setExclusive(true);
+    optGroup->addButton(m_btnOptO2);
+    optGroup->addButton(m_btnOptO3);
+
+    connect(m_btnOptO2, &QPushButton::clicked, this, [this]() {
+        selectOptimizationLevel(QStringLiteral("O2"));
+    });
+    connect(m_btnOptO3, &QPushButton::clicked, this, [this]() {
+        selectOptimizationLevel(QStringLiteral("O3"));
+    });
+
+    laySeg->addWidget(m_btnOptO2);
+    laySeg->addWidget(m_btnOptO3);
+
+    auto *rowOptMode = new QWidget(m_grpTier);
+    auto *layOptMode = new QHBoxLayout(rowOptMode);
+    layOptMode->setContentsMargins(0, 0, 0, 0);
+    layOptMode->setSpacing(12);
+
+    auto *layOptText = new QVBoxLayout();
+    layOptText->setContentsMargins(0, 0, 0, 0);
+    layOptText->setSpacing(1);
+
+    auto *lblOptTitle = new QLabel(tr("Optimization mode"), rowOptMode);
+    lblOptTitle->setObjectName(QStringLiteral("WizardRowTitle"));
+    m_lblOptModeSub = new QLabel(rowOptMode);
+    m_lblOptModeSub->setObjectName(QStringLiteral("WizardSubLabel"));
+    m_lblOptModeSub->setWordWrap(true);
+    layOptText->addWidget(lblOptTitle);
+    layOptText->addWidget(m_lblOptModeSub);
+
+    layOptMode->addLayout(layOptText, 1);
+    layOptMode->addWidget(m_optSegmentBox, 0, Qt::AlignVCenter);
+    layTier->addWidget(rowOptMode);
 
     connect(m_btnTierSystem, &QPushButton::clicked, this, [this]() { selectCompilationTier(0); });
     connect(m_btnTierMissing, &QPushButton::clicked, this, [this]() { selectCompilationTier(1); });
     connect(m_btnTierMax, &QPushButton::clicked, this, [this]() { selectCompilationTier(2); });
+
+    // Transparent click-catcher overlay shown only in AppImage mode
+    m_appImageOverlay = new QWidget(m_grpTier);
+    m_appImageOverlay->setObjectName(QStringLiteral("AppImageOverlay"));
+    m_appImageOverlay->setCursor(Qt::PointingHandCursor);
+    m_appImageOverlay->setToolTip(tr("Features not available in AppImage mode. Click for details."));
+    m_appImageOverlay->installEventFilter(this);
+    m_appImageOverlay->hide();
 
     // Load previously saved tier if re-running wizard from Settings; otherwise use hardware recommendation
     QSettings savedPerf("Bubez", "BubezView");
@@ -860,28 +938,50 @@ QWidget *FirstRunWizard::createPerformancePage()
     }
     selectCompilationTier(initialTier);
 
-    layout->addWidget(grpTier);
+    const bool isAppImage = !qEnvironmentVariable("APPIMAGE").isEmpty();
+    m_grpTier->setProperty("appImageDisabled", isAppImage);
+    if (isAppImage) {
+        m_btnTierSystem->setEnabled(false);
+        m_btnTierMissing->setEnabled(false);
+        m_btnTierMax->setEnabled(false);
+        m_btnOptO2->setEnabled(false);
+        m_btnOptO3->setEnabled(false);
+        m_lblTierDesc->setText(tr("📦 Features not available in AppImage mode (precompiled portable package)."));
+        m_appImageOverlay->setGeometry(m_grpTier->rect());
+        m_appImageOverlay->show();
+        m_appImageOverlay->raise();
+    }
 
-    // Fast Restart Standby Card with compact right-aligned combo
+    layout->addWidget(m_grpTier);
+
+    // Card 2: Fast Restart Standby (compact with clear description, matching Settings)
     auto *grpStandby = new QGroupBox(tr("Fast Restart (RAM Standby)"), page);
     auto *layStandby = new QHBoxLayout(grpStandby);
-    layStandby->setContentsMargins(14, 10, 14, 10);
-    layStandby->setSpacing(12);
+    layStandby->setContentsMargins(14, 9, 14, 9);
+    layStandby->setSpacing(14);
 
-    auto *lblStandbyPrompt = new QLabel(tr("Keep alive in memory:"), grpStandby);
-    lblStandbyPrompt->setStyleSheet("font-size: 11px; font-weight: 600;");
-    layStandby->addWidget(lblStandbyPrompt);
-    layStandby->addStretch();
+    auto *layStandbyText = new QVBoxLayout();
+    layStandbyText->setContentsMargins(0, 0, 0, 0);
+    layStandbyText->setSpacing(1);
+
+    auto *lblStandbyPrompt = new QLabel(tr("Fast Restart"), grpStandby);
+    lblStandbyPrompt->setObjectName(QStringLiteral("WizardRowTitle"));
+    auto *lblStandbySub = new QLabel(tr("Keeps BubezView ready in RAM after closing for instant reopening."), grpStandby);
+    lblStandbySub->setObjectName(QStringLiteral("WizardSubLabel"));
+    lblStandbySub->setWordWrap(true);
+    layStandbyText->addWidget(lblStandbyPrompt);
+    layStandbyText->addWidget(lblStandbySub);
+    layStandby->addLayout(layStandbyText, 1);
 
     m_comboStandby = new QComboBox(grpStandby);
     m_comboStandby->setView(new QListView(m_comboStandby));
     m_comboStandby->setCursor(Qt::PointingHandCursor);
-    m_comboStandby->setFixedWidth(220);
+    m_comboStandby->setFixedWidth(185);
     m_comboStandby->addItem(tr("Disabled"), 0);
     m_comboStandby->addItem(tr("10 minutes"), 10);
-    m_comboStandby->addItem(tr("30 minutes (Recommended)"), 30);
+    m_comboStandby->addItem(tr("30 minutes"), 30);
     m_comboStandby->addItem(tr("1 hour"), 60);
-    m_comboStandby->addItem(tr("Always active"), -1);
+    m_comboStandby->addItem(tr("Keep alive"), -1);
 
     // Pre-select saved standby duration if available, otherwise 30 minutes
     const int savedStandby = savedPerf.value("background_keep_alive_minutes", 30).toInt();
@@ -892,7 +992,7 @@ QWidget *FirstRunWizard::createPerformancePage()
     if (idxStandby >= 0) {
         m_comboStandby->setCurrentIndex(idxStandby);
     }
-    layStandby->addWidget(m_comboStandby);
+    layStandby->addWidget(m_comboStandby, 0, Qt::AlignVCenter);
     layout->addWidget(grpStandby);
 
     layout->addStretch(1);
@@ -906,6 +1006,28 @@ void FirstRunWizard::styleTierButton(QPushButton *btn, bool active)
 
     const ThemePreset activePreset = ThemeManager::effectivePreset(ThemeManager::currentPreset());
     const bool isLight = (activePreset == ThemePreset::ModernLight || activePreset == ThemePreset::BreezeLight);
+    const bool isAppImage = !qEnvironmentVariable("APPIMAGE").isEmpty();
+
+    if (isAppImage) {
+        btn->setStyleSheet(
+            QString(
+                "QPushButton {"
+                "  background-color: %1;"
+                "  border: 1px solid %2;"
+                "  border-radius: 8px;"
+                "  padding: 5px 4px;"
+                "  font-weight: 500;"
+                "  font-size: 11px;"
+                "  color: %3;"
+                "}"
+            ).arg(
+                isLight ? "rgba(226, 232, 240, 0.45)" : "rgba(30, 36, 48, 0.48)",
+                isLight ? "rgba(15, 23, 42, 0.08)" : "rgba(148, 163, 184, 0.16)",
+                isLight ? "#94a3b8" : "rgba(148, 163, 184, 0.50)"
+            )
+        );
+        return;
+    }
 
     if (active) {
         btn->setStyleSheet(
@@ -913,7 +1035,7 @@ void FirstRunWizard::styleTierButton(QPushButton *btn, bool active)
             "  background-color: rgba(2, 132, 199, 0.22);"
             "  border: 2px solid #0284c7;"
             "  border-radius: 8px;"
-            "  padding: 6px 4px;"
+            "  padding: 5px 4px;"
             "  font-weight: 700;"
             "  font-size: 11px;"
             + QString("  color: %1;").arg(isLight ? "#0369a1" : "#38bdf8") +
@@ -926,7 +1048,7 @@ void FirstRunWizard::styleTierButton(QPushButton *btn, bool active)
                 "  background-color: %1;"
                 "  border: 1px solid %2;"
                 "  border-radius: 8px;"
-                "  padding: 6px 4px;"
+                "  padding: 5px 4px;"
                 "  font-weight: 500;"
                 "  font-size: 11px;"
                 "  color: %3;"
@@ -944,12 +1066,48 @@ void FirstRunWizard::styleTierButton(QPushButton *btn, bool active)
     }
 }
 
+void FirstRunWizard::syncOptimizationModeUi()
+{
+    const bool isO3 = (m_optLevel == QLatin1String("O3"));
+    if (m_btnOptO2 && m_btnOptO3) {
+        const QSignalBlocker b2(m_btnOptO2);
+        const QSignalBlocker b3(m_btnOptO3);
+        m_btnOptO2->setChecked(!isO3);
+        m_btnOptO3->setChecked(isO3);
+    }
+    if (m_lblOptModeSub) {
+        if (isO3) {
+            m_lblOptModeSub->setText(tr("Heavy computation for large images, PDFs, archives, and OCR (-O3)."));
+        } else {
+            m_lblOptModeSub->setText(tr("Snappier startup and lightweight everyday use (-O2)."));
+        }
+    }
+}
+
+void FirstRunWizard::selectOptimizationLevel(const QString &level)
+{
+    if (!qEnvironmentVariable("APPIMAGE").isEmpty()) {
+        return;
+    }
+    if (level != QLatin1String("O2") && level != QLatin1String("O3")) {
+        return;
+    }
+    m_optLevel = level;
+    syncOptimizationModeUi();
+}
+
 void FirstRunWizard::selectCompilationTier(int tier)
 {
     m_selectedTier = tier;
+    // Auto-select matching optimization mode:
+    // Tiers 0 & 1 (System Packages / Compile Missing) -> Responsive (-O2)
+    // Tier 2 (Maximum Performance) -> Maximum Power (-O3)
+    m_optLevel = (tier == 2) ? QStringLiteral("O3") : QStringLiteral("O2");
+
     styleTierButton(m_btnTierSystem, tier == 0);
     styleTierButton(m_btnTierMissing, tier == 1);
     styleTierButton(m_btnTierMax, tier == 2);
+    syncOptimizationModeUi();
 
     if (m_lblTierDesc) {
         if (tier == 0) {
@@ -962,9 +1120,52 @@ void FirstRunWizard::selectCompilationTier(int tier)
     }
 }
 
+void FirstRunWizard::showAppImageUnavailableNotice()
+{
+    FramelessDialog::showMessage(
+        this,
+        tr("AppImage Mode"),
+        tr("These features are not available in AppImage mode.\n\n"
+           "All engines and modules are already precompiled inside the portable AppImage package."),
+        FramelessDialog::MessageSeverity::Info
+    );
+}
+
+bool FirstRunWizard::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_grpTier && event->type() == QEvent::Resize) {
+        if (m_appImageOverlay && m_appImageOverlay->isVisible()) {
+            m_appImageOverlay->setGeometry(m_grpTier->rect());
+            m_appImageOverlay->raise();
+        }
+    } else if (watched == m_appImageOverlay && event->type() == QEvent::MouseButtonPress) {
+        auto *me = static_cast<QMouseEvent *>(event);
+        if (me->button() == Qt::LeftButton) {
+            showAppImageUnavailableNotice();
+            return true;
+        }
+    }
+    return FramelessDialog::eventFilter(watched, event);
+}
+
+bool FirstRunWizard::requiresCoreRecompilation() const
+{
+    if (!qEnvironmentVariable("APPIMAGE").isEmpty()) {
+        return false;
+    }
+    const QString compiledOpt = QStringLiteral(BUBEZ_OPT_LEVEL);
+    if (compiledOpt != QLatin1String("O2") && compiledOpt != QLatin1String("O3")) {
+        return false;
+    }
+    return m_optLevel != compiledOpt;
+}
+
 QStringList FirstRunWizard::pendingBuildComponents() const
 {
     QStringList pendingBuild;
+    if (!qEnvironmentVariable("APPIMAGE").isEmpty()) {
+        return pendingBuild;
+    }
     const QString home = QDir::homePath();
 
     if (m_selectedTier == 1) {
@@ -1004,6 +1205,16 @@ QStringList FirstRunWizard::pendingBuildComponents() const
                     pendingBuild.append(comp);
                 }
             } else if (!BuildConfig::hasSourceBinary(comp)) {
+                pendingBuild.append(comp);
+            }
+        }
+    }
+
+    if (requiresCoreRecompilation()) {
+        // Switching optimization mode (-O2 <-> -O3) also rebuilds already-installed source engines in ~/.local
+        const QStringList existingSrc = BuildConfig::installedSourceComponents();
+        for (const QString &comp : existingSrc) {
+            if (!pendingBuild.contains(comp)) {
                 pendingBuild.append(comp);
             }
         }
@@ -1160,14 +1371,22 @@ void FirstRunWizard::refreshSummaryPage()
         );
     }
 
-    // 4. Compilation Strategy
+    // 4. Compilation Strategy & Optimization Mode
+    const bool isAppImage = !qEnvironmentVariable("APPIMAGE").isEmpty();
     if (m_lblSumStrategy) {
-        if (m_selectedTier == 0) {
-            m_lblSumStrategy->setText(tr("System Packages (requires sudo)"));
-        } else if (m_selectedTier == 1) {
-            m_lblSumStrategy->setText(tr("Compile Missing (Home, no password)"));
+        if (isAppImage) {
+            m_lblSumStrategy->setText(tr("Portable AppImage (precompiled)"));
         } else {
-            m_lblSumStrategy->setText(tr("Maximum Performance (native CPU build)"));
+            const QString modeLabel = (m_optLevel == QLatin1String("O3"))
+                ? tr("Maximum Power (-O3)")
+                : tr("Responsive (-O2)");
+            if (m_selectedTier == 0) {
+                m_lblSumStrategy->setText(tr("System Packages • %1").arg(modeLabel));
+            } else if (m_selectedTier == 1) {
+                m_lblSumStrategy->setText(tr("Compile Missing (Home) • %1").arg(modeLabel));
+            } else {
+                m_lblSumStrategy->setText(tr("Maximum Performance • %1").arg(modeLabel));
+            }
         }
     }
 
@@ -1178,7 +1397,15 @@ void FirstRunWizard::refreshSummaryPage()
     }
 
     // 6. Dynamic Action Preview (single disk scan shared with m_btnNext label)
-    const QStringList pending = pendingBuildComponents();
+    QStringList pending = pendingBuildComponents();
+    const bool coreRebuild = requiresCoreRecompilation();
+    if (coreRebuild) {
+        const QString modeTag = (m_optLevel == QLatin1String("O3"))
+            ? tr("Maximum Power -O3")
+            : tr("Responsive -O2");
+        pending.prepend(tr("BubezView (%1)").arg(modeTag));
+    }
+
     if (m_btnNext) {
         m_btnNext->setText(pending.isEmpty()
             ? tr("Launch BubezView")
@@ -1269,6 +1496,17 @@ void FirstRunWizard::updateThemeStyles()
     QString comboBg;
     QString comboBorder;
 
+    QString subColor;
+    QString dividerColor;
+    QString segBg;
+    QString segBorder;
+    QString segInactive;
+    QString btnBg;
+    QString secHoverBg;
+    QString disabledCardBg;
+    QString disabledBorder;
+    QString disabledText;
+
     if (active == ThemePreset::ZincGray) {
         cardBg = QStringLiteral("qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(56, 57, 62, 0.78), stop:0.5 rgba(46, 47, 51, 0.82), stop:1 rgba(38, 39, 43, 0.88))");
         cardBorder = QStringLiteral("rgba(255, 255, 255, 0.12)");
@@ -1276,8 +1514,18 @@ void FirstRunWizard::updateThemeStyles()
         pillBorder = QStringLiteral("rgba(255, 255, 255, 0.22)");
         pillColor = QStringLiteral("#ffffff");
         textCol = QStringLiteral("#f3f4f6");
+        subColor = QStringLiteral("rgba(255, 255, 255, 0.70)");
+        dividerColor = QStringLiteral("rgba(255, 255, 255, 0.09)");
         comboBg = QStringLiteral("qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #585960, stop:1 #47484e)");
         comboBorder = QStringLiteral("rgba(255, 255, 255, 0.22)");
+        segBg = QStringLiteral("rgba(24, 24, 27, 0.60)");
+        segBorder = QStringLiteral("rgba(255, 255, 255, 0.16)");
+        segInactive = QStringLiteral("rgba(255, 255, 255, 0.70)");
+        btnBg = QStringLiteral("qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #585960, stop:1 #47484e)");
+        secHoverBg = QStringLiteral("rgba(255, 255, 255, 0.08)");
+        disabledCardBg = QStringLiteral("rgba(42, 43, 47, 0.55)");
+        disabledBorder = QStringLiteral("rgba(255, 255, 255, 0.07)");
+        disabledText = QStringLiteral("rgba(255, 255, 255, 0.36)");
     } else if (isLight) {
         cardBg = QStringLiteral("qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(255, 255, 255, 0.85), stop:1 rgba(240, 243, 248, 0.80))");
         cardBorder = QStringLiteral("rgba(15, 23, 42, 0.12)");
@@ -1285,8 +1533,18 @@ void FirstRunWizard::updateThemeStyles()
         pillBorder = QStringLiteral("rgba(0, 0, 0, 0.14)");
         pillColor = QStringLiteral("#1e293b");
         textCol = QStringLiteral("#1e293b");
+        subColor = QStringLiteral("#64748b");
+        dividerColor = QStringLiteral("rgba(15, 23, 42, 0.08)");
         comboBg = QStringLiteral("qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #ffffff, stop:1 #e8ebf0)");
         comboBorder = QStringLiteral("rgba(0, 0, 0, 0.14)");
+        segBg = QStringLiteral("rgba(15, 23, 42, 0.06)");
+        segBorder = QStringLiteral("rgba(15, 23, 42, 0.12)");
+        segInactive = QStringLiteral("#475569");
+        btnBg = QStringLiteral("qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0284c7, stop:1 #0369a1)");
+        secHoverBg = QStringLiteral("rgba(15, 23, 42, 0.05)");
+        disabledCardBg = QStringLiteral("rgba(226, 232, 240, 0.45)");
+        disabledBorder = QStringLiteral("rgba(15, 23, 42, 0.07)");
+        disabledText = QStringLiteral("#94a3b8");
     } else { // DarkSlate
         cardBg = QStringLiteral("qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(30, 41, 59, 0.65), stop:0.5 rgba(22, 30, 46, 0.70), stop:1 rgba(15, 22, 34, 0.78))");
         cardBorder = QStringLiteral("rgba(56, 189, 248, 0.22)");
@@ -1294,20 +1552,30 @@ void FirstRunWizard::updateThemeStyles()
         pillBorder = QStringLiteral("rgba(56, 189, 248, 0.38)");
         pillColor = QStringLiteral("#7dd3fc");
         textCol = QStringLiteral("#f8fafc");
+        subColor = QStringLiteral("rgba(226, 232, 240, 0.72)");
+        dividerColor = QStringLiteral("rgba(255, 255, 255, 0.08)");
         comboBg = QStringLiteral("qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #253347, stop:1 #1a2434)");
         comboBorder = QStringLiteral("rgba(56, 189, 248, 0.38)");
+        segBg = QStringLiteral("rgba(15, 23, 42, 0.55)");
+        segBorder = QStringLiteral("rgba(56, 189, 248, 0.28)");
+        segInactive = QStringLiteral("rgba(226, 232, 240, 0.72)");
+        btnBg = QStringLiteral("qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0284c7, stop:1 #0369a1)");
+        secHoverBg = QStringLiteral("rgba(148, 163, 184, 0.12)");
+        disabledCardBg = QStringLiteral("rgba(30, 36, 48, 0.48)");
+        disabledBorder = QStringLiteral("rgba(148, 163, 184, 0.16)");
+        disabledText = QStringLiteral("rgba(148, 163, 184, 0.52)");
     }
 
-    const QString boxStyle = QString(
+    QString boxStyle = QStringLiteral(
         "QGroupBox {"
         "  font-weight: 600;"
         "  font-size: 12px;"
-        "  color: %1;"
-        "  border: 1px solid %2;"
+        "  color: @TEXT@;"
+        "  border: 1px solid @CARD_BORDER@;"
         "  border-radius: 12px;"
-        "  background: %3;"
-        "  margin-top: 12px;"
-        "  padding: 12px 14px 10px 14px;"
+        "  background: @CARD_BG@;"
+        "  margin-top: 10px;"
+        "  padding: 10px 14px 10px 14px;"
         "}"
         "QGroupBox::title {"
         "  subcontrol-origin: margin;"
@@ -1315,24 +1583,71 @@ void FirstRunWizard::updateThemeStyles()
         "  left: 14px;"
         "  top: 1px;"
         "  padding: 2px 10px;"
-        "  background: %4;"
-        "  color: %5;"
-        "  border: 1px solid %6;"
+        "  background: @PILL_BG@;"
+        "  color: @PILL_COLOR@;"
+        "  border: 1px solid @PILL_BORDER@;"
         "  border-radius: 6px;"
         "  font-size: 11px;"
         "  font-weight: bold;"
         "}"
-        "QLabel { color: %1; }"
-        "QRadioButton { color: %1; }"
-        "QCheckBox { color: %1; }"
+        "QGroupBox[appImageDisabled=\"true\"] {"
+        "  background: @DIS_BG@;"
+        "  border: 1px solid @DIS_BORDER@;"
+        "  color: @DIS_TEXT@;"
+        "}"
+        "QGroupBox[appImageDisabled=\"true\"]::title {"
+        "  background: @DIS_BG@;"
+        "  color: @DIS_TEXT@;"
+        "  border: 1px solid @DIS_BORDER@;"
+        "}"
+        "QGroupBox[appImageDisabled=\"true\"] QLabel,"
+        "QGroupBox[appImageDisabled=\"true\"] QLabel#WizardRowTitle,"
+        "QGroupBox[appImageDisabled=\"true\"] QLabel#WizardSubLabel {"
+        "  color: @DIS_TEXT@;"
+        "}"
+        "QGroupBox[appImageDisabled=\"true\"] QWidget#OptSegmentBox {"
+        "  background: @DIS_BG@;"
+        "  border: 1px solid @DIS_BORDER@;"
+        "}"
+        "QLabel { color: @TEXT@; background: transparent; }"
+        "QLabel#WizardRowTitle { color: @TEXT@; font-size: 12px; font-weight: 600; background: transparent; }"
+        "QLabel#WizardSubLabel { color: @SUB@; font-size: 11px; font-weight: 400; background: transparent; }"
+        "QFrame#WizardDivider { background-color: @DIVIDER@; max-height: 1px; min-height: 1px; border: none; margin: 2px 0px; }"
+        "QWidget#OptSegmentBox { background: @SEG_BG@; border: 1px solid @SEG_BORDER@; border-radius: 9px; }"
+        "QPushButton#OptSegmentBtn { background: transparent; color: @SEG_INACT@; border: none; border-radius: 6px; padding: 4px 12px; font-size: 11px; font-weight: 600; min-height: 20px; }"
+        "QPushButton#OptSegmentBtn:hover:!checked { background: @SEC_HOVER@; color: @TEXT@; }"
+        "QPushButton#OptSegmentBtn:checked { background: @BTN_BG@; color: #ffffff; }"
+        "QPushButton#OptSegmentBtn:disabled { background: transparent; color: @DIS_TEXT@; }"
+        "QPushButton#OptSegmentBtn:checked:disabled { background: @DIS_BORDER@; color: @DIS_TEXT@; }"
+        "QWidget#AppImageOverlay { background: transparent; }"
+        "QRadioButton { color: @TEXT@; }"
+        "QCheckBox { color: @TEXT@; }"
         "QComboBox {"
-        "  background: %7;"
-        "  color: %1;"
-        "  border: 1px solid %8;"
+        "  background: @COMBO_BG@;"
+        "  color: @TEXT@;"
+        "  border: 1px solid @COMBO_BORDER@;"
         "  border-radius: 8px;"
         "  padding: 4px 10px;"
         "}"
-    ).arg(textCol, cardBorder, cardBg, pillBg, pillColor, pillBorder, comboBg, comboBorder);
+    );
+    boxStyle.replace(QStringLiteral("@TEXT@"), textCol)
+            .replace(QStringLiteral("@CARD_BORDER@"), cardBorder)
+            .replace(QStringLiteral("@CARD_BG@"), cardBg)
+            .replace(QStringLiteral("@PILL_BG@"), pillBg)
+            .replace(QStringLiteral("@PILL_COLOR@"), pillColor)
+            .replace(QStringLiteral("@PILL_BORDER@"), pillBorder)
+            .replace(QStringLiteral("@SUB@"), subColor)
+            .replace(QStringLiteral("@DIVIDER@"), dividerColor)
+            .replace(QStringLiteral("@SEG_BG@"), segBg)
+            .replace(QStringLiteral("@SEG_BORDER@"), segBorder)
+            .replace(QStringLiteral("@SEG_INACT@"), segInactive)
+            .replace(QStringLiteral("@BTN_BG@"), btnBg)
+            .replace(QStringLiteral("@SEC_HOVER@"), secHoverBg)
+            .replace(QStringLiteral("@DIS_BG@"), disabledCardBg)
+            .replace(QStringLiteral("@DIS_BORDER@"), disabledBorder)
+            .replace(QStringLiteral("@DIS_TEXT@"), disabledText)
+            .replace(QStringLiteral("@COMBO_BG@"), comboBg)
+            .replace(QStringLiteral("@COMBO_BORDER@"), comboBorder);
 
     if (m_pageStack) {
         m_pageStack->setStyleSheet(boxStyle);
@@ -1469,18 +1784,21 @@ void FirstRunWizard::accept()
     settings.setValue("modules/image_formats_enabled", true);
     settings.setValue("modules/preset", "minimal");
 
-    // 7. Compilation Strategy (3 levels)
-    int tier = m_selectedTier;
-    settings.setValue("build_tier", tier);
-    BuildConfig &cfg = BuildConfig::instance();
-    if (tier == 0) {
-        cfg.applyHardwareProfile(BuildConfig::HardwareProfile::SystemPackages);
-    } else if (tier == 1) {
-        cfg.applyHardwareProfile(BuildConfig::HardwareProfile::MissingOnly);
-    } else {
-        cfg.applyHardwareProfile(BuildConfig::HardwareProfile::AllStable);
+    // 7. Compilation Strategy (3 levels) + Optimization Mode (Responsive -O2 / Maximum Power -O3)
+    if (qEnvironmentVariable("APPIMAGE").isEmpty()) {
+        int tier = m_selectedTier;
+        settings.setValue("build_tier", tier);
+        BuildConfig &cfg = BuildConfig::instance();
+        if (tier == 0) {
+            cfg.applyHardwareProfile(BuildConfig::HardwareProfile::SystemPackages);
+        } else if (tier == 1) {
+            cfg.applyHardwareProfile(BuildConfig::HardwareProfile::MissingOnly);
+        } else {
+            cfg.applyHardwareProfile(BuildConfig::HardwareProfile::AllStable);
+        }
+        cfg.setOptimizationLevel(m_optLevel);
+        cfg.save();
     }
-    cfg.save();
 
     // 8. Fast Restart Standby (default 30 min)
     int standbyMin = m_comboStandby ? m_comboStandby->currentData().toInt() : 30;

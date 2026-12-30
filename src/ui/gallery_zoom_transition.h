@@ -6,6 +6,7 @@
 #pragma once
 
 #include <QWidget>
+#include <QColor>
 #include <QPixmap>
 #include <QRect>
 #include <QVariantAnimation>
@@ -54,6 +55,7 @@ public:
      * @param thumbRect Optional exact geometry of the thumbnail/icon within cardRect.
      * @param thumbPixmap Optional isolated pixmap of the thumbnail/icon region.
      * @param viewerRect Optional source/target viewer geometry within overlay when layout height shifts.
+     * @param backdropColor Solid backdrop color used to keep the overlay opaque during ZoomIn fade-out.
      */
     void start(const QPixmap &sourcePix,
                const QPixmap &targetPix,
@@ -63,7 +65,16 @@ public:
                const QPixmap &cardThumbnail = QPixmap(),
                const QRect &thumbRect = QRect(),
                const QPixmap &thumbPixmap = QPixmap(),
-               const QRect &viewerRect = QRect());
+               const QRect &viewerRect = QRect(),
+               const QColor &backdropColor = QColor(0x17, 0x19, 0x1c));
+
+    /**
+     * @brief Displays a static frozen snapshot covering the viewport while the target viewer loads,
+     * preventing any uncovered intermediate flash before start() begins.
+     * @param framePix Pre-transition snapshot to hold on screen.
+     * @param overlayGeom Geometry matching the stacked viewer area.
+     */
+    void holdFrozenFrame(const QPixmap &framePix, const QRect &overlayGeom);
 
     /**
      * @brief Immediately stops any active animation and hides the overlay.
@@ -98,6 +109,8 @@ private:
     QRect m_cardRect;
     QRect m_thumbRect;
     QRect m_viewerRect;
+    QColor m_backdropColor;
     Direction m_direction;
     qreal m_progress;
+    bool m_holdingFrozen = false;
 };

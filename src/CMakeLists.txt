@@ -22,7 +22,6 @@ set(APP_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/base_skin.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/extensions/build_console_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/extensions/build_options_dialog.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/ui/extensions/compiler_wizard_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/extensions/custom_source_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/extensions/diagnostic_report_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/extensions/engine_prompt_card.cpp
@@ -35,6 +34,7 @@ set(APP_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/extensions/first_run_wizard.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/dialogs/goto_folder_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/gallery_zoom_transition.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/gpu_transition_overlay.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/dialogs/image_inspector_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/dialogs/image_resize_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/mainwindow.cpp
@@ -62,6 +62,7 @@ set(APP_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/dialogs/unified_export_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/dialogs/update_dialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/viewers/folder/folder_viewer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/viewers/image/gpu_image_canvas.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/viewers/image/image_viewer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/viewers/office/office_viewer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/viewers/text/line_number_area.cpp
@@ -144,6 +145,7 @@ target_link_libraries(bubezview PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    Qt6::OpenGL
     Qt6::OpenGLWidgets
     Qt6::Xml
     Qt6::DBus

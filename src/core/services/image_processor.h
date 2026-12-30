@@ -5,6 +5,7 @@
 #include <QPoint>
 #include <QVector>
 #include <QString>
+#include "core/services/image_adjustments.h"
 
 /**
  * @brief High-performance image processing engine for BubezView.
@@ -190,6 +191,15 @@ public:
                                  QVector<int> &outLuma,
                                  bool &outClippedShadows,
                                  bool &outClippedHighlights);
+
+    /**
+     * @brief Evaluates the full non-destructive Studio grading pipeline on CPU at full resolution,
+     *        matching the real-time OpenGL GLSL fragment shader transfer functions 1:1.
+     * @param src Source image.
+     * @param adj Parametric grading state.
+     * @return Processed full-resolution QImage.
+     */
+    static QImage applyStudioAdjustments(const QImage &src, const ImageAdjustments &adj);
 
     /**
      * @brief Returns a localized, human-readable display name for a filter preset.

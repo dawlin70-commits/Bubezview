@@ -314,7 +314,8 @@ void BuildConsoleDialog::onProcessFinished(int exitCode, int exitStatus)
         // If there are more components queued, compile the next one
         if (!m_pendingComponents.isEmpty()) {
             QString nextComp = m_pendingComponents.takeFirst();
-            m_txtLog->append(tr("\n>>> Component build completed. Starting next component: %1...\n").arg(nextComp));
+            const QString displayComp = nextComp.isEmpty() ? tr("BubezView & plugins") : nextComp;
+            m_txtLog->append(tr("\n>>> Component build completed. Starting next component: %1...\n").arg(displayComp));
             startBuildForComponent(nextComp);
             return;
         }

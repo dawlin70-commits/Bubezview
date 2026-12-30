@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <queue>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -1242,4 +1243,259 @@ QImage ImageProcessor::instantAlpha(const QImage &src,
     }
 
     return result;
+}
+
+namespace {
+
+inline float clamp01f(float v)
+{
+    return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+}
+
+inline float smoothstepf(float edge0, float edge1, float x)
+{
+    const float t = clamp01f((x - edge0) / std::max(1e-5f, edge1 - edge0));
+    return t * t * (3.0f - 2.0f * t);
+}
+
+inline float hash12f(float x, float y)
+{
+    float p3x = std::fmod(std::fabs(x) * 0.1031f, 1.0f);
+    float p3y = std::fmod(std::fabs(y) * 0.1031f, 1.0f);
+    float p3z = p3x;
+    const float dotVal = p3x * (p3y + 33.33f) + p3y * (p3z + 33.33f) + p3z * (p3x + 33.33f);
+    p3x += dotVal;
+    p3y += dotVal;
+    p3z += dotVal;
+    const float prod = (p3x + p3y) * p3z;
+    return prod - std::floor(prod);
+}
+
+inline void applyPresetLookCpu(float &r, float &g, float &b, int pid)
+{
+    const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    if (pid == 1) {
+        const float lr = 0.035f + (1.0f - 0.035f) * r;
+        const float lg = 0.028f + (0.985f - 0.028f) * g;
+        const float lb = 0.024f + (0.955f - 0.024f) * b;
+        r = clamp01f(luma + (lr - luma) * 1.08f);
+        g = clamp01f(luma + (lg - luma) * 1.08f);
+        b = clamp01f(luma + (lb - luma) * 1.08f);
+    } else if (pid == 2) {
+        const float sr = r * r * (3.0f - 2.0f * r);
+        const float sg = g * g * (3.0f - 2.0f * g);
+        const float sb = b * b * (3.0f - 2.0f * b);
+        r = clamp01f(r + (sr - r) * 0.35f + 0.06f * luma);
+        g = clamp01f(g + (sg - g) * 0.35f + 0.045f * (1.0f - luma) + 0.025f * luma);
+        b = clamp01f(b + (sb - b) * 0.35f + 0.065f * (1.0f - luma) - 0.03f * luma);
+    } else if (pid == 3) {
+        const float cr = r * 0.96f;
+        const float cg = g * 0.99f;
+        const float cb = b * 1.04f;
+        r = clamp01f(cr + (cr * cr * (3.0f - 2.0f * cr) - cr) * 0.28f);
+        g = clamp01f(cg + (cg * cg * (3.0f - 2.0f * cg) - cg) * 0.28f);
+        b = clamp01f(cb + (cb * cb * (3.0f - 2.0f * cb) - cb) * 0.28f);
+    } else if (pid == 4) {
+        const float bw = 0.299f * r + 0.587f * g + 0.114f * b;
+        const float sc = bw * bw * (3.0f - 2.0f * bw);
+        r = g = b = clamp01f(bw + (sc - bw) * 0.42f);
+    } else if (pid == 5) {
+        const float mr = 0.06f + r * 0.88f;
+        const float mg = 0.06f + g * 0.88f;
+        const float mb = 0.06f + b * 0.88f;
+        r = clamp01f(luma + (mr - luma) * 0.86f);
+        g = clamp01f(luma + (mg - luma) * 0.86f);
+        b = clamp01f(luma + (mb - luma) * 0.86f);
+    }
+}
+
+} // namespace
+
+QImage ImageProcessor::applyStudioAdjustments(const QImage &src, const ImageAdjustments &adj)
+{
+    if (src.isNull() || adj.isIdentity()) {
+        return src;
+    }
+
+    const bool hasAlpha = src.hasAlphaChannel();
+    const QImage base = src.convertToFormat(hasAlpha ? QImage::Format_ARGB32 : QImage::Format_RGB32);
+    QImage out(base.size(), base.format());
+
+    const int w = base.width();
+    const int h = base.height();
+    if (w <= 0 || h <= 0) {
+        return src;
+    }
+
+    const bool needUnsharp = (std::fabs(adj.clarity) > 1e-4f || adj.sharpen > 1e-4f);
+    const float expScale = std::exp2(adj.exposure);
+    const float wbR = 1.0f + adj.temperature * 0.22f + adj.tint * 0.08f;
+    const float wbG = 1.0f - adj.tint * 0.14f;
+    const float wbB = 1.0f - adj.temperature * 0.22f + adj.tint * 0.08f;
+    const float ctGain = (adj.contrast >= 0.0f) ? (1.0f + adj.contrast * 1.35f)
+                                                : (1.0f + adj.contrast * 0.65f);
+
+    const unsigned int hwThreads = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+    const int numThreads = (w * h >= 128 * 128) ? static_cast<int>(hwThreads) : 1;
+
+    auto processRows = [&](int yStart, int yEnd) {
+        for (int y = yStart; y < yEnd; ++y) {
+            const QRgb *srcLine = reinterpret_cast<const QRgb *>(base.constScanLine(y));
+            const QRgb *topLine = needUnsharp ? reinterpret_cast<const QRgb *>(base.constScanLine(std::max(0, y - 2))) : nullptr;
+            const QRgb *botLine = needUnsharp ? reinterpret_cast<const QRgb *>(base.constScanLine(std::min(h - 1, y + 2))) : nullptr;
+            QRgb *dstLine = reinterpret_cast<QRgb *>(out.scanLine(y));
+
+            const float uvY = (static_cast<float>(y) + 0.5f) / static_cast<float>(h);
+            const float vigDy = (uvY - 0.5f) * 2.0f;
+
+            for (int x = 0; x < w; ++x) {
+                const QRgb px = srcLine[x];
+                const int alpha = qAlpha(px);
+                if (hasAlpha && alpha == 0) {
+                    dstLine[x] = px;
+                    continue;
+                }
+
+                float r = qRed(px) * (1.0f / 255.0f);
+                float g = qGreen(px) * (1.0f / 255.0f);
+                float b = qBlue(px) * (1.0f / 255.0f);
+
+                // 1. White Balance
+                if (std::fabs(adj.temperature) > 1e-4f || std::fabs(adj.tint) > 1e-4f) {
+                    r = clamp01f(r * wbR);
+                    g = clamp01f(g * wbG);
+                    b = clamp01f(b * wbB);
+                }
+
+                // 2. Exposure & Brightness
+                if (std::fabs(adj.exposure) > 1e-4f) {
+                    auto expChan = [expScale](float c) {
+                        float lin = std::pow(std::max(0.0f, c), 2.2f) * expScale;
+                        if (lin > 0.85f) {
+                            lin = lin / (1.0f + (lin - 0.85f) * 0.35f);
+                        }
+                        return clamp01f(std::pow(std::max(0.0f, lin), 1.0f / 2.2f));
+                    };
+                    r = expChan(r);
+                    g = expChan(g);
+                    b = expChan(b);
+                }
+                if (std::fabs(adj.brightness) > 1e-4f) {
+                    r = clamp01f(r + adj.brightness * 0.35f * (1.0f - r * 0.45f));
+                    g = clamp01f(g + adj.brightness * 0.35f * (1.0f - g * 0.45f));
+                    b = clamp01f(b + adj.brightness * 0.35f * (1.0f - b * 0.45f));
+                }
+
+                // 3. Tonal Zones
+                if (std::fabs(adj.highlights) > 1e-4f || std::fabs(adj.shadows) > 1e-4f ||
+                    std::fabs(adj.whites) > 1e-4f || std::fabs(adj.blacks) > 1e-4f) {
+                    const float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                    const float shMask = 1.0f - smoothstepf(0.0f, 0.55f, lum);
+                    const float hiMask = smoothstepf(0.45f, 1.0f, lum);
+                    const float blMask = 1.0f - smoothstepf(0.0f, 0.25f, lum);
+                    const float whMask = smoothstepf(0.75f, 1.0f, lum);
+                    const float delta = adj.shadows * 0.32f * shMask
+                                      + adj.highlights * 0.32f * hiMask
+                                      + adj.whites * 0.24f * whMask
+                                      + adj.blacks * 0.22f * blMask;
+                    r = clamp01f(r + delta);
+                    g = clamp01f(g + delta);
+                    b = clamp01f(b + delta);
+                }
+
+                // 4. Contrast
+                if (std::fabs(adj.contrast) > 1e-4f) {
+                    r = clamp01f((r - 0.5f) * ctGain + 0.5f);
+                    g = clamp01f((g - 0.5f) * ctGain + 0.5f);
+                    b = clamp01f((b - 0.5f) * ctGain + 0.5f);
+                }
+
+                // 5. Clarity & Sharpen
+                if (needUnsharp) {
+                    const int xl = std::max(0, x - 2);
+                    const int xr = std::min(w - 1, x + 2);
+                    const QRgb p0 = topLine[xl];
+                    const QRgb p1 = topLine[xr];
+                    const QRgb p2 = botLine[xl];
+                    const QRgb p3 = botLine[xr];
+                    const float br = (qRed(p0) + qRed(p1) + qRed(p2) + qRed(p3)) * (0.25f / 255.0f);
+                    const float bg = (qGreen(p0) + qGreen(p1) + qGreen(p2) + qGreen(p3)) * (0.25f / 255.0f);
+                    const float bb = (qBlue(p0) + qBlue(p1) + qBlue(p2) + qBlue(p3)) * (0.25f / 255.0f);
+                    const float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                    const float midMask = 4.0f * lum * (1.0f - lum);
+                    const float amt = adj.clarity * 0.85f * midMask + adj.sharpen * 1.10f;
+                    r = clamp01f(r + (r - br) * amt);
+                    g = clamp01f(g + (g - bg) * amt);
+                    b = clamp01f(b + (b - bb) * amt);
+                }
+
+                // 6. Vibrance & Saturation
+                if (std::fabs(adj.vibrance) > 1e-4f || std::fabs(adj.saturation) > 1e-4f) {
+                    const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                    const float curSat = std::max({r, g, b}) - std::min({r, g, b});
+                    const float weight = std::max(0.0f, (1.0f + adj.vibrance * (1.0f - curSat)) * (1.0f + adj.saturation));
+                    r = clamp01f(luma + (r - luma) * weight);
+                    g = clamp01f(luma + (g - luma) * weight);
+                    b = clamp01f(luma + (b - luma) * weight);
+                }
+
+                // 7. Preset Look
+                if (adj.presetId > 0 && adj.presetAmount > 1e-4f) {
+                    float pr = r, pg = g, pb = b;
+                    applyPresetLookCpu(pr, pg, pb, adj.presetId);
+                    const float mixAmt = clamp01f(adj.presetAmount);
+                    r = r + (pr - r) * mixAmt;
+                    g = g + (pg - g) * mixAmt;
+                    b = b + (pb - b) * mixAmt;
+                }
+
+                // 8. Vignette
+                const float uvX = (static_cast<float>(x) + 0.5f) / static_cast<float>(w);
+                if (std::fabs(adj.vignette) > 1e-4f) {
+                    const float vigDx = (uvX - 0.5f) * 2.0f;
+                    const float r2 = vigDx * vigDx + vigDy * vigDy;
+                    const float mask = smoothstepf(0.35f, 1.85f, r2);
+                    const float target = (adj.vignette < 0.0f) ? 0.0f : 1.0f;
+                    const float amt = std::min(1.0f, std::fabs(adj.vignette) * 0.78f * mask);
+                    r = r + (target - r) * amt;
+                    g = g + (target - g) * amt;
+                    b = b + (target - b) * amt;
+                }
+
+                // 9. Analog Grain
+                if (adj.grain > 1e-4f) {
+                    const float n = hash12f(static_cast<float>(x), static_cast<float>(y)) - 0.5f;
+                    const float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                    const float grainMask = 1.0f - 0.55f * std::fabs(2.0f * lum - 1.0f);
+                    const float dg = n * adj.grain * 0.16f * grainMask;
+                    r = clamp01f(r + dg);
+                    g = clamp01f(g + dg);
+                    b = clamp01f(b + dg);
+                }
+
+                dstLine[x] = hasAlpha ? qRgba(qRound(r * 255.0f), qRound(g * 255.0f), qRound(b * 255.0f), alpha)
+                                      : qRgb(qRound(r * 255.0f), qRound(g * 255.0f), qRound(b * 255.0f));
+            }
+        }
+    };
+
+    if (numThreads <= 1) {
+        processRows(0, h);
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(static_cast<size_t>(numThreads));
+        const int rowsPerThread = (h + numThreads - 1) / numThreads;
+        for (int t = 0; t < numThreads; ++t) {
+            const int y0 = t * rowsPerThread;
+            const int y1 = std::min(h, y0 + rowsPerThread);
+            if (y0 < y1) {
+                workers.emplace_back(processRows, y0, y1);
+            }
+        }
+        for (auto &th : workers) {
+            th.join();
+        }
+    }
+
+    return out;
 }

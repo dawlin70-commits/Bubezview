@@ -160,46 +160,54 @@ CustomSourceConfig BuildConfig::defaultSourceConfig(const QString &componentId)
     CustomSourceConfig cfg;
     cfg.preset = "stable";
 
+    // Tailor external engine compiler flags to match the active optimization mode:
+    // Both Responsive (-O2) and Maximum Power (-O3) enable native CPU tuning + parallel LTO
+    // for compact binaries and runtime efficiency.
+    const bool isO3 = (BuildConfig::instance().optimizationLevel() == QLatin1String("O3"));
+    const QString optFlag = isO3 ? QStringLiteral("-O3") : QStringLiteral("-O2");
+    const QString cxxFlags = QStringLiteral("%1 -march=native -flto=auto -fomit-frame-pointer -fno-semantic-interposition -pipe").arg(optFlag);
+    const QString cFlagsSimple = QStringLiteral("%1 -march=native -flto=auto -pipe").arg(optFlag);
+
     if (id == "poppler" || id == "engine-poppler" || id == "poppler-qt6") {
         cfg.gitUrl = "https://gitlab.freedesktop.org/poppler/poppler.git";
         cfg.branchTag = "poppler-26.08.0";
-        cfg.buildFlags = "-DENABLE_QT6=ON -DENABLE_QT5=OFF -DENABLE_GLIB=OFF -DENABLE_CPP=OFF -DENABLE_BOOST=OFF -DENABLE_UTILS=ON -DENABLE_NSS3=OFF -DENABLE_GPGME=OFF -DENABLE_LIBCURL=OFF -DBUILD_QT6_TESTS=OFF -DBUILD_CPP_TESTS=OFF -DBUILD_MANUAL_TESTS=OFF -DCMAKE_CXX_FLAGS_RELEASE=\"-O3 -march=native -mcrc32 -flto=auto -fomit-frame-pointer -fno-semantic-interposition -pipe -include cstdint\"";
+        cfg.buildFlags = QStringLiteral("-DENABLE_QT6=ON -DENABLE_QT5=OFF -DENABLE_GLIB=OFF -DENABLE_CPP=OFF -DENABLE_BOOST=OFF -DENABLE_UTILS=ON -DENABLE_NSS3=OFF -DENABLE_GPGME=OFF -DENABLE_LIBCURL=OFF -DBUILD_QT6_TESTS=OFF -DBUILD_CPP_TESTS=OFF -DBUILD_MANUAL_TESTS=OFF -DCMAKE_CXX_FLAGS_RELEASE=\"%1 -include cstdint\"").arg(cxxFlags);
     } else if (id == "tesseract" || id == "ocr" || id == "tesseract-ocr") {
         cfg.gitUrl = "https://github.com/tesseract-ocr/tesseract.git";
         cfg.branchTag = "5.4.1";
-        cfg.buildFlags = "-DBUILD_TRAINEDDATA=OFF -DBUILD_TRAINING_TOOLS=OFF -DBUILD_TESTS=OFF -DCMAKE_CXX_FLAGS_RELEASE=\"-O3 -march=native -flto=auto -fomit-frame-pointer -pipe -include cstdint\"";
+        cfg.buildFlags = QStringLiteral("-DBUILD_TRAINEDDATA=OFF -DBUILD_TRAINING_TOOLS=OFF -DBUILD_TESTS=OFF -DCMAKE_CXX_FLAGS_RELEASE=\"%1 -include cstdint\"").arg(cxxFlags);
     } else if (id == "qpdf") {
         cfg.gitUrl = "https://github.com/qpdf/qpdf.git";
         cfg.branchTag = "v11.9.1";
-        cfg.buildFlags = "-DBUILD_STATIC_LIBS=OFF -DBUILD_DOC=OFF -DREQUIRE_CRYPTO_OPENSSL=ON -DCMAKE_CXX_FLAGS_RELEASE=\"-O3 -march=native -flto=auto -fomit-frame-pointer -pipe -include cstdint\"";
+        cfg.buildFlags = QStringLiteral("-DBUILD_STATIC_LIBS=OFF -DBUILD_DOC=OFF -DREQUIRE_CRYPTO_OPENSSL=ON -DCMAKE_CXX_FLAGS_RELEASE=\"%1 -include cstdint\"").arg(cxxFlags);
     } else if (id == "7zip" || id == "7z" || id == "7zz") {
         cfg.gitUrl = "https://github.com/ip7z/7zip.git";
         cfg.branchTag = "24.08";
-        cfg.buildFlags = "-O3 -march=native -mcrc32 -flto -fomit-frame-pointer -pipe";
+        cfg.buildFlags = QStringLiteral("%1 -march=native -flto -fomit-frame-pointer -pipe").arg(optFlag);
     } else if (id == "zstd") {
         cfg.gitUrl = "https://github.com/facebook/zstd.git";
         cfg.branchTag = "v1.5.6";
-        cfg.buildFlags = "-DZSTD_BUILD_PROGRAMS=ON -DZSTD_BUILD_TESTS=OFF -DCMAKE_CXX_FLAGS_RELEASE=\"-O3 -march=native -flto=auto -pipe\"";
+        cfg.buildFlags = QStringLiteral("-DZSTD_BUILD_PROGRAMS=ON -DZSTD_BUILD_TESTS=OFF -DCMAKE_CXX_FLAGS_RELEASE=\"%1\"").arg(cFlagsSimple);
     } else if (id == "xz") {
         cfg.gitUrl = "https://github.com/tukaani-project/xz.git";
         cfg.branchTag = "v5.6.2";
-        cfg.buildFlags = "-DBUILD_TESTING=OFF -DCMAKE_C_FLAGS_RELEASE=\"-O3 -march=native -flto=auto -pipe\"";
+        cfg.buildFlags = QStringLiteral("-DBUILD_TESTING=OFF -DCMAKE_C_FLAGS_RELEASE=\"%1\"").arg(cFlagsSimple);
     } else if (id == "libarchive" || id == "engine-libarchive" || id == "archive") {
         cfg.gitUrl = "https://github.com/libarchive/libarchive.git";
         cfg.branchTag = "v3.7.4";
-        cfg.buildFlags = "-DENABLE_TEST=OFF -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DCMAKE_C_FLAGS_RELEASE=\"-O3 -march=native -mcrc32 -flto=auto -fomit-frame-pointer -fno-semantic-interposition -pipe\"";
+        cfg.buildFlags = QStringLiteral("-DENABLE_TEST=OFF -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DCMAKE_C_FLAGS_RELEASE=\"%1\"").arg(cxxFlags);
     } else if (id == "librevenge" || id == "office" || id == "engine-office") {
         cfg.gitUrl = "https://git.code.sf.net/p/librevenge/git";
         cfg.branchTag = "master";
     } else if (id == "image-formats" || id == "qtimageformats" || id == "qt6-imageformats" || id == "qt6-image-formats-plugins") {
         cfg.gitUrl = "https://github.com/qt/qtimageformats.git";
         cfg.branchTag = "v6.8.0";
-        cfg.buildFlags = "-DCMAKE_CXX_FLAGS_RELEASE=\"-O3 -march=native -flto=auto -pipe\"";
+        cfg.buildFlags = QStringLiteral("-DCMAKE_CXX_FLAGS_RELEASE=\"%1\"").arg(cFlagsSimple);
     } else {
         // Safe default: leave URL empty so invalid components do not falsely inherit tesseract-ocr
         cfg.gitUrl = QString();
         cfg.branchTag = QStringLiteral("main");
-        cfg.buildFlags = QStringLiteral("-DCMAKE_CXX_FLAGS_RELEASE=\"-O3 -march=native -flto=auto -pipe\"");
+        cfg.buildFlags = QStringLiteral("-DCMAKE_CXX_FLAGS_RELEASE=\"%1\"").arg(cFlagsSimple);
     }
     return cfg;
 }
@@ -250,9 +258,9 @@ void BuildConfig::applyHardwareProfile(HardwareProfile profile)
         break;
     }
     case HardwareProfile::MissingOnly: {
-        // Level 2: Missing Components Only
+        // Level 2: Missing Components Only (Responsive -O2 by default)
         m_cpuProfile = "native";
-        m_optimizationLevel = "O3";
+        m_optimizationLevel = "O2";
         m_customCompilerFlags = "";
         settings.setValue("hardware_profile", "missing_only");
 
@@ -1034,6 +1042,39 @@ bool BuildConfig::hasSourceBinary(const QString &componentId)
 bool BuildConfig::isComponentAvailable(const QString &componentId)
 {
     return hasSystemBinary(componentId) || hasSourceBinary(componentId);
+}
+
+QStringList BuildConfig::installedSourceComponents()
+{
+    QStringList installed;
+    const QString home = QDir::homePath();
+    const QStringList candidates = {
+        QStringLiteral("poppler"),
+        QStringLiteral("libarchive"),
+        QStringLiteral("qpdf"),
+        QStringLiteral("tesseract"),
+        QStringLiteral("7zip"),
+        QStringLiteral("zstd"),
+        QStringLiteral("xz"),
+        QStringLiteral("image-formats")
+    };
+
+    for (const QString &comp : candidates) {
+        bool present = false;
+        if (comp == QLatin1String("poppler")) {
+            present = QFile::exists(home + QStringLiteral("/.local/bin/pdfimages"));
+        } else if (comp == QLatin1String("libarchive")) {
+            present = QFile::exists(home + QStringLiteral("/.local/lib/libarchive.so")) ||
+                      QFile::exists(home + QStringLiteral("/.local/lib/x86_64-linux-gnu/libarchive.so")) ||
+                      QFile::exists(home + QStringLiteral("/.local/lib64/libarchive.so"));
+        } else {
+            present = hasSourceBinary(comp);
+        }
+        if (present) {
+            installed.append(comp);
+        }
+    }
+    return installed;
 }
 
 BuildConfig::ComponentSourceMode BuildConfig::componentSourceMode(const QString &componentId) const

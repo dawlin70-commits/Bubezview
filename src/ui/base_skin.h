@@ -371,11 +371,24 @@ protected:
     void safeReplaceStackedWidget(int index, QWidget *newWidget, bool synchronousDelete = false);
     void onPluginAboutToUnload(const QString &pluginId);
 
-    // Fast-Skip Transition System
+    // Fast-Skip Transition System (GPU-accelerated primary + software QPainter fallback)
+    bool useGpuTransitions() const;
+    void commitPendingFileSlide();
+    void cancelPendingFileSlide();
     class TransitionOverlayWidget *m_transitionOverlay;
     class GalleryZoomTransition *m_galleryTransition;
+    class GpuTransitionOverlay *m_gpuTransition = nullptr;
     class QParallelAnimationGroup *m_animGroup;
     qint64 m_lastSwitchTimeMs;
+
+    struct PendingFileSlide {
+        bool active = false;
+        QPixmap oldPix;
+        QColor bgColor;
+        int effect = 1; ///< Cast of TransitionEffect
+        bool forward = true;
+        bool useGpu = false;
+    } m_pendingFileSlide;
 
     class QTimer *m_slideshowTimer;
     class QTimer *m_backgroundTimer = nullptr;

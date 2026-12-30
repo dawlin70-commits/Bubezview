@@ -1,26 +1,27 @@
 /**
  * @file pdf_history_widget.cpp
- * @brief Implementation of PdfHistoryWidget and PdfHistoryCard.
+ * @brief Implementation of photo-first PdfHistoryWidget, PdfHistoryCard, and floating hover zoom preview.
  */
 
 #include "pdf_history_widget.h"
-#include <QPainter>
-#include <QMouseEvent>
-#include <QKeyEvent>
+#include "core/services/theme_manager.h"
+
 #include <QDateTime>
 #include <QFontMetrics>
-#include <QScrollBar>
 #include <QGuiApplication>
+#include <QHideEvent>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
 #include <QScreen>
-#include "core/services/theme_manager.h"
+#include <QScrollBar>
 
 PdfHistoryCard::PdfHistoryCard(const PdfHistoryStep &step, QWidget *parent)
     : QFrame(parent)
-    , m_stepIndex(step.index)
-    , m_isCurrent(step.isCurrent)
+    , m_step(step)
 {
-    // Uniform compact card size so rows align cleanly in the grid
-    setFixedSize(150, 182);
+    // Photo-first edge-to-edge card: maximizes preview image size without redundant headers/timestamps
+    setFixedSize(152, 188);
     setCursor(Qt::PointingHandCursor);
     setObjectName(QStringLiteral("PdfHistoryCard"));
 
@@ -29,101 +30,77 @@ PdfHistoryCard::PdfHistoryCard(const PdfHistoryStep &step, QWidget *parent)
     const bool isLight = !ThemeManager::isDarkTheme();
 
     auto *cardLayout = new QVBoxLayout(this);
-    cardLayout->setContentsMargins(6, 6, 6, 6);
-    cardLayout->setSpacing(4);
+    cardLayout->setContentsMargins(4, 4, 4, 4);
+    cardLayout->setSpacing(3);
 
-    // 1. Active badge or step number header
-    m_lblBadge = new QLabel(this);
-    m_lblBadge->setAlignment(Qt::AlignCenter);
-    m_lblBadge->setFixedHeight(16);
-    if (m_isCurrent) {
-        m_lblBadge->setText(tr("● Active"));
-        m_lblBadge->setStyleSheet(isLight
-            ? QStringLiteral("font-size: 10px; font-weight: bold; color: #0284C7;")
-            : QStringLiteral("font-size: 10px; font-weight: bold; color: #38BDF8;"));
-    } else {
-        m_lblBadge->setText(tr("Step %1").arg(step.index + 1));
-        m_lblBadge->setStyleSheet(isLight
-            ? QStringLiteral("font-size: 10px; color: rgba(0, 0, 0, 0.55); font-weight: 500;")
-            : QStringLiteral("font-size: 10px; color: rgba(255, 255, 255, 0.55); font-weight: 500;"));
-    }
-    cardLayout->addWidget(m_lblBadge);
-
-    // 2. Compact Thumbnail Preview
+    // 1. Edge-to-edge Thumbnail Preview (no inner border or wasted padding)
     m_lblThumbnail = new QLabel(this);
-    constexpr int kThumbW = 134;
-    constexpr int kThumbH = 106;
+    constexpr int kThumbW = 144;
+    constexpr int kThumbH = 160;
     m_lblThumbnail->setFixedSize(kThumbW, kThumbH);
     m_lblThumbnail->setAlignment(Qt::AlignCenter);
+    m_lblThumbnail->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
 
-    m_lblThumbnail->setStyleSheet(QString(
-        "background-color: %1;"
-        "border: 1px solid %2;"
-        "border-radius: 6px;"
-    ).arg(isLight ? QStringLiteral("#FFFFFF") : QStringLiteral("#18181B"),
-          isLight ? QStringLiteral("rgba(0, 0, 0, 0.12)") : QStringLiteral("rgba(255, 255, 255, 0.12)")));
-
-    if (!step.thumbnail.isNull()) {
-        m_lblThumbnail->setPixmap(
-            step.thumbnail.scaled(kThumbW - 4, kThumbH - 4, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    if (!m_step.thumbnail.isNull()) {
+        const qreal dpr = qMax(1.0, devicePixelRatioF());
+        QPixmap scaled = m_step.thumbnail.scaled(
+            qRound(kThumbW * dpr),
+            qRound(kThumbH * dpr),
+            Qt::KeepAspectRatio,
+            Qt::SmoothTransformation);
+        scaled.setDevicePixelRatio(dpr);
+        m_lblThumbnail->setPixmap(scaled);
     } else {
         m_lblThumbnail->setText(tr("📄"));
-        m_lblThumbnail->setStyleSheet(m_lblThumbnail->styleSheet() + QStringLiteral("font-size: 28px;"));
+        m_lblThumbnail->setStyleSheet(QStringLiteral("background: transparent; border: none; font-size: 32px;"));
     }
-    cardLayout->addWidget(m_lblThumbnail, 0, Qt::AlignCenter);
+    cardLayout->addWidget(m_lblThumbnail, 1, Qt::AlignCenter);
 
-    // 3. Action Description (elided to fit card width)
+    // 2. Single compact caption line (description only; active state highlighted in accent color)
     m_lblTitle = new QLabel(this);
     m_lblTitle->setAlignment(Qt::AlignCenter);
-    m_lblTitle->setFixedHeight(18);
+    m_lblTitle->setFixedHeight(16);
     QFont f = m_lblTitle->font();
-    f.setPointSize(9);
-    f.setBold(m_isCurrent);
+    f.setPointSize(8);
+    f.setBold(m_step.isCurrent);
     m_lblTitle->setFont(f);
     QFontMetrics fm(f);
-    m_lblTitle->setText(fm.elidedText(step.description, Qt::ElideRight, 134));
-    m_lblTitle->setToolTip(step.description);
+    const QString labelText = m_step.isCurrent
+                                  ? QStringLiteral("● ") + m_step.description
+                                  : m_step.description;
+    m_lblTitle->setText(fm.elidedText(labelText, Qt::ElideRight, 140));
     m_lblTitle->setStyleSheet(isLight
-        ? (m_isCurrent ? QStringLiteral("color: #0284C7; font-weight: bold;") : QStringLiteral("color: #1F2937;"))
-        : (m_isCurrent ? QStringLiteral("color: #38BDF8; font-weight: bold;") : QStringLiteral("color: #F3F4F6;")));
+        ? (m_step.isCurrent ? QStringLiteral("background: transparent; color: #0284C7; font-weight: 700;")
+                            : QStringLiteral("background: transparent; color: #334155;"))
+        : (m_step.isCurrent ? QStringLiteral("background: transparent; color: #38BDF8; font-weight: 700;")
+                            : QStringLiteral("background: transparent; color: #CBD5E1;")));
     cardLayout->addWidget(m_lblTitle);
-
-    // 4. Timestamp
-    m_lblTime = new QLabel(step.timestamp.toString(QStringLiteral("hh:mm:ss")), this);
-    m_lblTime->setAlignment(Qt::AlignCenter);
-    m_lblTime->setFixedHeight(14);
-    m_lblTime->setStyleSheet(isLight
-        ? QStringLiteral("font-size: 9px; color: rgba(0, 0, 0, 0.45);")
-        : QStringLiteral("font-size: 9px; color: rgba(255, 255, 255, 0.45);"));
-    cardLayout->addWidget(m_lblTime);
 }
 
 void PdfHistoryCard::updateStyle(bool hovered)
 {
-    bool isLight = !ThemeManager::isDarkTheme();
-
+    const bool isLight = !ThemeManager::isDarkTheme();
     QString bgColor;
     QString borderColor;
-    int borderWidth = m_isCurrent ? 2 : 1;
+    int borderWidth = 1;
 
-    if (m_isCurrent) {
-        bgColor = isLight
-            ? QStringLiteral("qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(56, 189, 248, 0.22), stop:1 rgba(37, 99, 235, 0.14))")
-            : QStringLiteral("qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 rgba(56, 189, 248, 0.28), stop:1 rgba(37, 99, 235, 0.18))");
-        borderColor = isLight ? QStringLiteral("#0284c7") : QStringLiteral("#38bdf8");
+    if (m_step.isCurrent) {
+        bgColor = isLight ? QStringLiteral("rgba(2, 132, 199, 0.12)") : QStringLiteral("rgba(56, 189, 248, 0.16)");
+        borderColor = isLight ? QStringLiteral("#0284C7") : QStringLiteral("#38BDF8");
+        borderWidth = 2;
     } else if (hovered) {
-        bgColor = isLight ? QStringLiteral("rgba(56, 189, 248, 0.12)") : QStringLiteral("rgba(56, 189, 248, 0.18)");
-        borderColor = isLight ? QStringLiteral("rgba(2, 132, 199, 0.65)") : QStringLiteral("rgba(56, 189, 248, 0.70)");
+        bgColor = isLight ? QStringLiteral("rgba(15, 23, 42, 0.08)") : QStringLiteral("rgba(255, 255, 255, 0.10)");
+        borderColor = isLight ? QStringLiteral("rgba(2, 132, 199, 0.55)") : QStringLiteral("rgba(56, 189, 248, 0.55)");
     } else {
-        bgColor = isLight ? QStringLiteral("rgba(255, 255, 255, 0.72)") : QStringLiteral("rgba(30, 41, 59, 0.65)");
-        borderColor = isLight ? QStringLiteral("rgba(15, 23, 42, 0.10)") : QStringLiteral("rgba(255, 255, 255, 0.12)");
+        bgColor = isLight ? QStringLiteral("rgba(15, 23, 42, 0.035)") : QStringLiteral("rgba(255, 255, 255, 0.04)");
+        borderColor = isLight ? QStringLiteral("rgba(15, 23, 42, 0.10)") : QStringLiteral("rgba(255, 255, 255, 0.09)");
     }
 
     setStyleSheet(QString(
         "QFrame#PdfHistoryCard {"
         "   background: %1;"
         "   border: %2px solid %3;"
-        "   border-radius: 10px;"
+        "   border-radius: 9px;"
         "}"
     ).arg(bgColor, QString::number(borderWidth), borderColor));
 }
@@ -131,7 +108,7 @@ void PdfHistoryCard::updateStyle(bool hovered)
 void PdfHistoryCard::mousePressEvent(QMouseEvent *event)
 {
     if (event->button() == Qt::LeftButton) {
-        emit clicked(m_stepIndex);
+        emit clicked(m_step.index);
         event->accept();
         return;
     }
@@ -142,12 +119,14 @@ void PdfHistoryCard::enterEvent(QEnterEvent *event)
 {
     Q_UNUSED(event);
     updateStyle(true);
+    emit hovered(this);
 }
 
 void PdfHistoryCard::leaveEvent(QEvent *event)
 {
     Q_UNUSED(event);
     updateStyle(false);
+    emit unhovered(this);
 }
 
 // =============================================================================
@@ -158,15 +137,13 @@ PdfHistoryWidget::PdfHistoryWidget(QWidget *parent)
     : FramelessDialog(parent)
 {
     setWindowTitle(tr("🎞️ Visual History & Document Timeline"));
-    // Wide enough for 5 compact cards + spacing + vertical scrollbar
     setMinimumWidth(840);
-    resize(852, 460);
+    resize(858, 460);
 
     auto *mainLayout = contentLayout();
     mainLayout->setContentsMargins(4, 2, 4, 4);
     mainLayout->setSpacing(4);
 
-    // Vertical Scroll Area hosting the multi-row snapshot grid
     m_scrollArea = new QScrollArea(this);
     m_scrollArea->setFrameShape(QFrame::NoFrame);
     m_scrollArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -188,7 +165,45 @@ PdfHistoryWidget::PdfHistoryWidget(QWidget *parent)
     m_scrollArea->setWidget(m_cardContainer);
     mainLayout->addWidget(m_scrollArea, 1);
 
+    // Floating click-through hover zoom popup (can extend cleanly beyond compact dialog edges)
+    m_hoverPopup = new QFrame(this, Qt::ToolTip | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
+    m_hoverPopup->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_hoverPopup->setAttribute(Qt::WA_ShowWithoutActivating, true);
+    m_hoverPopup->setObjectName(QStringLiteral("HistoryHoverPopup"));
+    auto *popLay = new QVBoxLayout(m_hoverPopup);
+    popLay->setContentsMargins(8, 8, 8, 8);
+    popLay->setSpacing(6);
+
+    m_hoverImgLabel = new QLabel(m_hoverPopup);
+    m_hoverImgLabel->setAlignment(Qt::AlignCenter);
+    m_hoverImgLabel->setStyleSheet(QStringLiteral("background: transparent; border: none;"));
+    popLay->addWidget(m_hoverImgLabel, 1, Qt::AlignCenter);
+
+    m_hoverCaptionLabel = new QLabel(m_hoverPopup);
+    m_hoverCaptionLabel->setAlignment(Qt::AlignCenter);
+    m_hoverCaptionLabel->setStyleSheet(QStringLiteral("background: transparent; border: none; font-size: 11px; font-weight: 600;"));
+    popLay->addWidget(m_hoverCaptionLabel);
+    m_hoverPopup->hide();
+
+    m_hoverTimer = new QTimer(this);
+    m_hoverTimer->setSingleShot(true);
+    m_hoverTimer->setInterval(120);
+    connect(m_hoverTimer, &QTimer::timeout, this, [this]() {
+        if (m_hoveredCard) {
+            showHoverPreviewFor(m_hoveredCard);
+        }
+    });
+
+    connect(m_scrollArea->verticalScrollBar(), &QScrollBar::valueChanged, this, [this]() {
+        hideHoverPreview();
+    });
+
     updateTheme();
+}
+
+PdfHistoryWidget::~PdfHistoryWidget()
+{
+    hideHoverPreview();
 }
 
 void PdfHistoryWidget::updateTheme()
@@ -233,11 +248,87 @@ void PdfHistoryWidget::updateTheme()
         "   height: 0px;"
         "}"
     ).arg(borderCol, textCol, scrollHandle));
+
+    if (m_hoverPopup) {
+        const QString popBg = isLight ? QStringLiteral("#ffffff") : QStringLiteral("#181c24");
+        const QString popBorder = isLight ? QStringLiteral("rgba(2, 132, 199, 0.55)") : QStringLiteral("rgba(56, 189, 248, 0.55)");
+        m_hoverPopup->setStyleSheet(QStringLiteral(
+            "QFrame#HistoryHoverPopup { background: %1; border: 1.5px solid %2; border-radius: 12px; }"
+        ).arg(popBg, popBorder));
+        if (m_hoverCaptionLabel) {
+            m_hoverCaptionLabel->setStyleSheet(QStringLiteral(
+                "background: transparent; color: %1; font-size: 11px; font-weight: 600;"
+            ).arg(textCol));
+        }
+    }
+}
+
+void PdfHistoryWidget::showHoverPreviewFor(PdfHistoryCard *card)
+{
+    if (!card || !m_hoverPopup || !m_hoverImgLabel || !m_hoverCaptionLabel || !isVisible()) {
+        return;
+    }
+
+    const PdfHistoryStep &st = card->step();
+    if (st.thumbnail.isNull()) {
+        hideHoverPreview();
+        return;
+    }
+
+    constexpr int kPreviewMaxW = 300;
+    constexpr int kPreviewMaxH = 360;
+    const qreal dpr = qMax(1.0, devicePixelRatioF());
+    QPixmap big = st.thumbnail.scaled(
+        qRound(kPreviewMaxW * dpr),
+        qRound(kPreviewMaxH * dpr),
+        Qt::KeepAspectRatio,
+        Qt::SmoothTransformation);
+    big.setDevicePixelRatio(dpr);
+    m_hoverImgLabel->setPixmap(big);
+
+    const QString stepTag = st.isCurrent ? tr("● Active") : tr("Step %1").arg(st.index + 1);
+    const QString timeStr = st.timestamp.toString(QStringLiteral("hh:mm:ss"));
+    m_hoverCaptionLabel->setText(QStringLiteral("%1  •  %2  •  %3").arg(stepTag, st.description, timeStr));
+
+    m_hoverPopup->adjustSize();
+
+    // Position beside the hovered card (prefer right side, flip to left if near screen edge)
+    const QRect cardGlobal(card->mapToGlobal(QPoint(0, 0)), card->size());
+    QRect avail(0, 0, 1920, 1080);
+    if (QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen()) {
+        avail = scr->availableGeometry();
+    }
+
+    const QSize popSz = m_hoverPopup->size();
+    int x = cardGlobal.right() + 12;
+    if (x + popSz.width() > avail.right() - 8) {
+        x = cardGlobal.left() - popSz.width() - 12;
+    }
+    x = qBound(avail.left() + 8, x, qMax(avail.left() + 8, avail.right() - popSz.width() - 8));
+
+    int y = cardGlobal.center().y() - popSz.height() / 2;
+    y = qBound(avail.top() + 8, y, qMax(avail.top() + 8, avail.bottom() - popSz.height() - 8));
+
+    m_hoverPopup->move(x, y);
+    m_hoverPopup->show();
+    m_hoverPopup->raise();
+}
+
+void PdfHistoryWidget::hideHoverPreview()
+{
+    if (m_hoverTimer) {
+        m_hoverTimer->stop();
+    }
+    m_hoveredCard = nullptr;
+    if (m_hoverPopup && m_hoverPopup->isVisible()) {
+        m_hoverPopup->hide();
+    }
 }
 
 void PdfHistoryWidget::keyPressEvent(QKeyEvent *event)
 {
     if (event->key() == Qt::Key_Escape) {
+        hideHoverPreview();
         reject();
         event->accept();
         return;
@@ -245,9 +336,16 @@ void PdfHistoryWidget::keyPressEvent(QKeyEvent *event)
     QDialog::keyPressEvent(event);
 }
 
+void PdfHistoryWidget::hideEvent(QHideEvent *event)
+{
+    hideHoverPreview();
+    FramelessDialog::hideEvent(event);
+}
+
 void PdfHistoryWidget::setHistorySteps(const QList<PdfHistoryStep> &steps)
 {
-    // Clear previous cards immediately so no ghost cards overlap
+    hideHoverPreview();
+
     while (QLayoutItem *item = m_cardLayout->takeAt(0)) {
         if (QWidget *w = item->widget()) {
             w->hide();
@@ -262,36 +360,44 @@ void PdfHistoryWidget::setHistorySteps(const QList<PdfHistoryStep> &steps)
         m_lblEmpty->setAlignment(Qt::AlignCenter);
         m_cardLayout->addWidget(m_lblEmpty, 0, 0);
         setWindowTitle(tr("🎞️ Visual History & Document Timeline"));
-        resize(852, 240);
+        resize(858, 240);
         return;
     }
 
     setWindowTitle(tr("🎞️ Visual History & Document Timeline (%1 steps)").arg(steps.size()));
 
-    // Populate grid newest-first (most recent edit at top-left, going backwards in time)
     int pos = 0;
     for (int i = steps.size() - 1; i >= 0; --i, ++pos) {
         auto *card = new PdfHistoryCard(steps[i], m_cardContainer);
         connect(card, &PdfHistoryCard::clicked, this, [this](int idx) {
+            hideHoverPreview();
             emit stepSelected(idx);
             accept();
+        });
+        connect(card, &PdfHistoryCard::hovered, this, [this](PdfHistoryCard *c) {
+            m_hoveredCard = c;
+            if (m_hoverPopup && m_hoverPopup->isVisible()) {
+                // Already open: update immediately for instant fluid scrubbing across cards
+                showHoverPreviewFor(c);
+            } else if (m_hoverTimer) {
+                m_hoverTimer->start();
+            }
+        });
+        connect(card, &PdfHistoryCard::unhovered, this, [this](PdfHistoryCard *c) {
+            if (m_hoveredCard == c) {
+                hideHoverPreview();
+            }
         });
         const int row = pos / kGridColumns;
         const int col = pos % kGridColumns;
         m_cardLayout->addWidget(card, row, col);
     }
 
-    // Fit height cleanly to the number of rows (up to 3 rows visible at once, then wheel-scroll)
     const int rows = (steps.size() + kGridColumns - 1) / kGridColumns;
     const int visibleRows = qMin(rows, 3);
-    int targetHeight = 84 + visibleRows * 182 + qMax(0, visibleRows - 1) * 10;
+    int targetHeight = 84 + visibleRows * 188 + qMax(0, visibleRows - 1) * 10;
     if (QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen()) {
         targetHeight = qMin(targetHeight, static_cast<int>(scr->availableGeometry().height() * 0.80));
     }
-    resize(852, targetHeight);
-
-    // Always start scrolled at the top (newest modifications)
-    if (QScrollBar *vbar = m_scrollArea->verticalScrollBar()) {
-        vbar->setValue(0);
-    }
+    resize(858, targetHeight);
 }

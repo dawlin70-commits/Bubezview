@@ -29,8 +29,9 @@ void GpuAccelerationManager::setupSurfaceFormat()
 {
     QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
     fmt.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
-    fmt.setSwapInterval(1); // Enable VSync for 60/120/144Hz tear-free rendering
-    fmt.setAlphaBufferSize(0); // Strictly 0 alpha: window must NEVER be translucent to the desktop
+    fmt.setSwapInterval(1); // Enable hardware VSync for 60/120/144/240Hz tear-free rendering
+    // Leave alphaBufferSize at Qt's default (-1) so normal windows remain opaque while
+    // frameless windows using Qt::WA_TranslucentBackground preserve smooth rounded corners.
     fmt.setDepthBufferSize(0);
     fmt.setStencilBufferSize(0);
     QSurfaceFormat::setDefaultFormat(fmt);
@@ -96,6 +97,11 @@ bool GpuAccelerationManager::isGpuAccelerationEnabled() const
 {
     QSettings settings("Bubez", "BubezView");
     return settings.value("performance/gpu_acceleration", true).toBool();
+}
+
+bool GpuAccelerationManager::shouldUseGpu() const
+{
+    return isGpuAvailable() && isGpuAccelerationEnabled();
 }
 
 void GpuAccelerationManager::setGpuAccelerationEnabled(bool enabled)

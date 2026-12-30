@@ -50,6 +50,12 @@ public:
     bool isGpuAccelerationEnabled() const;
 
     /**
+     * @brief Whether hardware OpenGL acceleration is both supported by the driver and enabled in settings.
+     * @return True when GPU rendering paths should be active; false for software fallback.
+     */
+    bool shouldUseGpu() const;
+
+    /**
      * @brief Sets GPU acceleration enabled state and saves to settings.
      * @param enabled True to enable hardware GPU acceleration; false for software fallback.
      */

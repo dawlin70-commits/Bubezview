@@ -1750,20 +1750,18 @@ void PdfPageWidget::onTransformBoxCancelled()
 {
     clearPendingErasedState();
     m_selectedTextNormRect = QRectF();
-    bool wasShape = (m_transformBox && m_transformBox->itemType() == PdfTransformItemType::Shape);
-    bool wasImage = (m_transformBox &&
-                     (m_transformBox->itemType() == PdfTransformItemType::Image ||
-                      m_transformBox->itemType() == PdfTransformItemType::Signature));
+    const bool wasImage = (m_transformBox &&
+                           (m_transformBox->itemType() == PdfTransformItemType::Image ||
+                            m_transformBox->itemType() == PdfTransformItemType::Signature));
     m_transformBox->dismiss();
-    if (wasShape) {
-        setToolMode(PdfToolMode::Shape);
-    } else {
-        setToolMode(PdfToolMode::SelectText);
-    }
+    // Always exit back to normal selection mode and dismiss any active contextual bar
+    // (Shape, Stamp, Highlight, Drawing, Text, Image) so the user is never stuck.
+    setToolMode(PdfToolMode::SelectText);
     emit inPlaceTextEditFinished();
     if (wasImage) {
         emit imageEditFinished();
     }
+    emit continuousModeExited();
     update();
 }
 

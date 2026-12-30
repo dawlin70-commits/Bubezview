@@ -72,12 +72,14 @@ void drawTargetThumbnail(QPainter &p,
 GalleryZoomTransition::GalleryZoomTransition(QWidget *parent)
     : QWidget(parent)
     , m_anim(new QVariantAnimation(this))
+    , m_backdropColor(0x17, 0x19, 0x1c)
     , m_direction(Direction::ZoomInToViewer)
     , m_progress(0.0)
 {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setAttribute(Qt::WA_NoSystemBackground, true);
-    setAttribute(Qt::WA_TranslucentBackground, true);
+    // Fully opaque overlay: avoids Qt repainting/compositing the underlying stacked widget every frame
+    setAttribute(Qt::WA_OpaquePaintEvent, true);
     hide();
 
     m_anim->setStartValue(0.0);
@@ -93,6 +95,23 @@ GalleryZoomTransition::~GalleryZoomTransition()
     stop();
 }
 
+void GalleryZoomTransition::holdFrozenFrame(const QPixmap &framePix, const QRect &overlayGeom)
+{
+    if (m_anim->state() == QAbstractAnimation::Running) {
+        m_anim->stop();
+    }
+    if (framePix.isNull() || overlayGeom.isEmpty()) {
+        return;
+    }
+    m_sourcePix = framePix;
+    m_targetPix = QPixmap();
+    m_holdingFrozen = true;
+    setGeometry(overlayGeom);
+    raise();
+    show();
+    update();
+}
+
 void GalleryZoomTransition::start(const QPixmap &sourcePix,
                                  const QPixmap &targetPix,
                                  const QRect &cardRect,
@@ -101,11 +120,16 @@ void GalleryZoomTransition::start(const QPixmap &sourcePix,
                                  const QPixmap &cardThumbnail,
                                  const QRect &thumbRect,
                                  const QPixmap &thumbPixmap,
-                                 const QRect &viewerRect)
+                                 const QRect &viewerRect,
+                                 const QColor &backdropColor)
 {
-    stop();
+    if (m_anim->state() == QAbstractAnimation::Running) {
+        m_anim->stop();
+    }
+    m_holdingFrozen = false;
 
     if (sourcePix.isNull() || targetPix.isNull()) {
+        stop();
         emit finished();
         return;
     }
@@ -117,6 +141,7 @@ void GalleryZoomTransition::start(const QPixmap &sourcePix,
     m_cardRect = cardRect;
     m_thumbRect = thumbRect;
     m_viewerRect = viewerRect;
+    m_backdropColor = backdropColor.isValid() ? backdropColor : QColor(0x17, 0x19, 0x1c);
     m_direction = direction;
     m_progress = 0.0;
 
@@ -153,6 +178,7 @@ void GalleryZoomTransition::stop()
     m_thumbRect = QRect();
     m_viewerRect = QRect();
     m_progress = 0.0;
+    m_holdingFrozen = false;
     hide();
 }
 
@@ -183,13 +209,23 @@ void GalleryZoomTransition::paintEvent(QPaintEvent *event)
 {
     Q_UNUSED(event);
 
-    if (m_sourcePix.isNull() || m_targetPix.isNull() || width() <= 0 || height() <= 0) {
+    if (width() <= 0 || height() <= 0) {
+        return;
+    }
+
+    if (m_holdingFrozen) {
+        if (!m_sourcePix.isNull()) {
+            QPainter p(this);
+            p.drawPixmap(rect(), m_sourcePix);
+        }
+        return;
+    }
+
+    if (m_sourcePix.isNull() || m_targetPix.isNull()) {
         return;
     }
 
     QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
     const qreal t = m_progress;
     const QRect fullRect = rect();
@@ -209,9 +245,16 @@ void GalleryZoomTransition::paintEvent(QPaintEvent *event)
     const QRectF morphGeom(curX, curY, curW, curH);
 
     if (m_direction == Direction::ZoomInToViewer) {
-        // 1. Background: Gallery view gently fades out
-        p.setOpacity(qBound(0.0, 1.0 - t * 0.75, 1.0));
+        // 1. Background: fast opaque 1:1 blit + solid backdrop dim overlay (mathematically identical
+        // to alpha-blending the full-screen pixmap over m_backdropColor, but much faster in CPU raster)
+        p.setOpacity(1.0);
         p.drawPixmap(fullRect, m_sourcePix);
+        const int fadeAlpha = qBound(0, static_cast<int>(t * 0.75 * 255.0), 255);
+        if (fadeAlpha > 0) {
+            QColor dim = m_backdropColor;
+            dim.setAlpha(fadeAlpha);
+            p.fillRect(fullRect, dim);
+        }
 
         // Card container softly dissolves as thumbnail launches
         if (!m_cardThumbnail.isNull() && m_cardRect.isValid() && t < 0.45) {
@@ -222,20 +265,24 @@ void GalleryZoomTransition::paintEvent(QPaintEvent *event)
         // 2. Physical elevation shadow during flight (lands softly to 0 at t -> 1.0)
         const qreal shadowFactor = (t < 0.25) ? qBound(0.0, t / 0.25, 1.0)
                                               : qBound(0.0, (1.0 - t) / 0.75, 1.0);
+        const qreal cornerRadius = targetRadius * (1.0 - t);
         if (shadowFactor > 0.001) {
             p.save();
+            p.setRenderHint(QPainter::Antialiasing, true);
             p.setPen(Qt::NoPen);
             p.setBrush(QColor(0, 0, 0, static_cast<int>(48 * shadowFactor)));
-            p.drawRoundedRect(morphGeom.adjusted(2.0, 3.0, -2.0, 3.0), targetRadius * (1.0 - t) + 2.0, targetRadius * (1.0 - t) + 2.0);
+            p.drawRoundedRect(morphGeom.adjusted(2.0, 3.0, -2.0, 3.0), cornerRadius + 2.0, cornerRadius + 2.0);
             p.restore();
         }
 
-        // 3. Morphing target view: expands from thumbnail/card and resolves into full viewer
-        const qreal cornerRadius = targetRadius * (1.0 - t);
-        QPainterPath clip;
-        clip.addRoundedRect(morphGeom, cornerRadius, cornerRadius);
+        // 3. Morphing target view: skip expensive QPainterPath clip once corners are nearly square
         p.save();
-        p.setClipPath(clip);
+        if (cornerRadius >= 2.0) {
+            QPainterPath clip;
+            clip.addRoundedRect(morphGeom, cornerRadius, cornerRadius);
+            p.setClipPath(clip);
+        }
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
         p.setOpacity(qBound(0.0, t * 1.40, 1.0));
         drawAspectPreservedPixmap(p, morphGeom, m_targetPix, 1.0 - t);
@@ -248,7 +295,7 @@ void GalleryZoomTransition::paintEvent(QPaintEvent *event)
 
     } else {
         // ZoomOutToGallery
-        // 1. Background: Target gallery view (with target slot empty) is visible at 100% immediately
+        // 1. Background: fast opaque 1:1 blit of target gallery (with target slot masked)
         p.setOpacity(1.0);
         p.drawPixmap(fullRect, m_targetPix);
 
@@ -270,22 +317,26 @@ void GalleryZoomTransition::paintEvent(QPaintEvent *event)
         // 2. Elevation shadow during flight, landing smoothly to 0 before contact
         const qreal shadowFactor = (t < 0.20) ? qBound(0.0, t / 0.20, 1.0)
                                               : qBound(0.0, (1.0 - t) / 0.80, 1.0);
+        const qreal cornerRadius = targetRadius * t;
         if (shadowFactor > 0.001) {
             p.save();
+            p.setRenderHint(QPainter::Antialiasing, true);
             p.setPen(Qt::NoPen);
             const qreal spread = 6.0 * (1.0 - t);
             p.setBrush(QColor(0, 0, 0, static_cast<int>(52 * shadowFactor)));
             p.drawRoundedRect(morphGeom.adjusted(-spread * 0.3, 2.0, spread * 0.3, 4.0 + spread * 0.6),
-                              targetRadius * t + 2.0, targetRadius * t + 2.0);
+                              cornerRadius + 2.0, cornerRadius + 2.0);
             p.restore();
         }
 
-        // 3. Morphing viewer: shrinks cleanly into exact thumbnail/icon rect without aspect distortion
-        const qreal cornerRadius = targetRadius * t;
-        QPainterPath clip;
-        clip.addRoundedRect(morphGeom, cornerRadius, cornerRadius);
+        // 3. Morphing viewer: skip expensive QPainterPath clip when nearly full-screen (corners < 2px)
         p.save();
-        p.setClipPath(clip);
+        if (cornerRadius >= 2.0) {
+            QPainterPath clip;
+            clip.addRoundedRect(morphGeom, cornerRadius, cornerRadius);
+            p.setClipPath(clip);
+        }
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
         const qreal viewerAlpha = qBound(0.0, 1.0 - (t - 0.30) / 0.60, 1.0);
         if (viewerAlpha > 0.001) {

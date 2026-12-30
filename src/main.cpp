@@ -7,7 +7,6 @@
 #include "plugin_manager.h"
 #include "settings_dialog.h"
 #include "settings_extensions_tab.h"
-#include "compiler_wizard_dialog.h"
 #include "diagnostic_report_dialog.h"
 #include "settings_performance_tab.h"
 #include "gpu_acceleration_manager.h"
@@ -423,22 +422,7 @@ int main(int argc, char *argv[])
         captureTabsForPreset(ThemePreset::DarkSlate, "dark");
         captureTabsForPreset(ThemePreset::ModernLight, "light");
 
-        // Capture Compiler Wizard dialog showing cleaned-up 8 flags
-        {
-            ThemeManager::setPreset(ThemePreset::ZincGray);
-            CompilerWizardDialog wizard;
-            wizard.resize(840, 680);
-            wizard.applyPreset(3);
-            wizard.show();
-            for (int w = 0; w < 10; ++w) {
-                app.processEvents();
-                QThread::msleep(20);
-            }
-            QPixmap pixW = wizard.grab();
-            pixW.save(QString("%1/compiler_wizard_dialog.png").arg(outDir));
-        }
-
-        // Capture Settings Tab 2 with System Packages selected (Wizard disabled)
+        // Capture Settings Tab 2 with System Packages selected
         {
             ThemeManager::setPreset(ThemePreset::ZincGray);
             SettingsDialog dlg(nullptr, SettingsDialog::TabIndex::Performance);
@@ -752,10 +736,14 @@ int main(int argc, char *argv[])
         if (wizard.exec() == QDialog::Accepted) {
             window.applyCurrentTheme();
 
-            const QStringList pendingBuild = wizard.pendingBuildComponents();
-            if (!pendingBuild.isEmpty()) {
+            QStringList buildQueue = wizard.pendingBuildComponents();
+            const bool rebuildCore = wizard.requiresCoreRecompilation();
+            if (!buildQueue.isEmpty() || rebuildCore) {
+                if (rebuildCore) {
+                    buildQueue.append(QString()); // Rebuild BubezView + all internal plugins after external engines
+                }
                 BuildConsoleDialog console(&window);
-                console.startBuildComponents(pendingBuild);
+                console.startBuildComponents(buildQueue);
                 console.exec();
             }
         }

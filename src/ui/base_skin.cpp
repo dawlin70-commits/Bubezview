@@ -20,6 +20,8 @@
 #include "office_viewer.h"
 #include "folder_viewer.h"
 #include "gallery_zoom_transition.h"
+#include "gpu_transition_overlay.h"
+#include "gpu_acceleration_manager.h"
 #include "theme_manager.h"
 #include "settings_dialog.h"
 #include "search_bar_widget.h"
@@ -90,6 +92,28 @@ QPixmap copyLogicalRect(const QPixmap &source, const QRect &logicalRect)
     QPixmap cropped = source.copy(bounded);
     cropped.setDevicePixelRatio(dpr);
     return cropped;
+}
+
+/**
+ * @brief Produces a copy of a captured gallery pixmap with the specified card slot
+ * masked out using the gallery canvas background color, avoiding a second full-window grab().
+ */
+QPixmap makeEmptySlotGalleryPixmap(const QPixmap &galleryPix,
+                                   const QRect &cardRect,
+                                   const QRect &viewportRect,
+                                   const QColor &canvasBg)
+{
+    if (galleryPix.isNull() || !cardRect.isValid() || cardRect.isEmpty()) {
+        return galleryPix;
+    }
+    const QRect fillRect = cardRect.intersected(viewportRect);
+    if (fillRect.isEmpty()) {
+        return galleryPix;
+    }
+    QPixmap masked = galleryPix;
+    QPainter p(&masked);
+    p.fillRect(fillRect, canvasBg);
+    return masked;
 }
 
 /**
@@ -164,12 +188,42 @@ public:
         hide();
     }
 
+    void holdFrozenFrame(const QPixmap &pixmap)
+    {
+        m_pixmap = pixmap;
+        m_newPixmap = QPixmap();
+        m_holdingFrozen = true;
+        m_isSlidePush = false;
+        m_progress = 0.0;
+        show();
+        raise();
+        update();
+    }
+
     void begin(const QPixmap &pixmap, const QColor &bgColor, TransitionEffect effect, bool forward)
     {
         m_pixmap = pixmap;
+        m_newPixmap = QPixmap();
         m_bgColor = bgColor;
         m_effect = effect;
         m_forward = forward;
+        m_holdingFrozen = false;
+        m_isSlidePush = false;
+        m_progress = 0.0;
+        show();
+        raise();
+        update();
+    }
+
+    void beginSlide(const QPixmap &oldPix, const QPixmap &newPix, const QColor &bgColor, TransitionEffect effect, bool forward)
+    {
+        m_pixmap = oldPix;
+        m_newPixmap = newPix;
+        m_bgColor = bgColor;
+        m_effect = effect;
+        m_forward = forward;
+        m_holdingFrozen = false;
+        m_isSlidePush = !newPix.isNull();
         m_progress = 0.0;
         show();
         raise();
@@ -185,6 +239,9 @@ public:
     void resetOverlay()
     {
         m_pixmap = QPixmap();
+        m_newPixmap = QPixmap();
+        m_holdingFrozen = false;
+        m_isSlidePush = false;
         m_progress = 0.0;
         hide();
     }
@@ -192,13 +249,75 @@ public:
 protected:
     void paintEvent(QPaintEvent *) override
     {
-        if (m_pixmap.isNull() || m_progress >= 1.0) return;
+        if (m_pixmap.isNull()) return;
 
         QPainter p(this);
+        const QRect bounds = rect();
+
+        if (m_holdingFrozen) {
+            p.drawPixmap(bounds, m_pixmap);
+            return;
+        }
+
+        if (m_progress >= 1.0) return;
+
+        if (m_isSlidePush && !m_newPixmap.isNull()) {
+            const qreal w = static_cast<qreal>(bounds.width());
+            const qreal h = static_cast<qreal>(bounds.height());
+
+            if (m_effect == TransitionEffect::ZoomFade) {
+                // Card Stack (CPU fallback)
+                const qreal underScale = m_forward ? (0.94 + 0.06 * m_progress) : (1.0 - 0.06 * m_progress);
+                const qreal underDim = m_forward ? (0.28 * (1.0 - m_progress)) : (0.28 * m_progress);
+                const QPixmap &underPix = m_forward ? m_newPixmap : m_pixmap;
+                const QPixmap &topPix   = m_forward ? m_pixmap : m_newPixmap;
+
+                QColor darkBg(qRound(m_bgColor.red() * 0.45),
+                              qRound(m_bgColor.green() * 0.45),
+                              qRound(m_bgColor.blue() * 0.45));
+                p.fillRect(bounds, darkBg);
+
+                p.save();
+                p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                const qreal uw = w * underScale;
+                const qreal uh = h * underScale;
+                p.drawPixmap(QRectF((w - uw) * 0.5, (h - uh) * 0.5, uw, uh), underPix, QRectF(underPix.rect()));
+                p.fillRect(bounds, QColor(0, 0, 0, qBound(0, qRound(underDim * 255.0), 255)));
+                p.restore();
+
+                const qreal topX = m_forward ? (-w * m_progress) : (-w * (1.0 - m_progress));
+                const qreal edgeX = topX + w;
+                if (edgeX > 0.0 && edgeX < w) {
+                    QLinearGradient shGrad(edgeX, 0.0, edgeX + 36.0, 0.0);
+                    const int maxA = qRound(107.0 * (1.0 - qBound(0.0, (m_progress - 0.85) / 0.15, 1.0)));
+                    shGrad.setColorAt(0.0, QColor(0, 0, 0, maxA));
+                    shGrad.setColorAt(1.0, QColor(0, 0, 0, 0));
+                    p.fillRect(QRectF(edgeX, 0.0, 36.0, h), shGrad);
+                }
+                p.drawPixmap(QRectF(topX, 0.0, w, h), topPix, QRectF(topPix.rect()));
+                return;
+            }
+
+            // Full-width two-texture Slide-Projector push (CPU fallback)
+            const qreal gap = 18.0;
+            const qreal travel = w + gap;
+            const qreal dir = m_forward ? 1.0 : -1.0;
+
+            const qreal oldX = -dir * travel * m_progress;
+            const qreal newX =  dir * travel * (1.0 - m_progress);
+
+            QColor gapColor(qRound(m_bgColor.red() * 0.42),
+                            qRound(m_bgColor.green() * 0.42),
+                            qRound(m_bgColor.blue() * 0.42));
+            p.fillRect(bounds, gapColor);
+            p.drawPixmap(QRectF(oldX, 0.0, w, h), m_pixmap, QRectF(m_pixmap.rect()));
+            p.drawPixmap(QRectF(newX, 0.0, w, h), m_newPixmap, QRectF(m_newPixmap.rect()));
+            return;
+        }
+
         p.setRenderHint(QPainter::SmoothPixmapTransform, true);
         p.setOpacity(1.0 - m_progress);
 
-        const QRect bounds = rect();
         QTransform tx;
         switch (m_effect) {
         case TransitionEffect::ZoomFade: {
@@ -227,9 +346,12 @@ protected:
 
 private:
     QPixmap m_pixmap;
+    QPixmap m_newPixmap;
     QColor m_bgColor = QColor("#22262b");
     TransitionEffect m_effect = TransitionEffect::ZoomFade;
     bool m_forward = true;
+    bool m_holdingFrozen = false;
+    bool m_isSlidePush = false;
     qreal m_progress = 0.0;
 };
 
@@ -438,9 +560,25 @@ BaseSkin::BaseSkin(QWidget *parent)
         m_searchBar->hide();
     });
 
-    // Transitions
+    // Transitions (VSync-locked OpenGL primary engine + optimized QPainter software fallback)
     m_transitionOverlay = new TransitionOverlayWidget(m_centralContainer);
     m_galleryTransition = new GalleryZoomTransition(m_centralContainer);
+    if (GpuAccelerationManager::instance().shouldUseGpu()) {
+        m_gpuTransition = new GpuTransitionOverlay(m_centralContainer);
+    }
+    connect(&GpuAccelerationManager::instance(), &GpuAccelerationManager::gpuAccelerationChanged,
+            this, [this](bool enabled) {
+        if (enabled && GpuAccelerationManager::instance().isGpuAvailable()) {
+            if (!m_gpuTransition && m_centralContainer) {
+                m_gpuTransition = new GpuTransitionOverlay(m_centralContainer);
+                m_gpuTransition->show();
+            } else if (m_gpuTransition) {
+                m_gpuTransition->setGpuEnabled(true);
+            }
+        } else if (m_gpuTransition) {
+            m_gpuTransition->setGpuEnabled(false);
+        }
+    });
 
     m_animGroup = new QParallelAnimationGroup(this);
     connect(m_animGroup, &QParallelAnimationGroup::finished, this, [this]() {
@@ -483,6 +621,9 @@ BaseSkin::~BaseSkin()
     }
     if (m_galleryTransition) {
         m_galleryTransition->stop();
+    }
+    if (m_gpuTransition) {
+        m_gpuTransition->stop();
     }
     if (m_mediaViewer) {
         m_mediaViewer->stop();
@@ -857,28 +998,35 @@ bool BaseSkin::promotePdfViewerToStudio()
         m_stackedWidget->setUpdatesEnabled(true);
     }
 
-    if (useCrossFade && !preSnap.isNull() && m_transitionOverlay && m_animGroup) {
-        if (m_animGroup->state() == QAbstractAnimation::Running) {
+    if (useCrossFade && !preSnap.isNull()) {
+        if (m_animGroup && m_animGroup->state() == QAbstractAnimation::Running) {
             m_animGroup->stop();
+            m_animGroup->clear();
         }
-        m_animGroup->clear();
-        m_transitionOverlay->resetOverlay();
-        m_transitionOverlay->setGeometry(m_stackedWidget->geometry());
-        QColor bgColor = m_imageViewer ? m_imageViewer->canvasBackgroundColor() : palette().window().color();
-        m_transitionOverlay->begin(preSnap, bgColor, TransitionEffect::CrossFade, true);
+        if (m_transitionOverlay) {
+            m_transitionOverlay->resetOverlay();
+        }
+        const QColor bgColor = m_imageViewer ? m_imageViewer->canvasBackgroundColor() : palette().window().color();
+        if (useGpuTransitions()) {
+            m_gpuTransition->startFileTransition(preSnap, bgColor, TransitionEffect::CrossFade, true,
+                                                 150, QEasingCurve::InOutQuad, m_stackedWidget->geometry());
+        } else if (m_transitionOverlay && m_animGroup) {
+            m_transitionOverlay->setGeometry(m_stackedWidget->geometry());
+            m_transitionOverlay->begin(preSnap, bgColor, TransitionEffect::CrossFade, true);
 
-        auto *progressAnim = new QVariantAnimation(m_animGroup);
-        progressAnim->setDuration(150);
-        progressAnim->setStartValue(0.0);
-        progressAnim->setEndValue(1.0);
-        progressAnim->setEasingCurve(QEasingCurve::InOutQuad);
-        connect(progressAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant &val) {
-            if (m_transitionOverlay) {
-                m_transitionOverlay->setProgress(val.toReal());
-            }
-        });
-        m_animGroup->addAnimation(progressAnim);
-        m_animGroup->start();
+            auto *progressAnim = new QVariantAnimation(m_animGroup);
+            progressAnim->setDuration(150);
+            progressAnim->setStartValue(0.0);
+            progressAnim->setEndValue(1.0);
+            progressAnim->setEasingCurve(QEasingCurve::InOutQuad);
+            connect(progressAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant &val) {
+                if (m_transitionOverlay) {
+                    m_transitionOverlay->setProgress(val.toReal());
+                }
+            });
+            m_animGroup->addAnimation(progressAnim);
+            m_animGroup->start();
+        }
     }
     return true;
 }
@@ -1329,16 +1477,20 @@ BaseSkin::OpenResult BaseSkin::openFile(const QString &filePath)
             OfficeViewer::prefetchAdjacentOfficeFiles(m_siblingFiles, m_currentIndex);
         }
 
-        if (m_transitionOverlay && m_animGroup && m_animGroup->state() == QAbstractAnimation::Running) {
+        setEditMode(m_isEditMode);
+
+        if (m_pendingFileSlide.active) {
+            commitPendingFileSlide();
+        } else if (m_gpuTransition && m_gpuTransition->isFileTransitionRunning()) {
+            m_gpuTransition->raise();
+        } else if (m_transitionOverlay && m_animGroup && m_animGroup->state() == QAbstractAnimation::Running) {
             m_transitionOverlay->raise();
         }
-
-        setEditMode(m_isEditMode);
 
         return OpenResult::Success;
     }
 
-
+    cancelPendingFileSlide();
     return OpenResult::Failed;
 }
 
@@ -1482,6 +1634,96 @@ void BaseSkin::scanDirectory(const QString &currentFilePath)
     }
 }
 
+bool BaseSkin::useGpuTransitions() const
+{
+    return m_gpuTransition &&
+           m_gpuTransition->isGpuOperational() &&
+           GpuAccelerationManager::instance().shouldUseGpu();
+}
+
+void BaseSkin::cancelPendingFileSlide()
+{
+    if (!m_pendingFileSlide.active) {
+        return;
+    }
+    m_pendingFileSlide = PendingFileSlide{};
+    if (m_gpuTransition && m_gpuTransition->isRunning()) {
+        m_gpuTransition->stop();
+    }
+    if (m_transitionOverlay) {
+        m_transitionOverlay->resetOverlay();
+    }
+}
+
+void BaseSkin::commitPendingFileSlide()
+{
+    if (!m_pendingFileSlide.active || !m_stackedWidget) {
+        cancelPendingFileSlide();
+        return;
+    }
+
+    const QPixmap oldPix = m_pendingFileSlide.oldPix;
+    const QColor bgColor = m_pendingFileSlide.bgColor;
+    const TransitionEffect effect = static_cast<TransitionEffect>(m_pendingFileSlide.effect);
+    const bool forward = m_pendingFileSlide.forward;
+    const bool wantGpu = m_pendingFileSlide.useGpu;
+    m_pendingFileSlide = PendingFileSlide{};
+
+    // Synchronously activate layouts so the incoming viewer renders at exact target size before grab()
+    if (layout()) {
+        layout()->activate();
+    }
+    if (m_centralContainer && m_centralContainer->layout()) {
+        m_centralContainer->layout()->activate();
+    }
+    if (m_stackedWidget->layout()) {
+        m_stackedWidget->layout()->activate();
+    }
+    if (QWidget *cur = m_stackedWidget->currentWidget()) {
+        if (cur->layout()) {
+            cur->layout()->activate();
+        }
+    }
+
+    const QRect widgetRect = m_stackedWidget->geometry();
+    const QPixmap newPix = m_stackedWidget->grab();
+    if (oldPix.isNull() || newPix.isNull() || widgetRect.isEmpty()) {
+        if (m_gpuTransition) m_gpuTransition->stop();
+        if (m_transitionOverlay) m_transitionOverlay->resetOverlay();
+        return;
+    }
+
+    constexpr int kSlideDurationMs = 285;
+    constexpr QEasingCurve::Type kSlideCurve = QEasingCurve::OutQuart;
+
+    if (wantGpu && useGpuTransitions()) {
+        m_gpuTransition->startFileSlide(oldPix, newPix, bgColor, effect, forward,
+                                        kSlideDurationMs, kSlideCurve, widgetRect);
+        return;
+    }
+
+    if (m_gpuTransition && m_gpuTransition->isRunning()) {
+        m_gpuTransition->stop();
+    }
+    if (!m_transitionOverlay || !m_animGroup) return;
+
+    m_transitionOverlay->setGeometry(widgetRect);
+    m_transitionOverlay->beginSlide(oldPix, newPix, bgColor, effect, forward);
+
+    auto *progressAnim = new QVariantAnimation(m_animGroup);
+    progressAnim->setDuration(kSlideDurationMs);
+    progressAnim->setStartValue(0.0);
+    progressAnim->setEndValue(1.0);
+    progressAnim->setEasingCurve(kSlideCurve);
+    connect(progressAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant &val) {
+        if (m_transitionOverlay) {
+            m_transitionOverlay->setProgress(val.toReal());
+        }
+    });
+    m_animGroup->addAnimation(progressAnim);
+    m_animGroup->start();
+}
+
 void BaseSkin::startTransitionAnimation(bool forward)
 {
     TransitionEffect effect = ThemeManager::currentTransition();
@@ -1492,41 +1734,76 @@ void BaseSkin::startTransitionAnimation(bool forward)
     qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (now - m_lastSwitchTimeMs < 80) {
         m_lastSwitchTimeMs = now;
+        m_pendingFileSlide = PendingFileSlide{};
         if (m_animGroup && m_animGroup->state() == QAbstractAnimation::Running) {
             m_animGroup->stop();
         }
         if (m_transitionOverlay) m_transitionOverlay->resetOverlay();
+        if (m_gpuTransition && m_gpuTransition->isRunning()) {
+            m_gpuTransition->stop();
+        }
         return;
     }
     m_lastSwitchTimeMs = now;
 
-    if (!m_transitionOverlay || !m_animGroup) return;
-
-    if (m_animGroup->state() == QAbstractAnimation::Running) {
+    m_pendingFileSlide = PendingFileSlide{};
+    if (m_animGroup && m_animGroup->state() == QAbstractAnimation::Running) {
         m_animGroup->stop();
+        m_animGroup->clear();
     }
-    m_animGroup->clear();
-    m_transitionOverlay->resetOverlay();
+    if (m_transitionOverlay) {
+        m_transitionOverlay->resetOverlay();
+    }
+    if (m_galleryTransition && m_galleryTransition->isRunning()) {
+        m_galleryTransition->stop();
+    }
+    if (m_gpuTransition && m_gpuTransition->isRunning()) {
+        m_gpuTransition->stop();
+    }
 
     QPixmap oldPix = m_stackedWidget->grab();
     if (oldPix.isNull()) return;
 
-    QRect widgetRect = m_stackedWidget->geometry();
-    m_transitionOverlay->setGeometry(widgetRect);
+    const QRect widgetRect = m_stackedWidget->geometry();
+    const QColor bgColor = m_imageViewer ? m_imageViewer->canvasBackgroundColor() : palette().window().color();
 
-    QColor bgColor = m_imageViewer ? m_imageViewer->canvasBackgroundColor() : palette().window().color();
+    // Both Card Stack (ZoomFade) and Slide (ParallaxSlide) use the full-width two-texture pipeline:
+    // shield m_stackedWidget immediately with oldPix, then commit the 2-texture animation right after openFile().
+    if (effect == TransitionEffect::ParallaxSlide || effect == TransitionEffect::ZoomFade) {
+        const bool useGpu = useGpuTransitions();
+        m_pendingFileSlide.active = true;
+        m_pendingFileSlide.oldPix = oldPix;
+        m_pendingFileSlide.bgColor = bgColor;
+        m_pendingFileSlide.effect = static_cast<int>(effect);
+        m_pendingFileSlide.forward = forward;
+        m_pendingFileSlide.useGpu = useGpu;
+        if (useGpu) {
+            m_gpuTransition->holdFrozenFrame(oldPix, widgetRect);
+        } else if (m_transitionOverlay) {
+            m_transitionOverlay->setGeometry(widgetRect);
+            m_transitionOverlay->holdFrozenFrame(oldPix);
+        }
+        return;
+    }
+
+    int durationMs = 260;
+    QEasingCurve::Type curve = QEasingCurve::OutCubic;
+    if (effect == TransitionEffect::CrossFade) {
+        durationMs = 230;
+        curve = QEasingCurve::InOutCubic;
+    }
+
+    if (useGpuTransitions()) {
+        m_gpuTransition->startFileTransition(oldPix, bgColor, effect, forward, durationMs, curve, widgetRect);
+        return;
+    }
+
+    if (!m_transitionOverlay || !m_animGroup) return;
+
+    m_transitionOverlay->setGeometry(widgetRect);
     m_transitionOverlay->begin(oldPix, bgColor, effect, forward);
 
     auto *progressAnim = new QVariantAnimation(m_animGroup);
-    int durationMs = 140;
-    QEasingCurve::Type curve = QEasingCurve::OutCubic;
-    if (effect == TransitionEffect::ZoomFade) {
-        durationMs = 145;
-        curve = QEasingCurve::OutQuad;
-    } else if (effect == TransitionEffect::CrossFade) {
-        durationMs = 130;
-        curve = QEasingCurve::InOutQuad;
-    }
     progressAnim->setDuration(durationMs);
     progressAnim->setStartValue(0.0);
     progressAnim->setEndValue(1.0);
@@ -1559,6 +1836,8 @@ void BaseSkin::nextFile()
             const QString extracted = m_archiveViewer->extractSingleFile(m_archiveOriginPath, nextEntry);
             if (!extracted.isEmpty() && QFile::exists(extracted)) {
                 openArchiveFile(extracted, nextEntry);
+            } else {
+                cancelPendingFileSlide();
             }
         }
         return;
@@ -1589,6 +1868,8 @@ void BaseSkin::prevFile()
             const QString extracted = m_archiveViewer->extractSingleFile(m_archiveOriginPath, prevEntry);
             if (!extracted.isEmpty() && QFile::exists(extracted)) {
                 openArchiveFile(extracted, prevEntry);
+            } else {
+                cancelPendingFileSlide();
             }
         }
         return;
@@ -2788,6 +3069,9 @@ void BaseSkin::resizeEvent(QResizeEvent *event)
     if (m_galleryTransition && m_stackedWidget && !m_galleryTransition->isRunning()) {
         m_galleryTransition->setGeometry(m_stackedWidget->geometry());
     }
+    if (m_gpuTransition && m_stackedWidget && m_gpuTransition->isRunning()) {
+        m_gpuTransition->setGeometry(m_stackedWidget->geometry());
+    }
 
     if (m_geometrySaveTimer && isVisible() && !isMinimized()) {
         m_geometrySaveTimer->start(350);
@@ -3212,6 +3496,9 @@ void BaseSkin::setEditMode(bool editMode)
     // Stop any running gallery zoom transition and unhide cards before switching Edit Mode
     if (m_galleryTransition && m_galleryTransition->isRunning()) {
         m_galleryTransition->stop();
+    }
+    if (m_gpuTransition && (m_gpuTransition->isGalleryMorphRunning() || editMode)) {
+        m_gpuTransition->stop();
     }
     if (m_folderViewer) {
         m_folderViewer->setCardHiddenForTransition(QString(), false);
@@ -4127,10 +4414,19 @@ void BaseSkin::openFileFromGalleryWithZoom(const QString &filePath, const QStrin
         m_scopedNavigationActive = false;
     }
 
-    if (fromStudio || ThemeManager::currentTransition() == TransitionEffect::None || !m_galleryTransition || !m_folderViewer) {
+    if (fromStudio || ThemeManager::currentTransition() == TransitionEffect::None ||
+        (!m_galleryTransition && !useGpuTransitions()) || !m_folderViewer) {
         openFile(filePath);
         return;
     }
+
+    if (m_animGroup && m_animGroup->state() == QAbstractAnimation::Running) {
+        m_animGroup->stop();
+        m_animGroup->clear();
+    }
+    if (m_transitionOverlay) m_transitionOverlay->resetOverlay();
+    if (m_galleryTransition && m_galleryTransition->isRunning()) m_galleryTransition->stop();
+    if (m_gpuTransition && m_gpuTransition->isRunning()) m_gpuTransition->stop();
 
     m_folderViewer->ensureThumbnailForPath(filePath);
     const QRect oldStackGeom = m_stackedWidget->geometry();
@@ -4145,16 +4441,41 @@ void BaseSkin::openFileFromGalleryWithZoom(const QString &filePath, const QStrin
     const QPixmap cardThumb = copyLogicalRect(galleryPix, cardRect.intersected(stackLocal));
     const QPixmap thumbPix = copyLogicalRect(galleryPix, thumbRect.intersected(stackLocal));
 
-    m_folderViewer->setCardHiddenForTransition(filePath, true);
-    const QPixmap emptySlotGalleryPix = m_stackedWidget->grab();
-    m_folderViewer->setCardHiddenForTransition(QString(), false);
+    // Mask out the card slot directly on the captured pixmap instead of a second full-window grab()
+    QRect fvViewportRect = m_folderViewer->galleryViewportRect();
+    fvViewportRect.translate(fvOffset);
+    const QColor galleryBg = m_folderViewer->canvasBackgroundColor();
+    const QPixmap emptySlotGalleryPix = makeEmptySlotGalleryPixmap(galleryPix, cardRect, fvViewportRect.intersected(stackLocal), galleryBg);
+
+    // Shield m_stackedWidget with the frozen gallery snapshot BEFORE openFile() so no intermediate
+    // full-window viewer frame can ever be swapped to the screen before t=0.0 of the morph animation.
+    const bool useGpu = useGpuTransitions();
+    if (useGpu) {
+        m_gpuTransition->holdFrozenFrame(galleryPix, oldStackGeom);
+    } else if (m_galleryTransition) {
+        m_galleryTransition->holdFrozenFrame(galleryPix, oldStackGeom);
+    }
 
     openFile(filePath);
 
+    // Synchronously activate layouts without processEvents() so child viewers receive ResizeEvents
+    // and compute exact fit-to-window geometry without flushing an uncovered frame to the display.
+    if (layout()) {
+        layout()->activate();
+    }
     if (m_centralContainer && m_centralContainer->layout()) {
         m_centralContainer->layout()->activate();
     }
-    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+    if (m_stackedWidget) {
+        if (m_stackedWidget->layout()) {
+            m_stackedWidget->layout()->activate();
+        }
+        if (QWidget *cur = m_stackedWidget->currentWidget()) {
+            if (cur->layout()) {
+                cur->layout()->activate();
+            }
+        }
+    }
 
     const QRect newStackGeom = m_stackedWidget->geometry();
     const QPixmap viewerPix = m_stackedWidget->grab();
@@ -4162,15 +4483,25 @@ void BaseSkin::openFileFromGalleryWithZoom(const QString &filePath, const QStrin
     cardRect.translate(stackShift);
     thumbRect.translate(stackShift);
 
-    m_galleryTransition->setGeometry(newStackGeom);
-    m_galleryTransition->start(emptySlotGalleryPix, viewerPix, cardRect,
-                               GalleryZoomTransition::Direction::ZoomInToViewer, 220,
-                               cardThumb, thumbRect, thumbPix, m_stackedWidget->rect());
+    const QColor viewerBg = m_imageViewer ? m_imageViewer->canvasBackgroundColor() : palette().window().color();
+    if (useGpu && useGpuTransitions()) {
+        m_gpuTransition->startGalleryMorph(emptySlotGalleryPix, viewerPix, cardRect,
+                                           GalleryZoomTransition::Direction::ZoomInToViewer, 220,
+                                           cardThumb, thumbRect, thumbPix, m_stackedWidget->rect(),
+                                           viewerBg, newStackGeom);
+    } else if (m_galleryTransition) {
+        if (m_gpuTransition) m_gpuTransition->stop();
+        m_galleryTransition->setGeometry(newStackGeom);
+        m_galleryTransition->start(emptySlotGalleryPix, viewerPix, cardRect,
+                                   GalleryZoomTransition::Direction::ZoomInToViewer, 220,
+                                   cardThumb, thumbRect, thumbPix, m_stackedWidget->rect(), viewerBg);
+    }
 }
 
 void BaseSkin::returnToFolderWithZoom(const QString &dir, const QString &targetFilePath)
 {
-    if (ThemeManager::currentTransition() == TransitionEffect::None || !m_galleryTransition) {
+    if (ThemeManager::currentTransition() == TransitionEffect::None ||
+        (!m_galleryTransition && !useGpuTransitions())) {
         openFile(dir);
         if (!targetFilePath.isEmpty() && m_folderViewer) {
             m_folderViewer->selectItemByPath(targetFilePath, true);
@@ -4178,32 +4509,54 @@ void BaseSkin::returnToFolderWithZoom(const QString &dir, const QString &targetF
         return;
     }
 
+    if (m_animGroup && m_animGroup->state() == QAbstractAnimation::Running) {
+        m_animGroup->stop();
+        m_animGroup->clear();
+    }
+    if (m_transitionOverlay) m_transitionOverlay->resetOverlay();
+    if (m_galleryTransition && m_galleryTransition->isRunning()) m_galleryTransition->stop();
+    if (m_gpuTransition && m_gpuTransition->isRunning()) m_gpuTransition->stop();
+
     const QRect oldStackGeom = m_stackedWidget->geometry();
     const QPixmap viewerPix = m_stackedWidget->grab();
+
+    // Shield m_stackedWidget with the frozen viewer snapshot BEFORE switching back to FolderViewer
+    // so the full gallery never flashes for 1 frame before ZoomOutToGallery starts.
+    const bool useGpu = useGpuTransitions();
+    if (useGpu) {
+        m_gpuTransition->holdFrozenFrame(viewerPix, oldStackGeom);
+    } else if (m_galleryTransition) {
+        m_galleryTransition->holdFrozenFrame(viewerPix, oldStackGeom);
+    }
 
     openFile(dir);
 
     if (!m_folderViewer) {
+        if (m_gpuTransition) m_gpuTransition->stop();
+        if (m_galleryTransition) m_galleryTransition->stop();
         return;
     }
 
+    if (layout()) {
+        layout()->activate();
+    }
     if (m_centralContainer && m_centralContainer->layout()) {
         m_centralContainer->layout()->activate();
+    }
+    if (m_stackedWidget && m_stackedWidget->layout()) {
+        m_stackedWidget->layout()->activate();
     }
     if (m_folderViewer->layout()) {
         m_folderViewer->layout()->activate();
     }
-    if (m_folderViewer->listWidget()) {
-        m_folderViewer->listWidget()->doItemsLayout();
-    }
-    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
 
     if (!targetFilePath.isEmpty()) {
         m_folderViewer->ensureThumbnailForPath(targetFilePath);
         m_folderViewer->selectItemByPath(targetFilePath, true);
-        if (m_folderViewer->listWidget()) {
-            m_folderViewer->listWidget()->doItemsLayout();
-        }
+    }
+    // Single items layout pass after selection/scroll adjustment
+    if (m_folderViewer->listWidget()) {
+        m_folderViewer->listWidget()->doItemsLayout();
     }
 
     const QRect newStackGeom = m_stackedWidget->geometry();
@@ -4218,22 +4571,26 @@ void BaseSkin::returnToFolderWithZoom(const QString &dir, const QString &targetF
     const QPixmap cardThumb = copyLogicalRect(normalGalleryPix, cardRect.intersected(stackLocal));
     const QPixmap thumbPix = copyLogicalRect(normalGalleryPix, thumbRect.intersected(stackLocal));
 
-    m_folderViewer->setCardHiddenForTransition(targetFilePath, true);
-    const QPixmap emptySlotGalleryPix = m_stackedWidget->grab();
+    // Mask out the target slot directly on the captured pixmap instead of hiding & re-grabbing the whole gallery
+    QRect fvViewportRect = m_folderViewer->galleryViewportRect();
+    fvViewportRect.translate(fvOffset);
+    const QColor galleryBg = m_folderViewer->canvasBackgroundColor();
+    const QPixmap emptySlotGalleryPix = makeEmptySlotGalleryPixmap(normalGalleryPix, cardRect, fvViewportRect.intersected(stackLocal), galleryBg);
 
     const QRect viewerRectInOverlay(oldStackGeom.topLeft() - newStackGeom.topLeft(), oldStackGeom.size());
 
-    // Keep target card hidden underneath so the zoom creates the card seamlessly into the slot without double-render
-    connect(m_galleryTransition, &GalleryZoomTransition::finished, this, [this]() {
-        if (m_folderViewer) {
-            m_folderViewer->setCardHiddenForTransition(QString(), false);
-        }
-    }, Qt::SingleShotConnection);
-
-    m_galleryTransition->setGeometry(newStackGeom);
-    m_galleryTransition->start(viewerPix, emptySlotGalleryPix, cardRect,
-                               GalleryZoomTransition::Direction::ZoomOutToGallery, 220,
-                               cardThumb, thumbRect, thumbPix, viewerRectInOverlay);
+    if (useGpu && useGpuTransitions()) {
+        m_gpuTransition->startGalleryMorph(viewerPix, emptySlotGalleryPix, cardRect,
+                                           GalleryZoomTransition::Direction::ZoomOutToGallery, 220,
+                                           cardThumb, thumbRect, thumbPix, viewerRectInOverlay,
+                                           galleryBg, newStackGeom);
+    } else if (m_galleryTransition) {
+        if (m_gpuTransition) m_gpuTransition->stop();
+        m_galleryTransition->setGeometry(newStackGeom);
+        m_galleryTransition->start(viewerPix, emptySlotGalleryPix, cardRect,
+                                   GalleryZoomTransition::Direction::ZoomOutToGallery, 220,
+                                   cardThumb, thumbRect, thumbPix, viewerRectInOverlay, galleryBg);
+    }
 }
 
 void BaseSkin::renameCurrentFolderItem()

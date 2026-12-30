@@ -91,18 +91,26 @@ void PdfViewer::clearUndoRedoStacks()
 
 QPixmap PdfViewer::captureCurrentPageThumbnail() const
 {
+    const qreal dpr = qMax(1.0, devicePixelRatioF());
+    const QSize physTarget(qRound(300 * dpr), qRound(360 * dpr));
+
     if (m_pageWidget) {
         QPixmap pm = m_pageWidget->pixmap();
         if (!pm.isNull()) {
-            return pm.scaled(80, 110, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            QPixmap scaled = pm.scaled(physTarget, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            scaled.setDevicePixelRatio(dpr);
+            return scaled;
         }
     }
     if (m_doc && m_currentPage >= 0 && m_currentPage < m_pageCount) {
         std::unique_ptr<Poppler::Page> p = m_doc->page(m_currentPage);
         if (p) {
-            QImage img = p->renderToImage(36, 36);
+            const double renderDpi = 110.0 * dpr;
+            QImage img = p->renderToImage(renderDpi, renderDpi);
             if (!img.isNull()) {
-                return QPixmap::fromImage(img).scaled(80, 110, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                QPixmap scaled = QPixmap::fromImage(img).scaled(physTarget, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                scaled.setDevicePixelRatio(dpr);
+                return scaled;
             }
         }
     }

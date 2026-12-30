@@ -1,194 +1,450 @@
+/**
+ * @file image_viewer.cpp
+ * @brief Implementation of ImageViewer with virtualized QAbstractScrollArea and OpenGL GPU viewport.
+ */
+
 #include "image_viewer.h"
+#include "gpu_image_canvas.h"
 #include "core/interfaces/i_image_studio_plugin.h"
-#include "theme_manager.h"
 #include "gpu_acceleration_manager.h"
-#include "core/services/image_processor.h"
-#include <QVBoxLayout>
-#include <QScrollArea>
-#include <QScrollBar>
+#include "theme_manager.h"
+
+#include <QColorSpace>
+#include <QContextMenuEvent>
+#include <QDateTime>
+#include <QGuiApplication>
+#include <QHBoxLayout>
+#include <QImageReader>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLinearGradient>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
-#include <QImageReader>
-#include <QMouseEvent>
+#include <QScrollBar>
 #include <QTransform>
-#include <QGuiApplication>
-#include <QTimer>
 
+#include <algorithm>
 #include <cmath>
 
 /**
- * @brief Inner canvas widget responsible for rendering the image pixmap,
- * supporting interactive click-and-drag panning, and on-canvas cropping.
+ * @class ImageStageScrollArea
+ * @brief Virtualized photo stage hosting either GpuImageViewport (OpenGL) or a zero-bloat QPainter fallback.
+ *
+ * Keeps the physical viewport strictly bounded to window dimensions while simulating arbitrary
+ * virtual canvas sizes (2% to 3200% zoom) via QScrollBar ranges, completely eliminating gigantic
+ * scaled QPixmap allocations and CPU resize freezes.
  */
-class ImageCanvasWidget : public QWidget {
+class ImageStageScrollArea : public QAbstractScrollArea
+{
 public:
-    explicit ImageCanvasWidget(ImageViewer *viewer, QWidget *parent = nullptr)
-        : QWidget(parent)
+    explicit ImageStageScrollArea(ImageViewer *viewer, QWidget *parent = nullptr)
+        : QAbstractScrollArea(parent)
         , m_viewer(viewer)
-        , m_isDragging(false)
-        , m_cropActive(false)
-        , m_isSelectingCrop(false)
     {
+        setFrameShape(QFrame::NoFrame);
         setFocusPolicy(Qt::StrongFocus);
-        setCursor(Qt::OpenHandCursor);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+
+        m_cropBadge = new QLabel(this);
+        m_cropBadge->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        m_cropBadge->setAlignment(Qt::AlignCenter);
+        m_cropBadge->setStyleSheet(QStringLiteral(
+            "QLabel {"
+            "  background-color: rgba(15, 23, 42, 224);"
+            "  color: #ffffff;"
+            "  border: 1px solid rgba(255, 255, 255, 72);"
+            "  border-radius: 5px;"
+            "  padding: 4px 9px;"
+            "  font-size: 9pt;"
+            "  font-weight: 700;"
+            "}"));
+        m_cropBadge->hide();
+
+        syncBackendWithSettings();
     }
 
-    void setPixmap(const QPixmap &pixmap, const QSize &targetSize = QSize())
+    void syncBackendWithSettings()
     {
-        m_pixmap = pixmap;
-        setFixedSize(targetSize.isValid() ? targetSize : (m_pixmap.isNull() ? QSize(0, 0) : m_pixmap.size()));
-        if (m_cropActive) {
-            m_cropRect = m_cropRect.intersected(rect());
+        const bool wantGpu = GpuAccelerationManager::instance().shouldUseGpu();
+        if (wantGpu && !m_usingGpu) {
+            auto *glVp = new GpuImageViewport(this);
+            m_gpuViewport = glVp;
+            m_usingGpu = true;
+            setViewport(glVp);
+            glVp->installEventFilter(this);
+            applyCursorState();
+            pushAllStateToGpu();
+            if (m_cropBadge) m_cropBadge->raise();
+        } else if (!wantGpu && (m_usingGpu || !viewport())) {
+            m_gpuViewport = nullptr;
+            m_usingGpu = false;
+            auto *swVp = new QWidget(this);
+            swVp->setAttribute(Qt::WA_OpaquePaintEvent, true);
+            setViewport(swVp);
+            swVp->installEventFilter(this);
+            applyCursorState();
+            if (m_cropBadge) m_cropBadge->raise();
+            viewport()->update();
+        } else if (viewport()) {
+            viewport()->installEventFilter(this);
+            applyCursorState();
         }
-        update();
     }
 
-    const QPixmap &pixmap() const { return m_pixmap; }
+    void setSourceImage(const QImage &img)
+    {
+        m_cpuPreviewCache = QImage();
+        m_cpuSmoothCache = QImage();
+        m_cpuSmoothKey = 0;
+        m_cpuPreviewDirty = true;
+        if (m_usingGpu && m_gpuViewport && m_gpuViewport->isGpuOperational()) {
+            m_gpuViewport->setImage(img);
+        } else if (m_usingGpu && m_gpuViewport && !m_gpuViewport->isGpuOperational()) {
+            // Automatic runtime fallback if driver failed shader compilation
+            m_gpuViewport = nullptr;
+            m_usingGpu = false;
+            auto *swVp = new QWidget(this);
+            swVp->setAttribute(Qt::WA_OpaquePaintEvent, true);
+            setViewport(swVp);
+            swVp->installEventFilter(this);
+            applyCursorState();
+        }
+        if (viewport()) {
+            viewport()->update();
+        }
+    }
+
+    void setAdjustments(const ImageAdjustments &adj)
+    {
+        m_cpuPreviewDirty = true;
+        m_cpuSmoothCache = QImage();
+        m_cpuSmoothKey = 0;
+        if (m_usingGpu && m_gpuViewport) {
+            m_gpuViewport->setAdjustments(adj);
+        } else if (viewport()) {
+            viewport()->update();
+        }
+    }
+
+    void setStageStyle(const QColor &gradTop,
+                       const QColor &gradMid,
+                       const QColor &gradBot,
+                       const QColor &stageFlat,
+                       bool isDark,
+                       int transparencyMode)
+    {
+        m_gradTop = gradTop;
+        m_gradMid = gradMid;
+        m_gradBot = gradBot;
+        m_stageFlat = stageFlat;
+        m_isDark = isDark;
+        m_transparencyMode = transparencyMode;
+        if (m_usingGpu && m_gpuViewport) {
+            m_gpuViewport->setStageStyle(gradTop, gradMid, gradBot, stageFlat, isDark, transparencyMode);
+        } else if (viewport()) {
+            viewport()->update();
+        }
+    }
+
+    QSize effectiveViewportSize() const
+    {
+        if (viewport() && viewport()->width() > 50 && viewport()->height() > 50) {
+            return viewport()->size();
+        }
+        if (width() > 50 && height() > 50) {
+            return size();
+        }
+        return QSize(800, 600);
+    }
+
+    void updateLayoutAndScrollBars()
+    {
+        if (!m_viewer || m_viewer->m_originalImage.isNull()) {
+            horizontalScrollBar()->setRange(0, 0);
+            verticalScrollBar()->setRange(0, 0);
+            m_imgRect = QRectF();
+            syncViewTransform();
+            updateCropOverlayVisuals();
+            return;
+        }
+
+        const QSize imgSz = m_viewer->m_originalImage.size();
+        if (m_viewer->m_fitToWindow) {
+            horizontalScrollBar()->setRange(0, 0);
+            verticalScrollBar()->setRange(0, 0);
+            const QSize vpSz = effectiveViewportSize();
+            const double zx = static_cast<double>(vpSz.width()) / std::max(1, imgSz.width());
+            const double zy = static_cast<double>(vpSz.height()) / std::max(1, imgSz.height());
+            m_viewer->m_zoomFactor = std::max(0.005, std::min(zx, zy));
+        } else {
+            const QSize vpSz = effectiveViewportSize();
+            const qint64 drawW = std::max<qint64>(1, qRound64(imgSz.width() * m_viewer->m_zoomFactor));
+            const qint64 drawH = std::max<qint64>(1, qRound64(imgSz.height() * m_viewer->m_zoomFactor));
+            const int maxH = static_cast<int>(std::clamp<qint64>(drawW - vpSz.width(), 0, 100000000LL));
+            const int maxV = static_cast<int>(std::clamp<qint64>(drawH - vpSz.height(), 0, 100000000LL));
+
+            horizontalScrollBar()->setPageStep(vpSz.width());
+            horizontalScrollBar()->setSingleStep(std::max(16, vpSz.width() / 12));
+            horizontalScrollBar()->setRange(0, maxH);
+
+            verticalScrollBar()->setPageStep(vpSz.height());
+            verticalScrollBar()->setSingleStep(std::max(16, vpSz.height() / 12));
+            verticalScrollBar()->setRange(0, maxV);
+        }
+
+        recomputeImageRect();
+        syncViewTransform();
+        updateCropOverlayVisuals();
+    }
+
+    QRectF imageRectInViewport() const { return m_imgRect; }
 
     void setCropActive(bool active)
     {
         if (m_cropActive != active) {
             m_cropActive = active;
             m_isSelectingCrop = false;
-            m_cropRect = QRect();
+            m_cropImgRect = QRectF();
+            applyCursorState();
             if (m_cropActive) {
-                setCursor(Qt::CrossCursor);
                 setFocus();
-            } else {
-                setCursor(Qt::OpenHandCursor);
             }
-            update();
+            updateCropOverlayVisuals();
         }
     }
 
     bool isCropActive() const { return m_cropActive; }
-    QRect cropRect() const { return m_cropRect; }
+
+    QRect selectedImageCropRect() const
+    {
+        if (!m_viewer || m_viewer->m_originalImage.isNull() || m_cropImgRect.isEmpty()) {
+            return QRect();
+        }
+        const QSize sz = m_viewer->m_originalImage.size();
+        const int x0 = std::clamp(qRound(m_cropImgRect.left()), 0, sz.width() - 1);
+        const int y0 = std::clamp(qRound(m_cropImgRect.top()), 0, sz.height() - 1);
+        const int x1 = std::clamp(qRound(m_cropImgRect.right()), x0 + 1, sz.width());
+        const int y1 = std::clamp(qRound(m_cropImgRect.bottom()), y0 + 1, sz.height());
+        return QRect(x0, y0, x1 - x0, y1 - y0);
+    }
+
+    void applyCursorState()
+    {
+        Qt::CursorShape shape = Qt::OpenHandCursor;
+        if (m_cropActive) {
+            shape = Qt::CrossCursor;
+        } else if (m_isDragging) {
+            shape = Qt::ClosedHandCursor;
+        } else if (m_viewer && !m_viewer->isEditMode()) {
+            shape = Qt::OpenHandCursor;
+        } else if (m_viewer && !m_viewer->isZoomToolActive()) {
+            shape = Qt::ArrowCursor;
+        }
+        if (viewport()) {
+            viewport()->setCursor(shape);
+        }
+        setCursor(shape);
+    }
 
 protected:
+    bool viewportEvent(QEvent *event) override
+    {
+        if (m_usingGpu && event) {
+            if (event->type() == QEvent::Resize) {
+                if (!m_inResizeSync) {
+                    m_inResizeSync = true;
+                    updateLayoutAndScrollBars();
+                    m_inResizeSync = false;
+                }
+                // Let QOpenGLWidget handle its own resize/FBO reallocation directly
+                return false;
+            }
+            if (event->type() == QEvent::Paint) {
+                // Critical for Qt6: prevent QAbstractScrollArea from swallowing Paint events
+                // so QOpenGLWidget::paintEvent() -> initializeGL()/paintGL() executes normally.
+                return false;
+            }
+        }
+        return QAbstractScrollArea::viewportEvent(event);
+    }
+
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (!m_usingGpu && watched == viewport() && event->type() == QEvent::Resize) {
+            if (!m_inResizeSync) {
+                m_inResizeSync = true;
+                updateLayoutAndScrollBars();
+                m_inResizeSync = false;
+            }
+        }
+        return QAbstractScrollArea::eventFilter(watched, event);
+    }
+
+    void scrollContentsBy(int, int) override
+    {
+        recomputeImageRect();
+        syncViewTransform();
+        updateCropOverlayVisuals();
+    }
+
     void paintEvent(QPaintEvent *) override
     {
-        QPainter painter(this);
-        QColor stageBg = m_viewer ? m_viewer->canvasBackgroundColor() : palette().window().color();
-        painter.fillRect(rect(), stageBg);
-        if (m_pixmap.isNull()) {
+        // Only invoked when using the software QWidget fallback viewport (GPU mode renders in GpuImageViewport::paintGL)
+        if (m_usingGpu || !viewport()) {
             return;
         }
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
-        const qreal cornerRadius = 12.0;
-        painter.save();
-        QPainterPath clipPath;
-        clipPath.addRoundedRect(QRectF(rect()), cornerRadius, cornerRadius);
-        painter.setClipPath(clipPath);
+        QPainter painter(viewport());
+        const QRect vpRect = viewport()->rect();
 
-        // 1. Fill background based on transparency mode if pixmap contains an alpha channel
-        if (m_pixmap.hasAlphaChannel()) {
-            ImageViewer::TransparencyMode mode = m_viewer ? m_viewer->transparencyMode() : ImageViewer::TransparencyMode::Checkerboard;
-            switch (mode) {
-            case ImageViewer::TransparencyMode::White:
-                painter.fillRect(rect(), Qt::white);
-                break;
-            case ImageViewer::TransparencyMode::Checkerboard: {
-                static QPixmap s_checkerTile;
-                if (s_checkerTile.isNull()) {
-                    QImage tile(16, 16, QImage::Format_RGB32);
-                    tile.fill(QColor(240, 240, 240));
-                    QPainter pt(&tile);
-                    pt.fillRect(0, 0, 8, 8, QColor(205, 205, 205));
-                    pt.fillRect(8, 8, 8, 8, QColor(205, 205, 205));
-                    pt.end();
-                    s_checkerTile = QPixmap::fromImage(tile);
-                }
-                painter.drawTiledPixmap(rect(), s_checkerTile);
-                break;
-            }
-            case ImageViewer::TransparencyMode::Theme:
-                painter.fillRect(rect(), stageBg);
-                break;
-            case ImageViewer::TransparencyMode::Black:
-                painter.fillRect(rect(), Qt::black);
-                break;
-            }
-        } else {
-            painter.fillRect(rect(), stageBg);
+        QLinearGradient stageGrad(0, 0, vpRect.width(), vpRect.height());
+        stageGrad.setColorAt(0.0, m_gradTop);
+        stageGrad.setColorAt(0.5, m_gradMid);
+        stageGrad.setColorAt(1.0, m_gradBot);
+        painter.fillRect(vpRect, stageGrad);
+
+        if (!m_viewer || m_viewer->m_originalImage.isNull() || m_imgRect.width() < 1.0 || m_imgRect.height() < 1.0) {
+            return;
         }
 
-        // 2. Draw actual pixmap
-        painter.drawPixmap(rect(), m_pixmap);
-        painter.restore();
+        const QImage &srcImg = currentCpuPreviewImage();
+        if (srcImg.isNull()) {
+            return;
+        }
 
-        // 3. Subtle 1px rounded framing border
-        bool isDark = m_viewer ? m_viewer->isDarkTheme() : false;
-        painter.setPen(QPen(isDark ? QColor(255, 255, 255, 32) : QColor(15, 23, 42, 32), 1.0));
-        painter.setBrush(Qt::NoBrush);
-        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), cornerRadius, cornerRadius);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const bool crispPixels = (m_viewer->m_zoomFactor * devicePixelRatioF() >= 3.5);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, !crispPixels);
 
-        if (m_cropActive) {
-            if (m_cropRect.isValid() && !m_cropRect.isEmpty()) {
-                QColor dimColor(0, 0, 0, 140);
-                // Top
-                if (m_cropRect.top() > 0) {
-                    painter.fillRect(0, 0, width(), m_cropRect.top(), dimColor);
+        const qreal cornerRadius = 12.0;
+        const QRectF visibleDest = m_imgRect.intersected(QRectF(vpRect));
+        if (!visibleDest.isEmpty()) {
+            painter.save();
+            QPainterPath clipPath;
+            clipPath.addRoundedRect(m_imgRect, cornerRadius, cornerRadius);
+            painter.setClipPath(clipPath);
+
+            if (srcImg.hasAlphaChannel()) {
+                switch (m_viewer->transparencyMode()) {
+                case ImageViewer::TransparencyMode::White:
+                    painter.fillRect(visibleDest, Qt::white);
+                    break;
+                case ImageViewer::TransparencyMode::Checkerboard: {
+                    static QPixmap s_checkerTile;
+                    if (s_checkerTile.isNull()) {
+                        QImage tile(16, 16, QImage::Format_RGB32);
+                        tile.fill(QColor(240, 240, 240));
+                        QPainter pt(&tile);
+                        pt.fillRect(0, 0, 8, 8, QColor(205, 205, 205));
+                        pt.fillRect(8, 8, 8, 8, QColor(205, 205, 205));
+                        pt.end();
+                        s_checkerTile = QPixmap::fromImage(tile);
+                    }
+                    painter.drawTiledPixmap(visibleDest, s_checkerTile);
+                    break;
                 }
-                // Bottom
-                if (m_cropRect.bottom() < height() - 1) {
-                    painter.fillRect(0, m_cropRect.bottom() + 1, width(), height() - m_cropRect.bottom() - 1, dimColor);
+                case ImageViewer::TransparencyMode::Theme:
+                    painter.fillRect(visibleDest, m_stageFlat);
+                    break;
+                case ImageViewer::TransparencyMode::Black:
+                    painter.fillRect(visibleDest, Qt::black);
+                    break;
                 }
-                // Left
-                if (m_cropRect.left() > 0) {
-                    painter.fillRect(0, m_cropRect.top(), m_cropRect.left(), m_cropRect.height(), dimColor);
+            }
+
+            // Virtualized sub-rect blit: use cached SmoothTransformation downscale below 75% zoom
+            // (capped to reasonable window sizes) so CPU fallback stays sharp without high-zoom bloat.
+            const QImage *drawSource = &srcImg;
+            const QSize targetDrawSz(qRound(m_imgRect.width()), qRound(m_imgRect.height()));
+            if (m_viewer->m_zoomFactor < 0.75 &&
+                targetDrawSz.width() >= 2 && targetDrawSz.height() >= 2 &&
+                targetDrawSz.width() <= 2560 && targetDrawSz.height() <= 2560) {
+                if (m_cpuSmoothCache.isNull() || m_cpuSmoothCache.size() != targetDrawSz ||
+                    m_cpuSmoothKey != srcImg.cacheKey()) {
+                    m_cpuSmoothCache = srcImg.scaled(targetDrawSz, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                    m_cpuSmoothKey = srcImg.cacheKey();
                 }
-                // Right
-                if (m_cropRect.right() < width() - 1) {
-                    painter.fillRect(m_cropRect.right() + 1, m_cropRect.top(), width() - m_cropRect.right() - 1, m_cropRect.height(), dimColor);
+                if (!m_cpuSmoothCache.isNull()) {
+                    drawSource = &m_cpuSmoothCache;
                 }
+            }
 
-                // White dashed selection border
-                QPen pen(Qt::white, 1, Qt::DashLine);
-                painter.setPen(pen);
-                painter.drawRect(m_cropRect);
+            const double sx = drawSource->width() / std::max(1.0, m_imgRect.width());
+            const double sy = drawSource->height() / std::max(1.0, m_imgRect.height());
+            const QRectF srcSlice((visibleDest.x() - m_imgRect.x()) * sx,
+                                  (visibleDest.y() - m_imgRect.y()) * sy,
+                                  visibleDest.width() * sx,
+                                  visibleDest.height() * sy);
 
-                // 4 Corner handles
-                painter.setBrush(Qt::white);
-                painter.setPen(QPen(Qt::black, 1));
-                const int hsz = 6;
-                painter.drawRect(m_cropRect.left() - hsz / 2, m_cropRect.top() - hsz / 2, hsz, hsz);
-                painter.drawRect(m_cropRect.right() - hsz / 2, m_cropRect.top() - hsz / 2, hsz, hsz);
-                painter.drawRect(m_cropRect.left() - hsz / 2, m_cropRect.bottom() - hsz / 2, hsz, hsz);
-                painter.drawRect(m_cropRect.right() - hsz / 2, m_cropRect.bottom() - hsz / 2, hsz, hsz);
-
-                // Resolution badge
-                if (m_viewer && !m_viewer->originalImage().isNull() && width() > 0 && height() > 0) {
-                    double sx = double(m_viewer->originalImage().width()) / double(width());
-                    double sy = double(m_viewer->originalImage().height()) / double(height());
-                    int origW = qMax(1, qRound(m_cropRect.width() * sx));
-                    int origH = qMax(1, qRound(m_cropRect.height() * sy));
-                    QString badgeText = QString("%1 × %2 px (Enter = Crop, Esc = Cancel)").arg(origW).arg(origH);
-
-                    QFont f = painter.font();
-                    f.setPointSize(9);
-                    f.setBold(true);
-                    painter.setFont(f);
-                    QFontMetrics fm(f);
-                    int tw = fm.horizontalAdvance(badgeText) + 16;
-                    int th = fm.height() + 8;
-                    int bx = m_cropRect.center().x() - tw / 2;
-                    int by = m_cropRect.bottom() + 10;
-                    if (by + th > height()) by = m_cropRect.top() - th - 10;
-                    if (by < 0) by = m_cropRect.top() + 10;
-                    bx = qBound(5, bx, qMax(5, width() - tw - 5));
-
-                    QRect badgeRect(bx, by, tw, th);
-                    painter.setBrush(QColor(15, 23, 42, 220));
-                    painter.setPen(QPen(QColor(255, 255, 255, 70), 1));
-                    painter.drawRoundedRect(badgeRect, 5, 5);
-                    painter.setPen(Qt::white);
-                    painter.drawText(badgeRect, Qt::AlignCenter, badgeText);
+            if (!m_viewer->m_liveAdjustments.bypassAll &&
+                !m_viewer->m_liveAdjustments.isIdentity() &&
+                m_viewer->m_liveAdjustments.splitCompare) {
+                const qreal splitX = m_imgRect.x() + m_viewer->m_liveAdjustments.splitPosition * m_imgRect.width();
+                const QRectF leftDest = visibleDest.intersected(QRectF(vpRect.left(), vpRect.top(), splitX - vpRect.left(), vpRect.height()));
+                const QRectF rightDest = visibleDest.intersected(QRectF(splitX, vpRect.top(), vpRect.right() - splitX + 1.0, vpRect.height()));
+                if (!leftDest.isEmpty()) {
+                    const QImage &orig = m_viewer->m_originalImage;
+                    const QRectF origSlice((leftDest.x() - m_imgRect.x()) * (orig.width() / m_imgRect.width()),
+                                           (leftDest.y() - m_imgRect.y()) * (orig.height() / m_imgRect.height()),
+                                           leftDest.width() * (orig.width() / m_imgRect.width()),
+                                           leftDest.height() * (orig.height() / m_imgRect.height()));
+                    painter.drawImage(leftDest, orig, origSlice);
                 }
+                if (!rightDest.isEmpty()) {
+                    const QRectF rightSlice((rightDest.x() - m_imgRect.x()) * sx,
+                                            (rightDest.y() - m_imgRect.y()) * sy,
+                                            rightDest.width() * sx,
+                                            rightDest.height() * sy);
+                    painter.drawImage(rightDest, *drawSource, rightSlice);
+                }
+                painter.setPen(QPen(QColor(255, 255, 255, 235), 1.5));
+                painter.drawLine(QPointF(splitX, visibleDest.top()), QPointF(splitX, visibleDest.bottom()));
             } else {
-                // Dim entire canvas lightly when crop mode is waiting for first drag
-                painter.fillRect(rect(), QColor(0, 0, 0, 75));
+                painter.drawImage(visibleDest, *drawSource, srcSlice);
+            }
+            painter.restore();
+
+            painter.setPen(QPen(m_isDark ? QColor(255, 255, 255, 32) : QColor(15, 23, 42, 32), 1.0));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRoundedRect(m_imgRect.adjusted(0.5, 0.5, -0.5, -0.5), cornerRadius, cornerRadius);
+        }
+
+        if (m_cropActive && !visibleDest.isEmpty()) {
+            const QRectF vpCrop = cropViewportRect();
+            if (vpCrop.width() > 1.5 && vpCrop.height() > 1.5) {
+                QPainterPath outer;
+                outer.addRoundedRect(m_imgRect, cornerRadius, cornerRadius);
+                QPainterPath inner;
+                inner.addRect(vpCrop);
+                painter.fillPath(outer.subtracted(inner), QColor(0, 0, 0, 140));
+
+                painter.setPen(QPen(QColor(255, 255, 255, 72), 1.0));
+                painter.drawLine(QPointF(vpCrop.left() + vpCrop.width() / 3.0, vpCrop.top()),
+                                 QPointF(vpCrop.left() + vpCrop.width() / 3.0, vpCrop.bottom()));
+                painter.drawLine(QPointF(vpCrop.left() + 2.0 * vpCrop.width() / 3.0, vpCrop.top()),
+                                 QPointF(vpCrop.left() + 2.0 * vpCrop.width() / 3.0, vpCrop.bottom()));
+                painter.drawLine(QPointF(vpCrop.left(), vpCrop.top() + vpCrop.height() / 3.0),
+                                 QPointF(vpCrop.right(), vpCrop.top() + vpCrop.height() / 3.0));
+                painter.drawLine(QPointF(vpCrop.left(), vpCrop.top() + 2.0 * vpCrop.height() / 3.0),
+                                 QPointF(vpCrop.right(), vpCrop.top() + 2.0 * vpCrop.height() / 3.0));
+
+                painter.setPen(QPen(Qt::white, 1.0, Qt::DashLine));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawRect(vpCrop);
+
+                painter.setBrush(Qt::white);
+                painter.setPen(QPen(Qt::black, 1.0));
+                constexpr qreal hsz = 6.0;
+                painter.drawRect(QRectF(vpCrop.left() - hsz * 0.5, vpCrop.top() - hsz * 0.5, hsz, hsz));
+                painter.drawRect(QRectF(vpCrop.right() - hsz * 0.5, vpCrop.top() - hsz * 0.5, hsz, hsz));
+                painter.drawRect(QRectF(vpCrop.left() - hsz * 0.5, vpCrop.bottom() - hsz * 0.5, hsz, hsz));
+                painter.drawRect(QRectF(vpCrop.right() - hsz * 0.5, vpCrop.bottom() - hsz * 0.5, hsz, hsz));
+            } else {
+                QPainterPath outer;
+                outer.addRoundedRect(m_imgRect, cornerRadius, cornerRadius);
+                painter.fillPath(outer, QColor(0, 0, 0, 75));
             }
         }
     }
@@ -198,12 +454,13 @@ protected:
         if (m_cropActive) {
             if (event->button() == Qt::LeftButton) {
                 m_isSelectingCrop = true;
-                m_cropStartPos = event->pos();
-                m_cropRect = QRect(m_cropStartPos, m_cropStartPos);
-                update();
+                m_cropStartImgPt = mapViewportToImage(event->position());
+                m_cropImgRect = QRectF(m_cropStartImgPt, m_cropStartImgPt);
+                updateCropOverlayVisuals();
                 event->accept();
                 return;
-            } else if (event->button() == Qt::RightButton) {
+            }
+            if (event->button() == Qt::RightButton) {
                 if (m_viewer) m_viewer->cancelCropMode();
                 event->accept();
                 return;
@@ -213,73 +470,71 @@ protected:
         if (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton) {
             m_isDragging = true;
             m_lastGlobalPos = event->globalPosition().toPoint();
-            setCursor(Qt::ClosedHandCursor);
+            applyCursorState();
             event->accept();
-        } else {
-            QWidget::mousePressEvent(event);
+            return;
         }
+        QAbstractScrollArea::mousePressEvent(event);
     }
 
     void mouseMoveEvent(QMouseEvent *event) override
     {
         if (m_cropActive && m_isSelectingCrop) {
-            m_cropRect = QRect(m_cropStartPos, event->pos()).normalized();
-            m_cropRect = m_cropRect.intersected(rect());
-            update();
+            const QPointF curImgPt = mapViewportToImage(event->position());
+            m_cropImgRect = QRectF(m_cropStartImgPt, curImgPt).normalized();
+            updateCropOverlayVisuals();
             event->accept();
             return;
         }
 
         if (m_isDragging) {
-            QPoint currentGlobalPos = event->globalPosition().toPoint();
-            QPoint delta = currentGlobalPos - m_lastGlobalPos;
+            const QPoint currentGlobalPos = event->globalPosition().toPoint();
+            const QPoint delta = currentGlobalPos - m_lastGlobalPos;
             m_lastGlobalPos = currentGlobalPos;
 
-            // Find enclosing QScrollArea to adjust scrollbars
-            QScrollArea *sa = nullptr;
-            QWidget *p = parentWidget();
-            while (p) {
-                if ((sa = qobject_cast<QScrollArea *>(p))) break;
-                p = p->parentWidget();
+            if (horizontalScrollBar()) {
+                horizontalScrollBar()->setValue(horizontalScrollBar()->value() - delta.x());
             }
-            if (sa) {
-                if (sa->horizontalScrollBar()) {
-                    sa->horizontalScrollBar()->setValue(sa->horizontalScrollBar()->value() - delta.x());
-                }
-                if (sa->verticalScrollBar()) {
-                    sa->verticalScrollBar()->setValue(sa->verticalScrollBar()->value() - delta.y());
-                }
+            if (verticalScrollBar()) {
+                verticalScrollBar()->setValue(verticalScrollBar()->value() - delta.y());
             }
             event->accept();
-        } else {
-            QWidget::mouseMoveEvent(event);
+            return;
         }
+        QAbstractScrollArea::mouseMoveEvent(event);
     }
 
     void mouseReleaseEvent(QMouseEvent *event) override
     {
         if (m_cropActive && m_isSelectingCrop && event->button() == Qt::LeftButton) {
             m_isSelectingCrop = false;
-            m_cropRect = QRect(m_cropStartPos, event->pos()).normalized();
-            m_cropRect = m_cropRect.intersected(rect());
-            update();
+            const QPointF curImgPt = mapViewportToImage(event->position());
+            m_cropImgRect = QRectF(m_cropStartImgPt, curImgPt).normalized();
+            updateCropOverlayVisuals();
             event->accept();
             return;
         }
 
         if (m_isDragging && (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton)) {
             m_isDragging = false;
-            if (m_cropActive) {
-                setCursor(Qt::CrossCursor);
-            } else if (m_viewer && m_viewer->isZoomToolActive()) {
-                setCursor(Qt::OpenHandCursor);
-            } else {
-                setCursor(Qt::ArrowCursor);
-            }
+            applyCursorState();
             event->accept();
-        } else {
-            QWidget::mouseReleaseEvent(event);
+            return;
         }
+        QAbstractScrollArea::mouseReleaseEvent(event);
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent *event) override
+    {
+        if (m_cropActive) {
+            const QRectF vpCrop = cropViewportRect();
+            if (!vpCrop.isEmpty() && vpCrop.contains(event->position())) {
+                if (m_viewer) m_viewer->confirmCrop();
+                event->accept();
+                return;
+            }
+        }
+        QAbstractScrollArea::mouseDoubleClickEvent(event);
     }
 
     void contextMenuEvent(QContextMenuEvent *event) override
@@ -293,17 +548,7 @@ protected:
             event->accept();
             return;
         }
-        QWidget::contextMenuEvent(event);
-    }
-
-    void mouseDoubleClickEvent(QMouseEvent *event) override
-    {
-        if (m_cropActive && !m_cropRect.isEmpty() && m_cropRect.contains(event->pos())) {
-            if (m_viewer) m_viewer->confirmCrop();
-            event->accept();
-            return;
-        }
-        QWidget::mouseDoubleClickEvent(event);
+        QAbstractScrollArea::contextMenuEvent(event);
     }
 
     void keyPressEvent(QKeyEvent *event) override
@@ -313,13 +558,14 @@ protected:
                 if (m_viewer) m_viewer->confirmCrop();
                 event->accept();
                 return;
-            } else if (event->key() == Qt::Key_Escape) {
+            }
+            if (event->key() == Qt::Key_Escape) {
                 if (m_viewer) m_viewer->cancelCropMode();
                 event->accept();
                 return;
             }
         }
-        QWidget::keyPressEvent(event);
+        QAbstractScrollArea::keyPressEvent(event);
     }
 
     void wheelEvent(QWheelEvent *event) override
@@ -332,50 +578,170 @@ protected:
     }
 
 private:
-    ImageViewer *m_viewer;
-    QPixmap m_pixmap;
-    bool m_isDragging;
+    void recomputeImageRect()
+    {
+        if (!m_viewer || m_viewer->m_originalImage.isNull()) {
+            m_imgRect = QRectF();
+            return;
+        }
+        const QSize vpSz = effectiveViewportSize();
+        const QSize imgSz = m_viewer->m_originalImage.size();
+        const double drawW = std::max(1.0, imgSz.width() * m_viewer->m_zoomFactor);
+        const double drawH = std::max(1.0, imgSz.height() * m_viewer->m_zoomFactor);
+
+        const double x = (drawW <= vpSz.width())
+                             ? (vpSz.width() - drawW) * 0.5
+                             : -static_cast<double>(horizontalScrollBar()->value());
+        const double y = (drawH <= vpSz.height())
+                             ? (vpSz.height() - drawH) * 0.5
+                             : -static_cast<double>(verticalScrollBar()->value());
+        m_imgRect = QRectF(x, y, drawW, drawH);
+    }
+
+    void syncViewTransform()
+    {
+        const double z = m_viewer ? m_viewer->m_zoomFactor : 1.0;
+        if (m_usingGpu && m_gpuViewport) {
+            m_gpuViewport->setViewTransform(m_imgRect, z);
+        } else if (viewport()) {
+            viewport()->update();
+        }
+    }
+
+    void pushAllStateToGpu()
+    {
+        if (!m_usingGpu || !m_gpuViewport || !m_viewer) {
+            return;
+        }
+        m_gpuViewport->setStageStyle(m_gradTop, m_gradMid, m_gradBot, m_stageFlat, m_isDark, m_transparencyMode);
+        m_gpuViewport->setImage(m_viewer->m_originalImage);
+        m_gpuViewport->setAdjustments(m_viewer->m_liveAdjustments);
+        m_gpuViewport->setViewTransform(m_imgRect, m_viewer->m_zoomFactor);
+        m_gpuViewport->setCropOverlay(m_cropActive, cropViewportRect());
+    }
+
+    QPointF mapViewportToImage(const QPointF &vpPos) const
+    {
+        if (!m_viewer || m_viewer->m_originalImage.isNull() || m_imgRect.width() <= 0.0 || m_imgRect.height() <= 0.0) {
+            return QPointF(0.0, 0.0);
+        }
+        const QSize sz = m_viewer->m_originalImage.size();
+        const double ix = std::clamp((vpPos.x() - m_imgRect.x()) / m_imgRect.width() * sz.width(), 0.0, static_cast<double>(sz.width()));
+        const double iy = std::clamp((vpPos.y() - m_imgRect.y()) / m_imgRect.height() * sz.height(), 0.0, static_cast<double>(sz.height()));
+        return QPointF(ix, iy);
+    }
+
+    QRectF cropViewportRect() const
+    {
+        if (!m_cropActive || !m_viewer || m_viewer->m_originalImage.isNull() || m_cropImgRect.isEmpty() ||
+            m_imgRect.width() <= 0.0 || m_imgRect.height() <= 0.0) {
+            return QRectF();
+        }
+        const QSize sz = m_viewer->m_originalImage.size();
+        const double sx = m_imgRect.width() / std::max(1, sz.width());
+        const double sy = m_imgRect.height() / std::max(1, sz.height());
+        return QRectF(m_imgRect.x() + m_cropImgRect.x() * sx,
+                      m_imgRect.y() + m_cropImgRect.y() * sy,
+                      m_cropImgRect.width() * sx,
+                      m_cropImgRect.height() * sy);
+    }
+
+    void updateCropOverlayVisuals()
+    {
+        const QRectF vpCrop = cropViewportRect();
+        if (m_usingGpu && m_gpuViewport) {
+            m_gpuViewport->setCropOverlay(m_cropActive, vpCrop);
+        } else if (viewport()) {
+            viewport()->update();
+        }
+
+        if (!m_cropBadge) {
+            return;
+        }
+        const QRect selPx = selectedImageCropRect();
+        if (m_cropActive && !vpCrop.isEmpty() && vpCrop.width() > 3.0 && vpCrop.height() > 3.0 && !selPx.isEmpty() && viewport()) {
+            m_cropBadge->setText(ImageViewer::tr("%1 × %2 px (Enter = Crop, Esc = Cancel)")
+                                     .arg(selPx.width())
+                                     .arg(selPx.height()));
+            m_cropBadge->adjustSize();
+            const QPoint vpOffset = viewport()->pos();
+            const int tw = m_cropBadge->width();
+            const int th = m_cropBadge->height();
+            int bx = vpOffset.x() + qRound(vpCrop.center().x()) - tw / 2;
+            int by = vpOffset.y() + qRound(vpCrop.bottom()) + 10;
+            if (by + th > vpOffset.y() + viewport()->height()) {
+                by = vpOffset.y() + qRound(vpCrop.top()) - th - 10;
+            }
+            if (by < vpOffset.y() + 4) {
+                by = vpOffset.y() + qRound(vpCrop.top()) + 10;
+            }
+            bx = std::clamp(bx, vpOffset.x() + 5, std::max(vpOffset.x() + 5, vpOffset.x() + viewport()->width() - tw - 5));
+            m_cropBadge->move(bx, by);
+            m_cropBadge->raise();
+            m_cropBadge->show();
+        } else {
+            m_cropBadge->hide();
+        }
+    }
+
+    const QImage &currentCpuPreviewImage()
+    {
+        if (!m_viewer || m_viewer->m_originalImage.isNull()) {
+            return m_cpuPreviewCache;
+        }
+        if (m_viewer->m_liveAdjustments.bypassAll || m_viewer->m_liveAdjustments.isIdentity()) {
+            return m_viewer->m_originalImage;
+        }
+        if (m_cpuPreviewDirty || m_cpuPreviewCache.isNull()) {
+            m_cpuPreviewCache = ImageProcessor::applyStudioAdjustments(m_viewer->m_originalImage, m_viewer->m_liveAdjustments);
+            m_cpuPreviewDirty = false;
+        }
+        return m_cpuPreviewCache;
+    }
+
+    ImageViewer *m_viewer = nullptr;
+    GpuImageViewport *m_gpuViewport = nullptr;
+    QLabel *m_cropBadge = nullptr;
+    bool m_usingGpu = false;
+    bool m_inResizeSync = false;
+
+    QRectF m_imgRect;
+    bool m_isDragging = false;
     QPoint m_lastGlobalPos;
-    bool m_cropActive;
-    bool m_isSelectingCrop;
-    QPoint m_cropStartPos;
-    QRect m_cropRect;
+
+    bool m_cropActive = false;
+    bool m_isSelectingCrop = false;
+    QPointF m_cropStartImgPt;
+    QRectF m_cropImgRect;
+
+    QColor m_gradTop = QColor("#1e2538");
+    QColor m_gradMid = QColor("#151a28");
+    QColor m_gradBot = QColor("#0e121c");
+    QColor m_stageFlat = QColor("#151a28");
+    bool m_isDark = true;
+    int m_transparencyMode = 1;
+
+    QImage m_cpuPreviewCache;
+    QImage m_cpuSmoothCache;
+    qint64 m_cpuSmoothKey = 0;
+    bool m_cpuPreviewDirty = true;
 };
 
 ImageViewer::ImageViewer(QWidget *parent)
     : QWidget(parent)
-    , m_scrollArea(nullptr)
-    , m_canvas(nullptr)
-    , m_zoomFactor(1.0)
-    , m_fitToWindow(true)
-    , m_zoomToolActive(false)
-    , m_isModified(false)
 {
-    QHBoxLayout *mainLayout = new QHBoxLayout(this);
+    auto *mainLayout = new QHBoxLayout(this);
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(0);
 
-    m_scrollArea = new QScrollArea(this);
-    m_scrollArea->setAlignment(Qt::AlignCenter);
-    if (m_scrollArea->viewport()) {
-        m_scrollArea->viewport()->setCursor(Qt::OpenHandCursor);
-    }
+    m_stage = new ImageStageScrollArea(this, this);
+    mainLayout->addWidget(m_stage, 1);
 
-    // Create and set canvas widget into scroll area
-    m_canvas = new ImageCanvasWidget(this, m_scrollArea);
-    m_scrollArea->setWidget(m_canvas);
-
-    if (m_scrollArea->viewport()) {
-        m_scrollArea->viewport()->installEventFilter(this);
-    }
-
-    mainLayout->addWidget(m_scrollArea, 1);
-
-    m_smoothResizeTimer = new QTimer(this);
-    m_smoothResizeTimer->setSingleShot(true);
-    connect(m_smoothResizeTimer, &QTimer::timeout, this, [this]() {
-        if (m_fitToWindow) {
-            updateScaledPixmap();
+    connect(&GpuAccelerationManager::instance(), &GpuAccelerationManager::gpuAccelerationChanged,
+            this, [this](bool) {
+        if (m_stage) {
+            m_stage->syncBackendWithSettings();
+            m_stage->updateLayoutAndScrollBars();
         }
     });
 
@@ -387,9 +753,31 @@ ImageViewer::~ImageViewer()
     clear();
 }
 
+QAbstractScrollArea *ImageViewer::scrollArea() const
+{
+    return m_stage;
+}
+
+QWidget *ImageViewer::canvasWidget() const
+{
+    return m_stage ? m_stage->viewport() : nullptr;
+}
+
+const QImage &ImageViewer::originalImage() const
+{
+    if (!m_liveAdjustments.isIdentity() && !m_originalImage.isNull()) {
+        if (!m_bakedCacheValid) {
+            m_bakedReadbackCache = ImageProcessor::applyStudioAdjustments(m_originalImage, m_liveAdjustments);
+            m_bakedCacheValid = true;
+        }
+        return m_bakedReadbackCache;
+    }
+    return m_originalImage;
+}
+
 QColor ImageViewer::canvasBackgroundColor() const
 {
-    ThemePreset preset = ThemeManager::effectivePreset(ThemeManager::currentPreset());
+    const ThemePreset preset = ThemeManager::effectivePreset(ThemeManager::currentPreset());
     switch (preset) {
     case ThemePreset::System:
     case ThemePreset::DarkSlate:   return QColor("#151a28");
@@ -408,17 +796,13 @@ bool ImageViewer::isDarkTheme() const
 
 ImageViewer::TransparencyMode ImageViewer::transparencyMode() const
 {
-    // Fixed default (Checkerboard). The former "image/transparency_mode" setting
-    // is intentionally ignored so stale saved values cannot override it.
     return m_transparencyMode;
 }
 
 void ImageViewer::setTransparencyMode(TransparencyMode mode)
 {
     m_transparencyMode = mode;
-    if (m_canvas) {
-        m_canvas->update();
-    }
+    updateTheme();
 }
 
 void ImageViewer::removeTransparency(const QColor &fillColor)
@@ -426,7 +810,9 @@ void ImageViewer::removeTransparency(const QColor &fillColor)
     if (m_originalImage.isNull() || !m_originalImage.hasAlphaChannel()) {
         return;
     }
+    commitLiveAdjustments();
     pushUndoState();
+
     QImage opaqueImg(m_originalImage.size(), QImage::Format_RGB32);
     opaqueImg.fill(fillColor);
     QPainter p(&opaqueImg);
@@ -434,9 +820,10 @@ void ImageViewer::removeTransparency(const QColor &fillColor)
     p.end();
 
     m_originalImage = opaqueImg;
-    m_scaledPixmap = QPixmap();
+    m_bakedCacheValid = false;
     setModified(true);
-    updateScaledPixmap();
+    syncStageImage();
+    syncStageView();
     if (m_studioWidget) {
         m_studioWidget->setSourceImage(m_originalImage);
     }
@@ -445,33 +832,30 @@ void ImageViewer::removeTransparency(const QColor &fillColor)
 
 void ImageViewer::updateTheme()
 {
-    ThemePreset preset = ThemeManager::effectivePreset(ThemeManager::currentPreset());
-    bool isDark = ThemeManager::isDark(preset);
-    QString canvasGrad;
+    const ThemePreset preset = ThemeManager::effectivePreset(ThemeManager::currentPreset());
+    const bool dark = ThemeManager::isDark(preset);
+
+    QColor gradTop, gradMid, gradBot;
     if (preset == ThemePreset::ZincGray) {
-        canvasGrad = QStringLiteral("qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #5a5b61, stop:0.5 #505156, stop:1 #444549)");
-    } else if (isDark) {
-        canvasGrad = QStringLiteral("qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #1e2538, stop:0.5 #151a28, stop:1 #0e121c)");
+        gradTop = QColor("#5a5b61");
+        gradMid = QColor("#505156");
+        gradBot = QColor("#444549");
+    } else if (dark) {
+        gradTop = QColor("#1e2538");
+        gradMid = QColor("#151a28");
+        gradBot = QColor("#0e121c");
     } else {
-        canvasGrad = QStringLiteral("qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #f8fafc, stop:0.5 #eef2f6, stop:1 #e2e8f0)");
+        gradTop = QColor("#f8fafc");
+        gradMid = QColor("#eef2f6");
+        gradBot = QColor("#e2e8f0");
     }
 
-    if (m_scrollArea) {
-        m_scrollArea->setStyleSheet(
-            "QScrollArea { background: " + canvasGrad + "; border: none; }\n" +
-            ThemeManager::scrollBarStyleSheet(preset)
-        );
-        if (m_scrollArea->viewport()) {
-            QPalette pal = m_scrollArea->viewport()->palette();
-            pal.setColor(QPalette::Window, canvasBackgroundColor());
-            m_scrollArea->viewport()->setPalette(pal);
-            m_scrollArea->viewport()->setStyleSheet("background: " + canvasGrad + "; border: none;");
-            m_scrollArea->viewport()->setAutoFillBackground(true);
-            m_scrollArea->viewport()->update();
-        }
-    }
-    if (m_canvas) {
-        m_canvas->update();
+    if (m_stage) {
+        m_stage->setStyleSheet(
+            QStringLiteral("QAbstractScrollArea { border: none; background: transparent; }\n") +
+            ThemeManager::scrollBarStyleSheet(preset));
+        m_stage->setStageStyle(gradTop, gradMid, gradBot, canvasBackgroundColor(), dark,
+                               static_cast<int>(m_transparencyMode));
     }
     if (m_studioWidget) {
         m_studioWidget->updateTheme();
@@ -480,9 +864,91 @@ void ImageViewer::updateTheme()
 
 void ImageViewer::setModified(bool mod)
 {
+    if (!mod && hasLiveAdjustments()) {
+        // After a successful file save, bake live adjustments into the clean baseline
+        m_originalImage = originalImage();
+        m_liveAdjustments = ImageAdjustments{};
+        m_bakedReadbackCache = QImage();
+        m_bakedCacheValid = false;
+        syncStageImage();
+        if (m_stage) m_stage->setAdjustments(m_liveAdjustments);
+    }
+
     if (m_isModified != mod) {
         m_isModified = mod;
-        emit modificationChanged(m_isModified);
+        emit modificationChanged(isModified());
+    }
+}
+
+void ImageViewer::setLiveAdjustments(const ImageAdjustments &adjustments)
+{
+    const bool prevActive = hasLiveAdjustments();
+    const bool prevMod = isModified();
+
+    m_liveAdjustments = adjustments;
+    m_bakedCacheValid = false;
+    if (m_stage) {
+        m_stage->setAdjustments(m_liveAdjustments);
+    }
+
+    if (hasLiveAdjustments() != prevActive) {
+        emit undoAvailabilityChanged(canUndo(), canRedo());
+    }
+    if (isModified() != prevMod) {
+        emit modificationChanged(isModified());
+    }
+}
+
+void ImageViewer::commitLiveAdjustments()
+{
+    if (m_originalImage.isNull() || m_liveAdjustments.isIdentity()) {
+        return;
+    }
+    pushUndoState();
+    m_originalImage = ImageProcessor::applyStudioAdjustments(m_originalImage, m_liveAdjustments);
+    m_liveAdjustments = ImageAdjustments{};
+    m_bakedReadbackCache = QImage();
+    m_bakedCacheValid = false;
+    setModified(true);
+    syncStageImage();
+    if (m_stage) {
+        m_stage->setAdjustments(m_liveAdjustments);
+    }
+    if (m_studioWidget) {
+        m_studioWidget->setSourceImage(m_originalImage);
+    }
+    emit undoAvailabilityChanged(canUndo(), canRedo());
+}
+
+void ImageViewer::resetLiveAdjustments()
+{
+    if (m_liveAdjustments.isIdentity() && !m_liveAdjustments.splitCompare && !m_liveAdjustments.bypassAll) {
+        return;
+    }
+    const bool prevMod = isModified();
+    m_liveAdjustments = ImageAdjustments{};
+    m_bakedReadbackCache = QImage();
+    m_bakedCacheValid = false;
+    if (m_stage) {
+        m_stage->setAdjustments(m_liveAdjustments);
+    }
+    emit undoAvailabilityChanged(canUndo(), canRedo());
+    if (isModified() != prevMod) {
+        emit modificationChanged(isModified());
+    }
+}
+
+void ImageViewer::syncStageImage()
+{
+    if (m_stage) {
+        m_stage->setSourceImage(m_originalImage);
+    }
+}
+
+void ImageViewer::syncStageView()
+{
+    if (m_stage) {
+        m_stage->updateLayoutAndScrollBars();
     }
 }
 
@@ -494,22 +960,17 @@ bool ImageViewer::loadFile(const QString &filePath)
 
     QImageReader reader(filePath);
     reader.setAutoTransform(true);
-    m_originalImage = reader.read();
-
-    if (m_originalImage.isNull()) {
+    QImage decoded = reader.read();
+    if (decoded.isNull()) {
         return false;
     }
 
-    clearUndoRedo();
-    m_scaledPixmap = QPixmap();
-    m_zoomFactor = 1.0;
-    m_fitToWindow = true;
-    setModified(false);
-    updateScaledPixmap();
-    if (m_studioWidget) {
-        m_studioWidget->setSourceImage(m_originalImage);
+    // Convert wide-gamut embedded ICC profiles (e.g. Display P3, Adobe RGB) to sRGB for accurate display
+    if (decoded.colorSpace().isValid() && decoded.colorSpace().primaries() != QColorSpace::Primaries::SRgb) {
+        decoded.convertToColorSpace(QColorSpace(QColorSpace::SRgb));
     }
-    return true;
+
+    return loadImage(decoded);
 }
 
 bool ImageViewer::loadImage(const QImage &image)
@@ -518,13 +979,22 @@ bool ImageViewer::loadImage(const QImage &image)
         return false;
     }
 
+    m_liveAdjustments = ImageAdjustments{};
+    m_bakedReadbackCache = QImage();
+    m_bakedCacheValid = false;
     clearUndoRedo();
+
     m_originalImage = image;
-    m_scaledPixmap = QPixmap();
     m_zoomFactor = 1.0;
     m_fitToWindow = true;
     setModified(false);
-    updateScaledPixmap();
+
+    if (m_stage) {
+        m_stage->setAdjustments(m_liveAdjustments);
+    }
+    syncStageImage();
+    syncStageView();
+
     if (m_studioWidget) {
         m_studioWidget->setSourceImage(m_originalImage);
     }
@@ -533,14 +1003,17 @@ bool ImageViewer::loadImage(const QImage &image)
 
 void ImageViewer::clear()
 {
+    m_liveAdjustments = ImageAdjustments{};
+    m_bakedReadbackCache = QImage();
+    m_bakedCacheValid = false;
     clearUndoRedo();
     m_originalImage = QImage();
-    m_scaledPixmap = QPixmap();
-    if (m_canvas) {
-        m_canvas->setPixmap(m_scaledPixmap, QSize(0, 0));
+    if (m_stage) {
+        m_stage->setAdjustments(m_liveAdjustments);
+        m_stage->setSourceImage(QImage());
+        m_stage->updateLayoutAndScrollBars();
     }
     if (m_studioWidget) {
-        // Release the cached QImage inside the studio panel to avoid retaining memory
         m_studioWidget->setSourceImage(QImage());
     }
     setModified(false);
@@ -550,87 +1023,71 @@ void ImageViewer::resetZoom()
 {
     m_fitToWindow = false;
     m_zoomFactor = 1.0;
-    updateScaledPixmap();
+    syncStageView();
     emit zoomChanged(m_zoomFactor);
 }
 
 void ImageViewer::fitToWindow()
 {
     m_fitToWindow = true;
-    updateScaledPixmap();
+    syncStageView();
     emit zoomChanged(m_zoomFactor);
 }
 
 void ImageViewer::setZoomToolActive(bool active)
 {
     m_zoomToolActive = active;
-    if (m_canvas) {
-        if (m_canvas->isCropActive()) {
-            m_canvas->setCursor(Qt::CrossCursor);
-        } else {
-            m_canvas->setCursor(m_zoomToolActive ? Qt::OpenHandCursor : Qt::ArrowCursor);
-        }
+    if (m_stage) {
+        m_stage->applyCursorState();
     }
 }
 
 void ImageViewer::zoomIn()
 {
-    QPoint center = (m_scrollArea && m_scrollArea->viewport())
-                        ? QPoint(m_scrollArea->viewport()->width() / 2, m_scrollArea->viewport()->height() / 2)
-                        : QPoint(width() / 2, height() / 2);
-    zoomAt(center, 1.25);
+    const QSize vpSz = m_stage ? m_stage->effectiveViewportSize() : size();
+    zoomAt(QPoint(vpSz.width() / 2, vpSz.height() / 2), 1.25);
 }
 
 void ImageViewer::zoomOut()
 {
-    QPoint center = (m_scrollArea && m_scrollArea->viewport())
-                        ? QPoint(m_scrollArea->viewport()->width() / 2, m_scrollArea->viewport()->height() / 2)
-                        : QPoint(width() / 2, height() / 2);
-    zoomAt(center, 1.0 / 1.25);
+    const QSize vpSz = m_stage ? m_stage->effectiveViewportSize() : size();
+    zoomAt(QPoint(vpSz.width() / 2, vpSz.height() / 2), 1.0 / 1.25);
 }
 
 void ImageViewer::setZoomFactor(double factor)
 {
-    if (m_originalImage.isNull() || !m_canvas || !m_scrollArea) return;
+    if (m_originalImage.isNull() || !m_stage) return;
     m_fitToWindow = false;
-    m_zoomFactor = qBound(0.05, factor, 25.0);
-    updateScaledPixmap();
+    m_zoomFactor = std::clamp(factor, 0.02, 32.0);
+    syncStageView();
     emit zoomChanged(m_zoomFactor);
 }
 
 void ImageViewer::zoomAt(const QPoint &viewportPos, double factor)
 {
-    if (m_originalImage.isNull() || !m_canvas || !m_scrollArea) return;
+    if (m_originalImage.isNull() || !m_stage) return;
 
-    // 1. Calculate relative coordinate within current canvas
-    QPoint widgetPos = m_canvas->mapFrom(m_scrollArea->viewport(), viewportPos);
+    const QRectF oldRect = m_stage->imageRectInViewport();
     double relX = 0.5;
     double relY = 0.5;
-    if (m_canvas->width() > 0 && m_canvas->height() > 0) {
-        relX = qBound(0.0, static_cast<double>(widgetPos.x()) / m_canvas->width(), 1.0);
-        relY = qBound(0.0, static_cast<double>(widgetPos.y()) / m_canvas->height(), 1.0);
+    if (oldRect.width() > 0.0 && oldRect.height() > 0.0) {
+        relX = std::clamp((viewportPos.x() - oldRect.x()) / oldRect.width(), 0.0, 1.0);
+        relY = std::clamp((viewportPos.y() - oldRect.y()) / oldRect.height(), 0.0, 1.0);
     }
 
-    // 2. Adjust zoom factor
-    if (m_fitToWindow) {
-        m_fitToWindow = false;
-        if (m_canvas->width() > 0 && m_originalImage.width() > 0) {
-            m_zoomFactor = static_cast<double>(m_canvas->width()) / static_cast<double>(m_originalImage.width());
-        }
-    }
+    m_fitToWindow = false;
+    m_zoomFactor = std::clamp(m_zoomFactor * factor, 0.02, 32.0);
+    m_stage->updateLayoutAndScrollBars();
 
-    m_zoomFactor *= factor;
-    m_zoomFactor = qBound(0.05, m_zoomFactor, 25.0);
-    updateScaledPixmap();
+    const QSize vpSz = m_stage->effectiveViewportSize();
+    const double newDrawW = std::max(1.0, m_originalImage.width() * m_zoomFactor);
+    const double newDrawH = std::max(1.0, m_originalImage.height() * m_zoomFactor);
 
-    // 3. Keep target coordinate pinned under cursor
-    int newX = qRound(relX * m_canvas->width()) - viewportPos.x();
-    int newY = qRound(relY * m_canvas->height()) - viewportPos.y();
-    if (m_scrollArea->horizontalScrollBar()) {
-        m_scrollArea->horizontalScrollBar()->setValue(newX);
+    if (newDrawW > vpSz.width() && m_stage->horizontalScrollBar()) {
+        m_stage->horizontalScrollBar()->setValue(qRound(relX * newDrawW - viewportPos.x()));
     }
-    if (m_scrollArea->verticalScrollBar()) {
-        m_scrollArea->verticalScrollBar()->setValue(newY);
+    if (newDrawH > vpSz.height() && m_stage->verticalScrollBar()) {
+        m_stage->verticalScrollBar()->setValue(qRound(relY * newDrawH - viewportPos.y()));
     }
 
     emit zoomChanged(m_zoomFactor);
@@ -640,9 +1097,8 @@ void ImageViewer::attachStudioWidget(IImageStudioWidget *studioWidget)
 {
     if (!studioWidget || m_studioWidget == studioWidget) return;
 
-    // Cleanly detach and dispose any previously attached studio panel before replacing it
     if (m_studioWidget) {
-        if (auto *hLay = qobject_cast<QHBoxLayout*>(layout())) {
+        if (auto *hLay = qobject_cast<QHBoxLayout *>(layout())) {
             hLay->removeWidget(m_studioWidget);
         }
         m_studioWidget->hide();
@@ -675,7 +1131,7 @@ void ImageViewer::attachStudioWidget(IImageStudioWidget *studioWidget)
     m_studioWidget->setOnMetadataStatus([this](const QString &msg) {
         emit metadataStatusChanged(msg);
     });
-    if (auto *hLay = qobject_cast<QHBoxLayout*>(layout())) {
+    if (auto *hLay = qobject_cast<QHBoxLayout *>(layout())) {
         hLay->addWidget(m_studioWidget);
     }
     m_studioWidget->updateTheme();
@@ -704,11 +1160,10 @@ void ImageViewer::setSourceFilePath(const QString &filePath)
 void ImageViewer::detachStudioWidget()
 {
     if (!m_studioWidget) return;
-    if (auto *hLay = qobject_cast<QHBoxLayout*>(layout())) {
+    if (auto *hLay = qobject_cast<QHBoxLayout *>(layout())) {
         hLay->removeWidget(m_studioWidget);
     }
     m_studioWidget->hide();
-    // Synchronous delete is required so all plugin vtables are destroyed before dlclose()
     delete m_studioWidget;
     m_studioWidget = nullptr;
 }
@@ -726,164 +1181,85 @@ void ImageViewer::setEditMode(bool editMode)
     }
     if (!editMode) {
         cancelCropMode();
-        if (m_canvas) {
-            m_canvas->setCursor(Qt::OpenHandCursor);
-        }
-        if (m_scrollArea && m_scrollArea->viewport()) {
-            m_scrollArea->viewport()->setCursor(Qt::OpenHandCursor);
-        }
+    }
+    if (m_stage) {
+        m_stage->applyCursorState();
     }
 }
 
 void ImageViewer::rotateClockwise()
 {
     if (m_originalImage.isNull()) return;
+    commitLiveAdjustments();
     pushUndoState();
     QTransform t;
     t.rotate(90);
     m_originalImage = m_originalImage.transformed(t);
-    m_scaledPixmap = QPixmap();
+    m_bakedCacheValid = false;
     setModified(true);
-    updateScaledPixmap();
+    syncStageImage();
+    syncStageView();
     if (m_studioWidget) m_studioWidget->setSourceImage(m_originalImage);
 }
 
 void ImageViewer::rotateCounterClockwise()
 {
     if (m_originalImage.isNull()) return;
+    commitLiveAdjustments();
     pushUndoState();
     QTransform t;
     t.rotate(-90);
     m_originalImage = m_originalImage.transformed(t);
-    m_scaledPixmap = QPixmap();
+    m_bakedCacheValid = false;
     setModified(true);
-    updateScaledPixmap();
+    syncStageImage();
+    syncStageView();
     if (m_studioWidget) m_studioWidget->setSourceImage(m_originalImage);
 }
 
 void ImageViewer::flipHorizontal()
 {
     if (m_originalImage.isNull()) return;
+    commitLiveAdjustments();
     pushUndoState();
     m_originalImage = m_originalImage.mirrored(true, false);
-    m_scaledPixmap = QPixmap();
+    m_bakedCacheValid = false;
     setModified(true);
-    updateScaledPixmap();
+    syncStageImage();
+    syncStageView();
     if (m_studioWidget) m_studioWidget->setSourceImage(m_originalImage);
 }
 
 void ImageViewer::flipVertical()
 {
     if (m_originalImage.isNull()) return;
+    commitLiveAdjustments();
     pushUndoState();
     m_originalImage = m_originalImage.mirrored(false, true);
-    m_scaledPixmap = QPixmap();
+    m_bakedCacheValid = false;
     setModified(true);
-    updateScaledPixmap();
+    syncStageImage();
+    syncStageView();
     if (m_studioWidget) m_studioWidget->setSourceImage(m_originalImage);
 }
 
 void ImageViewer::invertColors()
 {
     if (!m_isEditMode || m_originalImage.isNull()) return;
+    commitLiveAdjustments();
     pushUndoState();
     m_originalImage.invertPixels();
-    m_scaledPixmap = QPixmap();
+    m_bakedCacheValid = false;
     setModified(true);
-    updateScaledPixmap();
+    syncStageImage();
+    syncStageView();
     if (m_studioWidget) m_studioWidget->setSourceImage(m_originalImage);
-}
-
-void ImageViewer::updateScaledPixmap()
-{
-    if (m_originalImage.isNull()) {
-        m_scaledPixmap = QPixmap();
-        if (m_canvas) m_canvas->setPixmap(m_scaledPixmap, QSize(0, 0));
-        return;
-    }
-
-    QSize viewportSize;
-    if (m_scrollArea && m_scrollArea->viewport() &&
-        m_scrollArea->viewport()->width() > 50 && m_scrollArea->viewport()->height() > 50) {
-        viewportSize = m_scrollArea->viewport()->size();
-    } else if (width() > 50 && height() > 50) {
-        viewportSize = size();
-    } else {
-        viewportSize = QSize(800, 600);
-    }
-
-    QSize targetSize;
-    if (m_fitToWindow) {
-        targetSize = m_originalImage.size().scaled(viewportSize, Qt::KeepAspectRatio);
-        if (m_originalImage.width() > 0) {
-            m_zoomFactor = static_cast<double>(targetSize.width()) / static_cast<double>(m_originalImage.width());
-        }
-    } else {
-        targetSize = m_originalImage.size() * m_zoomFactor;
-    }
-
-    if (targetSize.width() < 1) targetSize.setWidth(1);
-    if (targetSize.height() < 1) targetSize.setHeight(1);
-
-    // Guard against memory exhaustion / X11 BadAlloc crashes on extreme zoom
-    constexpr int MAX_SAFE_DIM = 16384;
-    if (targetSize.width() > MAX_SAFE_DIM || targetSize.height() > MAX_SAFE_DIM) {
-        targetSize.scale(MAX_SAFE_DIM, MAX_SAFE_DIM, Qt::KeepAspectRatio);
-        if (!m_fitToWindow && m_originalImage.width() > 0) {
-            m_zoomFactor = static_cast<double>(targetSize.width()) / static_cast<double>(m_originalImage.width());
-        }
-    }
-
-    if (m_scaledPixmap.isNull() || m_scaledPixmap.size() != targetSize) {
-        if (m_originalImage.size() == targetSize) {
-            m_scaledPixmap = QPixmap::fromImage(m_originalImage);
-        } else {
-            m_scaledPixmap = QPixmap::fromImage(
-                m_originalImage.scaled(targetSize, Qt::KeepAspectRatio, Qt::SmoothTransformation)
-            );
-        }
-    }
-
-    if (m_canvas) {
-        m_canvas->setPixmap(m_scaledPixmap, m_scaledPixmap.size());
-    }
-}
-
-void ImageViewer::updateScaledPixmapFast()
-{
-    if (m_originalImage.isNull()) return;
-
-    QSize viewportSize;
-    if (m_scrollArea && m_scrollArea->viewport() &&
-        m_scrollArea->viewport()->width() > 50 && m_scrollArea->viewport()->height() > 50) {
-        viewportSize = m_scrollArea->viewport()->size();
-    } else if (width() > 50 && height() > 50) {
-        viewportSize = size();
-    } else {
-        viewportSize = QSize(800, 600);
-    }
-
-    QSize targetSize = m_originalImage.size().scaled(viewportSize, Qt::KeepAspectRatio);
-    if (m_originalImage.width() > 0) {
-        m_zoomFactor = static_cast<double>(targetSize.width()) / static_cast<double>(m_originalImage.width());
-    }
-    if (targetSize.width() < 1) targetSize.setWidth(1);
-    if (targetSize.height() < 1) targetSize.setHeight(1);
-
-    m_scaledPixmap = QPixmap::fromImage(
-        m_originalImage.scaled(targetSize, Qt::KeepAspectRatio, Qt::FastTransformation)
-    );
-    if (m_canvas) {
-        m_canvas->setPixmap(m_scaledPixmap, m_scaledPixmap.size());
-    }
 }
 
 void ImageViewer::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
-    if (m_fitToWindow) {
-        updateScaledPixmap();
-    }
+    syncStageView();
 }
 
 void ImageViewer::resizeEvent(QResizeEvent *event)
@@ -892,28 +1268,18 @@ void ImageViewer::resizeEvent(QResizeEvent *event)
     if (layout()) {
         layout()->activate();
     }
-    if (m_fitToWindow) {
-        if (m_originalImage.width() * m_originalImage.height() > 1920 * 1080) {
-            updateScaledPixmapFast();
-            if (m_smoothResizeTimer) {
-                m_smoothResizeTimer->start(35);
-            }
-        } else {
-            updateScaledPixmap();
-        }
-    }
+    syncStageView();
 }
 
 void ImageViewer::handleWheel(QWheelEvent *event)
 {
-    // 1. Zoom with Mouse Wheel: when Zoom Tool is active or Ctrl key is pressed
     if (m_zoomToolActive || (event->modifiers() & Qt::ControlModifier)) {
-        int deltaY = event->angleDelta().y();
+        const int deltaY = event->angleDelta().y();
         if (deltaY != 0) {
-            double factor = (deltaY > 0) ? 1.25 : (1.0 / 1.25);
-            QPoint vpPos = (m_scrollArea && m_scrollArea->viewport())
-                               ? m_scrollArea->viewport()->mapFromGlobal(event->globalPosition().toPoint())
-                               : QPoint(width() / 2, height() / 2);
+            const double factor = (deltaY > 0) ? 1.25 : (1.0 / 1.25);
+            const QPoint vpPos = (m_stage && m_stage->viewport())
+                                     ? m_stage->viewport()->mapFromGlobal(event->globalPosition().toPoint())
+                                     : QPoint(width() / 2, height() / 2);
             zoomAt(vpPos, factor);
             event->accept();
             return;
@@ -921,10 +1287,9 @@ void ImageViewer::handleWheel(QWheelEvent *event)
         return;
     }
 
-    // 2. Horizontal Scrolling: Shift + Wheel or horizontal trackpad/wheel tilt
     if ((event->modifiers() & Qt::ShiftModifier) || event->angleDelta().x() != 0) {
-        int delta = (event->modifiers() & Qt::ShiftModifier) ? event->angleDelta().y() : event->angleDelta().x();
-        QScrollBar *hbar = m_scrollArea ? m_scrollArea->horizontalScrollBar() : nullptr;
+        const int delta = (event->modifiers() & Qt::ShiftModifier) ? event->angleDelta().y() : event->angleDelta().x();
+        QScrollBar *hbar = m_stage ? m_stage->horizontalScrollBar() : nullptr;
         if (hbar && hbar->maximum() > hbar->minimum()) {
             int step = (event->pixelDelta().x() != 0) ? event->pixelDelta().x() : qRound(delta * 0.75);
             if (step == 0 && delta != 0) step = (delta > 0 ? 1 : -1);
@@ -934,21 +1299,18 @@ void ImageViewer::handleWheel(QWheelEvent *event)
         }
     }
 
-    // 3. Normal Vertical Scrolling (File navigation via mouse wheel is disabled)
-    int deltaY = event->angleDelta().y();
+    const int deltaY = event->angleDelta().y();
     if (deltaY != 0) {
-        QScrollBar *vbar = m_scrollArea ? m_scrollArea->verticalScrollBar() : nullptr;
+        QScrollBar *vbar = m_stage ? m_stage->verticalScrollBar() : nullptr;
         if (vbar && vbar->maximum() > vbar->minimum()) {
             int step = (event->pixelDelta().y() != 0) ? event->pixelDelta().y() : qRound(deltaY * 0.75);
             if (step == 0 && deltaY != 0) step = (deltaY > 0 ? 1 : -1);
             vbar->setValue(vbar->value() - step);
             event->accept();
             return;
-        } else {
-            // Whole image fits vertically: consume event without navigating files
-            event->accept();
-            return;
         }
+        event->accept();
+        return;
     }
 
     event->ignore();
@@ -962,28 +1324,11 @@ void ImageViewer::wheelEvent(QWheelEvent *event)
     }
 }
 
-bool ImageViewer::eventFilter(QObject *watched, QEvent *event)
-{
-    if (m_scrollArea && watched == m_scrollArea->viewport()) {
-        if (event->type() == QEvent::Wheel) {
-            auto *we = static_cast<QWheelEvent*>(event);
-            handleWheel(we);
-            return we->isAccepted();
-        }
-        if (event->type() == QEvent::ContextMenu) {
-            auto *ce = static_cast<QContextMenuEvent*>(event);
-            emit contextMenuRequested(ce->globalPos());
-            return true;
-        }
-    }
-    return QWidget::eventFilter(watched, event);
-}
-
 void ImageViewer::clearUndoRedo()
 {
     m_undoStack.clear();
     m_redoStack.clear();
-    emit undoAvailabilityChanged(false, false);
+    emit undoAvailabilityChanged(canUndo(), canRedo());
 }
 
 void ImageViewer::pushUndoState()
@@ -999,12 +1344,17 @@ void ImageViewer::pushUndoState()
 
 void ImageViewer::undo()
 {
+    if (hasLiveAdjustments()) {
+        resetLiveAdjustments();
+        return;
+    }
     if (m_undoStack.isEmpty()) return;
     m_redoStack.append(m_originalImage);
     m_originalImage = m_undoStack.takeLast();
-    m_scaledPixmap = QPixmap();
-    setModified(true);
-    updateScaledPixmap();
+    m_bakedCacheValid = false;
+    setModified(!m_undoStack.isEmpty());
+    syncStageImage();
+    syncStageView();
     if (m_studioWidget) m_studioWidget->setSourceImage(m_originalImage);
     emit undoAvailabilityChanged(canUndo(), canRedo());
 }
@@ -1012,11 +1362,13 @@ void ImageViewer::undo()
 void ImageViewer::redo()
 {
     if (m_redoStack.isEmpty()) return;
+    commitLiveAdjustments();
     m_undoStack.append(m_originalImage);
     m_originalImage = m_redoStack.takeLast();
-    m_scaledPixmap = QPixmap();
+    m_bakedCacheValid = false;
     setModified(true);
-    updateScaledPixmap();
+    syncStageImage();
+    syncStageView();
     if (m_studioWidget) m_studioWidget->setSourceImage(m_originalImage);
     emit undoAvailabilityChanged(canUndo(), canRedo());
 }
@@ -1028,13 +1380,12 @@ QList<PdfHistoryStep> ImageViewer::historySteps() const
 
     auto makeThumb = [](const QImage &img) -> QPixmap {
         if (img.isNull()) return QPixmap();
-        return QPixmap::fromImage(img.scaled(160, 120, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        return QPixmap::fromImage(img.scaled(320, 380, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     };
 
     const QDateTime now = QDateTime::currentDateTime();
     int idx = 0;
 
-    // 1. Past undo states (chronological oldest -> newest)
     for (int i = 0; i < m_undoStack.size(); ++i) {
         PdfHistoryStep st;
         st.index = idx++;
@@ -1045,18 +1396,16 @@ QList<PdfHistoryStep> ImageViewer::historySteps() const
         steps.append(st);
     }
 
-    // 2. Current active image state
     {
         PdfHistoryStep cur;
         cur.index = idx++;
-        cur.description = m_undoStack.isEmpty() ? tr("Original Image") : tr("Current State");
+        cur.description = (m_undoStack.isEmpty() && !hasLiveAdjustments()) ? tr("Original Image") : tr("Current State");
         cur.timestamp = now;
-        cur.thumbnail = makeThumb(m_originalImage);
+        cur.thumbnail = makeThumb(originalImage());
         cur.isCurrent = true;
         steps.append(cur);
     }
 
-    // 3. Future redo states (top of redoStack is next step)
     for (int i = m_redoStack.size() - 1; i >= 0; --i) {
         PdfHistoryStep st;
         st.index = idx++;
@@ -1073,11 +1422,12 @@ QList<PdfHistoryStep> ImageViewer::historySteps() const
 void ImageViewer::restoreHistoryStep(int index)
 {
     if (m_originalImage.isNull()) return;
+    resetLiveAdjustments();
+
     const int curIdx = m_undoStack.size();
     const int total = m_undoStack.size() + 1 + m_redoStack.size();
     if (index < 0 || index >= total || index == curIdx) return;
 
-    // Build unified chronological list, then split around target index
     QList<QImage> timeline;
     timeline.reserve(total);
     for (const QImage &img : m_undoStack) timeline.append(img);
@@ -1094,29 +1444,30 @@ void ImageViewer::restoreHistoryStep(int index)
         m_redoStack.append(timeline.at(i));
     }
 
-    m_scaledPixmap = QPixmap();
+    m_bakedCacheValid = false;
     setModified(index != 0);
-    updateScaledPixmap();
+    syncStageImage();
+    syncStageView();
     if (m_studioWidget) m_studioWidget->setSourceImage(m_originalImage);
     emit undoAvailabilityChanged(canUndo(), canRedo());
 }
-
 
 void ImageViewer::resizeImage(int newWidth, int newHeight, Qt::TransformationMode mode)
 {
     if (!m_isEditMode || m_originalImage.isNull() || newWidth <= 0 || newHeight <= 0) return;
     if (m_originalImage.width() == newWidth && m_originalImage.height() == newHeight) return;
 
+    commitLiveAdjustments();
     pushUndoState();
     m_originalImage = m_originalImage.scaled(newWidth, newHeight, Qt::IgnoreAspectRatio, mode);
-    m_scaledPixmap = QPixmap();
+    m_bakedCacheValid = false;
 
-    // Reset fit-to-window and switch to 100% (1:1) zoom so user immediately perceives the actual size change
     m_fitToWindow = false;
     m_zoomFactor = 1.0;
 
     setModified(true);
-    updateScaledPixmap();
+    syncStageImage();
+    syncStageView();
     if (m_studioWidget) m_studioWidget->setSourceImage(m_originalImage);
     emit zoomChanged(m_zoomFactor);
 }
@@ -1125,11 +1476,18 @@ void ImageViewer::applyModifiedImage(const QImage &newImage)
 {
     if (!m_isEditMode || newImage.isNull()) return;
 
+    m_liveAdjustments = ImageAdjustments{};
+    m_bakedReadbackCache = QImage();
+    m_bakedCacheValid = false;
+    if (m_stage) {
+        m_stage->setAdjustments(m_liveAdjustments);
+    }
+
     pushUndoState();
     m_originalImage = newImage;
-    m_scaledPixmap = QPixmap();
     setModified(true);
-    updateScaledPixmap();
+    syncStageImage();
+    syncStageView();
 }
 
 void ImageViewer::adjustImage(int brightness, int contrast, int saturation,
@@ -1142,26 +1500,30 @@ void ImageViewer::adjustImage(int brightness, int contrast, int saturation,
         return;
     }
 
+    commitLiveAdjustments();
     pushUndoState();
     m_originalImage = ImageProcessor::adjust(m_originalImage, brightness, contrast, saturation,
-                                            hue, temperature, red, green, blue);
-    m_scaledPixmap = QPixmap();
+                                             hue, temperature, red, green, blue);
+    m_bakedCacheValid = false;
     setModified(true);
-    updateScaledPixmap();
+    syncStageImage();
+    syncStageView();
     if (m_studioWidget) m_studioWidget->setSourceImage(m_originalImage);
 }
 
 void ImageViewer::applyCrop(const QRect &cropRect)
 {
     if (!m_isEditMode || m_originalImage.isNull()) return;
-    QRect validRect = cropRect.intersected(m_originalImage.rect());
+    const QRect validRect = cropRect.intersected(m_originalImage.rect());
     if (validRect.width() < 1 || validRect.height() < 1) return;
 
+    commitLiveAdjustments();
     pushUndoState();
     m_originalImage = m_originalImage.copy(validRect);
-    m_scaledPixmap = QPixmap();
+    m_bakedCacheValid = false;
     setModified(true);
-    updateScaledPixmap();
+    syncStageImage();
+    syncStageView();
     if (m_studioWidget) m_studioWidget->setSourceImage(m_originalImage);
 }
 
@@ -1170,15 +1532,15 @@ void ImageViewer::setCropModeActive(bool active)
     if (active && !m_isEditMode) {
         return;
     }
-    if (m_canvas) {
-        m_canvas->setCropActive(active);
+    if (m_stage) {
+        m_stage->setCropActive(active);
     }
     emit cropModeChanged(active);
 }
 
 bool ImageViewer::isCropModeActive() const
 {
-    return m_canvas && m_canvas->isCropActive();
+    return m_stage && m_stage->isCropActive();
 }
 
 void ImageViewer::confirmCrop()
@@ -1187,31 +1549,18 @@ void ImageViewer::confirmCrop()
         cancelCropMode();
         return;
     }
-    if (!m_canvas || !m_canvas->isCropActive() || m_canvas->cropRect().isEmpty()) {
+    if (!m_stage || !m_stage->isCropActive()) {
         setCropModeActive(false);
         return;
     }
-    QRect cr = m_canvas->cropRect();
-    if (m_canvas->width() <= 0 || m_canvas->height() <= 0 || m_originalImage.isNull()) {
-        setCropModeActive(false);
-        return;
-    }
-    double sx = double(m_originalImage.width()) / double(m_canvas->width());
-    double sy = double(m_originalImage.height()) / double(m_canvas->height());
-    int ix = qBound(0, qRound(cr.x() * sx), m_originalImage.width() - 1);
-    int iy = qBound(0, qRound(cr.y() * sy), m_originalImage.height() - 1);
-    int iw = qBound(1, qRound(cr.width() * sx), m_originalImage.width() - ix);
-    int ih = qBound(1, qRound(cr.height() * sy), m_originalImage.height() - iy);
-    QRect targetRect(ix, iy, iw, ih);
-
+    const QRect targetRect = m_stage->selectedImageCropRect();
     setCropModeActive(false);
-    applyCrop(targetRect);
+    if (!targetRect.isEmpty()) {
+        applyCrop(targetRect);
+    }
 }
 
 void ImageViewer::cancelCropMode()
 {
     setCropModeActive(false);
 }
-
-
-

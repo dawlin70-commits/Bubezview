@@ -3699,57 +3699,57 @@ Procéder au découpage dans le dossier audio ?</translation>
 <context>
     <name>BaseSkin</name>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4379" />
+        <location filename="../src/ui/base_skin.cpp" line="4736" />
         <source>Path:</source>
         <translation>Chemin :</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1706" />
+        <location filename="../src/ui/base_skin.cpp" line="1987" />
         <source>Characters:</source>
         <translation>Caractères :</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4431" />
+        <location filename="../src/ui/base_skin.cpp" line="4788" />
         <source>File Metadata &amp; Properties</source>
         <translation>Métadonnées et propriétés du fichier</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1722" />
-        <location filename="../src/ui/base_skin.cpp" line="4459" />
+        <location filename="../src/ui/base_skin.cpp" line="2003" />
+        <location filename="../src/ui/base_skin.cpp" line="4816" />
         <source>Find in Document</source>
         <translation>Rechercher dans le document</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2504" />
+        <location filename="../src/ui/base_skin.cpp" line="2785" />
         <source>copy_</source>
         <translation>copie_</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2043" />
+        <location filename="../src/ui/base_skin.cpp" line="2324" />
         <source>File exported successfully to:
 %1</source>
         <translation>Fichier exporté avec succès vers :
 %1</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1831" />
-        <location filename="../src/ui/base_skin.cpp" line="1959" />
-        <location filename="../src/ui/base_skin.cpp" line="2045" />
+        <location filename="../src/ui/base_skin.cpp" line="2112" />
+        <location filename="../src/ui/base_skin.cpp" line="2240" />
+        <location filename="../src/ui/base_skin.cpp" line="2326" />
         <source>Export Error</source>
         <translation>Erreur d'exportation</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2061" />
+        <location filename="../src/ui/base_skin.cpp" line="2342" />
         <source>Delete File</source>
         <translation>Supprimer le fichier</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2062" />
+        <location filename="../src/ui/base_skin.cpp" line="2343" />
         <source>Are you sure you want to move '%1' to trash?</source>
         <translation>Voulez-vous vraiment déplacer '%1' vers la corbeille ?</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4876" />
+        <location filename="../src/ui/base_skin.cpp" line="5233" />
         <source>--- HEX DUMP (first %1 bytes of %2): %3 ---
 
 </source>
@@ -3758,59 +3758,59 @@ Procéder au découpage dans le dossier audio ?</translation>
 </translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4916" />
+        <location filename="../src/ui/base_skin.cpp" line="5273" />
         <source>Dev</source>
         <translation>Dev</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4919" />
+        <location filename="../src/ui/base_skin.cpp" line="5276" />
         <source>BubezView</source>
         <translation>BubezView</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2107" />
-        <location filename="../src/ui/base_skin.cpp" line="4253" />
-        <location filename="../src/ui/base_skin.cpp" line="4271" />
-        <location filename="../src/ui/base_skin.cpp" line="4289" />
+        <location filename="../src/ui/base_skin.cpp" line="2388" />
+        <location filename="../src/ui/base_skin.cpp" line="4610" />
+        <location filename="../src/ui/base_skin.cpp" line="4628" />
+        <location filename="../src/ui/base_skin.cpp" line="4646" />
         <source>Error</source>
         <translation>Erreur</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2107" />
+        <location filename="../src/ui/base_skin.cpp" line="2388" />
         <source>Unable to move file to trash.</source>
         <translation>Impossible de déplacer le fichier vers la corbeille.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2166" />
+        <location filename="../src/ui/base_skin.cpp" line="2447" />
         <source>Tesseract OCR</source>
         <translation>Tesseract OCR</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2268" />
-        <location filename="../src/ui/base_skin.cpp" line="2329" />
+        <location filename="../src/ui/base_skin.cpp" line="2549" />
+        <location filename="../src/ui/base_skin.cpp" line="2610" />
         <source>OCR Tesseract</source>
         <translation>OCR Tesseract</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2426" />
+        <location filename="../src/ui/base_skin.cpp" line="2707" />
         <source>No active image file to save.</source>
         <translation>Aucun fichier image actif à enregistrer.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2448" />
-        <location filename="../src/ui/base_skin.cpp" line="2473" />
-        <location filename="../src/ui/base_skin.cpp" line="2479" />
-        <location filename="../src/ui/base_skin.cpp" line="2702" />
+        <location filename="../src/ui/base_skin.cpp" line="2729" />
+        <location filename="../src/ui/base_skin.cpp" line="2754" />
+        <location filename="../src/ui/base_skin.cpp" line="2760" />
+        <location filename="../src/ui/base_skin.cpp" line="2983" />
         <source>Save</source>
         <translation>Enregistrer</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2448" />
+        <location filename="../src/ui/base_skin.cpp" line="2729" />
         <source>Image modifications saved successfully!</source>
         <translation>Modifications de l'image enregistrées avec succès !</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2455" />
+        <location filename="../src/ui/base_skin.cpp" line="2736" />
         <source>Failed to save image changes to:
 %1
 
@@ -3821,360 +3821,360 @@ Please check write permissions or disk space.</source>
 Veuillez vérifier les droits d'écriture ou l'espace disque.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2479" />
+        <location filename="../src/ui/base_skin.cpp" line="2760" />
         <source>PDF modifications saved successfully!</source>
         <translation>Modifications du PDF enregistrées avec succès !</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2426" />
-        <location filename="../src/ui/base_skin.cpp" line="2455" />
-        <location filename="../src/ui/base_skin.cpp" line="2475" />
-        <location filename="../src/ui/base_skin.cpp" line="2481" />
-        <location filename="../src/ui/base_skin.cpp" line="2727" />
-        <location filename="../src/ui/base_skin.cpp" line="2733" />
-        <location filename="../src/ui/base_skin.cpp" line="2740" />
+        <location filename="../src/ui/base_skin.cpp" line="2707" />
+        <location filename="../src/ui/base_skin.cpp" line="2736" />
+        <location filename="../src/ui/base_skin.cpp" line="2756" />
+        <location filename="../src/ui/base_skin.cpp" line="2762" />
+        <location filename="../src/ui/base_skin.cpp" line="3008" />
+        <location filename="../src/ui/base_skin.cpp" line="3014" />
+        <location filename="../src/ui/base_skin.cpp" line="3021" />
         <source>Save Error</source>
         <translation>Erreur d'enregistrement</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2481" />
+        <location filename="../src/ui/base_skin.cpp" line="2762" />
         <source>Failed to save modifications to PDF.</source>
         <translation>Échec de l'enregistrement des modifications du PDF.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2504" />
-        <location filename="../src/ui/base_skin.cpp" line="2547" />
+        <location filename="../src/ui/base_skin.cpp" line="2785" />
+        <location filename="../src/ui/base_skin.cpp" line="2828" />
         <source>Save As</source>
         <translation>Enregistrer sous</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2514" />
-        <location filename="../src/ui/base_skin.cpp" line="2520" />
-        <location filename="../src/ui/base_skin.cpp" line="2526" />
-        <location filename="../src/ui/base_skin.cpp" line="2532" />
+        <location filename="../src/ui/base_skin.cpp" line="2795" />
+        <location filename="../src/ui/base_skin.cpp" line="2801" />
+        <location filename="../src/ui/base_skin.cpp" line="2807" />
+        <location filename="../src/ui/base_skin.cpp" line="2813" />
         <source>Save As Error</source>
         <translation>Erreur d'enregistrement sous</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="342" />
+        <location filename="../src/ui/base_skin.cpp" line="464" />
         <source>Open with another application...</source>
         <translation>Ouvrir avec une autre application...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="346" />
+        <location filename="../src/ui/base_skin.cpp" line="468" />
         <source>View Hex Dump</source>
         <translation>Afficher le dump hexadécimal</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1832" />
+        <location filename="../src/ui/base_skin.cpp" line="2113" />
         <source>Could not create destination folder:
 %1</source>
         <translation>Impossible de créer le dossier de destination :
 %1</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1838" />
+        <location filename="../src/ui/base_skin.cpp" line="2119" />
         <source>Exporting PDF pages (0 / %1)...</source>
         <translation>Exportation des pages PDF (0 / %1)...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1840" />
+        <location filename="../src/ui/base_skin.cpp" line="2121" />
         <source>Exporting Pages</source>
         <translation>Exportation des pages</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1899" />
-        <location filename="../src/ui/base_skin.cpp" line="1923" />
+        <location filename="../src/ui/base_skin.cpp" line="2180" />
+        <location filename="../src/ui/base_skin.cpp" line="2204" />
         <source>Exporting PDF pages (%1 / %2)...</source>
         <translation>Exportation des pages PDF (%1 / %2)...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1943" />
+        <location filename="../src/ui/base_skin.cpp" line="2224" />
         <source>Export Cancelled</source>
         <translation>Exportation annulée</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1944" />
+        <location filename="../src/ui/base_skin.cpp" line="2225" />
         <source>Export cancelled (%1 of %2 pages saved in:
 %3)</source>
         <translation>Exportation annulée (%1 sur %2 pages enregistrées dans :
 %3)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1950" />
+        <location filename="../src/ui/base_skin.cpp" line="2231" />
         <source>Exported %1 pages to folder:
 %2</source>
         <translation>%1 pages exportées dans le dossier :
 %2</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1952" />
+        <location filename="../src/ui/base_skin.cpp" line="2233" />
         <source>📂 Open Folder</source>
         <translation>📂 Ouvrir le dossier</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1960" />
+        <location filename="../src/ui/base_skin.cpp" line="2241" />
         <source>Failed to export PDF pages to:
 %1</source>
         <translation>Échec de l'exportation des pages PDF vers :
 %1</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2514" />
+        <location filename="../src/ui/base_skin.cpp" line="2795" />
         <source>Failed to save image to:
 %1</source>
         <translation>Échec de l'enregistrement de l'image vers :
 %1</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2526" />
+        <location filename="../src/ui/base_skin.cpp" line="2807" />
         <source>Failed to save PDF to:
 %1</source>
         <translation>Échec de l'enregistrement du PDF vers :
 %1</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2601" />
-        <location filename="../src/ui/base_skin.cpp" line="4442" />
+        <location filename="../src/ui/base_skin.cpp" line="2882" />
+        <location filename="../src/ui/base_skin.cpp" line="4799" />
         <source>Print Document</source>
         <translation>Imprimer le document</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2640" />
+        <location filename="../src/ui/base_skin.cpp" line="2921" />
         <source>All Supported Files (*.png *.jpg *.jpeg *.webp *.svg *.bmp *.gif *.ico *.tiff *.tif *.avif *.pdf *.epub *.docx *.odt *.ods *.xlsx *.xltx *.xlsm *.doc *.xls *.rtf *.txt *.md *.csv *.json *.xml *.py *.cpp *.h *.c *.js *.ts *.html *.css *.sh *.zip *.tar *.gz *.bz2 *.xz *.7z *.rar *.iso *.mp4 *.mkv *.avi *.webm *.mov *.mp3 *.ogg *.flac *.wav *.m4a);;All Files (*)</source>
         <translation>Tous les fichiers pris en charge (*.png *.jpg *.jpeg *.webp *.svg *.bmp *.gif *.ico *.tiff *.tif *.avif *.pdf *.epub *.docx *.odt *.ods *.xlsx *.xltx *.xlsm *.doc *.xls *.rtf *.txt *.md *.csv *.json *.xml *.py *.cpp *.h *.c *.js *.ts *.html *.css *.sh *.zip *.tar *.gz *.bz2 *.xz *.7z *.rar *.iso *.mp4 *.mkv *.avi *.webm *.mov *.mp3 *.ogg *.flac *.wav *.m4a);;Tous les fichiers (*)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2646" />
+        <location filename="../src/ui/base_skin.cpp" line="2927" />
         <source>Open File</source>
         <translation>Ouvrir un fichier</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2657" />
+        <location filename="../src/ui/base_skin.cpp" line="2938" />
         <source>Open Folder</source>
         <translation>Ouvrir un dossier</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2698" />
+        <location filename="../src/ui/base_skin.cpp" line="2979" />
         <source>Unsaved Changes</source>
         <translation>Modifications non enregistrées</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2700" />
+        <location filename="../src/ui/base_skin.cpp" line="2981" />
         <source>The document "%1" has unsaved changes.
 Do you want to save them before proceeding?</source>
         <translation>Le document "%1" contient des modifications non enregistrées.
 Voulez-vous les enregistrer avant de continuer ?</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2727" />
+        <location filename="../src/ui/base_skin.cpp" line="3008" />
         <source>Failed to save image changes.</source>
         <translation>Échec de l'enregistrement des modifications de l'image.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2740" />
+        <location filename="../src/ui/base_skin.cpp" line="3021" />
         <source>Failed to save PDF changes.</source>
         <translation>Échec de l'enregistrement des modifications du PDF.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="3170" />
+        <location filename="../src/ui/base_skin.cpp" line="3454" />
         <source>Page %1 of %2 • %3</source>
         <translation>Page %1 of %2 • %3</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="3174" />
+        <location filename="../src/ui/base_skin.cpp" line="3458" />
         <source>📦 %1 items • Uncompressed: %2 • Archive size: %3</source>
         <translation>📦 %1 éléments • Non compressé : %2 • Taille de l'archive : %3</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="3179" />
+        <location filename="../src/ui/base_skin.cpp" line="3463" />
         <source>Media • %1</source>
         <translation>Media • %1</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="3184" />
+        <location filename="../src/ui/base_skin.cpp" line="3468" />
         <source>Page %1 of %2 • %3 (LibreOffice HD)</source>
         <translation>Page %1 of %2 • %3 (LibreOffice HD)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="3188" />
+        <location filename="../src/ui/base_skin.cpp" line="3472" />
         <source>%1 estimated words • %2 (Fast C++ Viewer)</source>
         <translation>%1 mots estimés • %2 (Visionneuse C++ rapide)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="3193" />
+        <location filename="../src/ui/base_skin.cpp" line="3477" />
         <source>📁 %1 items • %2</source>
         <translation>📁 %1 items • %2</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="3588" />
+        <location filename="../src/ui/base_skin.cpp" line="3875" />
         <source>Rotated in view (read-only format)</source>
         <translation>Pivotée à l'affichage (format en lecture seule)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="3649" />
+        <location filename="../src/ui/base_skin.cpp" line="3936" />
         <source>Image rotated losslessly</source>
         <translation>Image pivotée sans perte</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4247" />
+        <location filename="../src/ui/base_skin.cpp" line="4604" />
         <source>Rename Item</source>
         <translation>Renommer l'élément</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4247" />
+        <location filename="../src/ui/base_skin.cpp" line="4604" />
         <source>New name:</source>
         <translation>Nouveau nom :</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4253" />
+        <location filename="../src/ui/base_skin.cpp" line="4610" />
         <source>Unable to rename item.</source>
         <translation>Impossible de renommer l'élément.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4265" />
+        <location filename="../src/ui/base_skin.cpp" line="4622" />
         <source>Delete Item</source>
         <translation>Supprimer l'élément</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4265" />
+        <location filename="../src/ui/base_skin.cpp" line="4622" />
         <source>Move '%1' to trash?</source>
         <translation>Déplacer '%1' vers la corbeille ?</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4271" />
+        <location filename="../src/ui/base_skin.cpp" line="4628" />
         <source>Unable to move item to trash.</source>
         <translation>Impossible de déplacer l'élément vers la corbeille.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4283" />
+        <location filename="../src/ui/base_skin.cpp" line="4640" />
         <source>New Folder</source>
         <translation>Nouveau dossier</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4283" />
+        <location filename="../src/ui/base_skin.cpp" line="4640" />
         <source>Folder name:</source>
         <translation>Nom du dossier :</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4289" />
+        <location filename="../src/ui/base_skin.cpp" line="4646" />
         <source>Unable to create folder.</source>
         <translation>Impossible de créer le dossier.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4371" />
+        <location filename="../src/ui/base_skin.cpp" line="4728" />
         <source>About BubezView</source>
         <translation>À propos de BubezView</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4378" />
+        <location filename="../src/ui/base_skin.cpp" line="4735" />
         <source>Native C++ / Qt6 Universal Viewer for Linux</source>
         <translation>Visionneuse universelle native C++ / Qt6 pour Linux</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4380" />
+        <location filename="../src/ui/base_skin.cpp" line="4737" />
         <source>Developed by &lt;b&gt;Davide (Bubez)&lt;/b&gt;.&lt;br&gt;Designed to be ultra-fast, responsive, and well integrated into the Linux desktop ecosystem.</source>
         <translation>Développé par &lt;b&gt;Davide (Bubez)&lt;/b&gt;.&lt;br&gt;Conçu pour être ultra-rapide, réactif et bien intégré à l'écosystème Linux.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4382" />
+        <location filename="../src/ui/base_skin.cpp" line="4739" />
         <source>Active engines and libraries:</source>
         <translation>Moteurs et bibliothèques actifs :</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4383" />
+        <location filename="../src/ui/base_skin.cpp" line="4740" />
         <source>Core, Widgets, Network, PrintSupport</source>
         <translation>Core, Widgets, Network, PrintSupport</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4384" />
+        <location filename="../src/ui/base_skin.cpp" line="4741" />
         <source>Ultra-HD PDF vector rendering</source>
         <translation>Rendu vectoriel PDF Ultra-HD</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4385" />
+        <location filename="../src/ui/base_skin.cpp" line="4742" />
         <source>ZIP, 7Z, TAR, RAR, ISO archive manager</source>
         <translation>Gestionnaire d'archives ZIP, 7Z, TAR, RAR, ISO</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4386" />
+        <location filename="../src/ui/base_skin.cpp" line="4743" />
         <source>Office document processing and conversion</source>
         <translation>Traitement et conversion de documents Office</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4388" />
+        <location filename="../src/ui/base_skin.cpp" line="4745" />
         <source>Instant Wi-Fi / local network sharing</source>
         <translation>Partage instantané Wi-Fi / réseau local</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4389" />
+        <location filename="../src/ui/base_skin.cpp" line="4746" />
         <source>© 2026 Davide / Bubez — Released under Open Source license.</source>
         <translation>© 2026 Davide / Bubez — Distribué sous licence Open Source.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4398" />
+        <location filename="../src/ui/base_skin.cpp" line="4755" />
         <source>Keyboard Shortcuts — BubezView</source>
         <translation>Raccourcis clavier — BubezView</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4482" />
+        <location filename="../src/ui/base_skin.cpp" line="4839" />
         <source>Action</source>
         <translation>Action</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4482" />
+        <location filename="../src/ui/base_skin.cpp" line="4839" />
         <source>Shortcut</source>
         <translation>Raccourci</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1953" />
-        <location filename="../src/ui/base_skin.cpp" line="4518" />
+        <location filename="../src/ui/base_skin.cpp" line="2234" />
+        <location filename="../src/ui/base_skin.cpp" line="4875" />
         <source>Close</source>
         <translation>Fermer</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4546" />
+        <location filename="../src/ui/base_skin.cpp" line="4903" />
         <source>Installed version: &lt;b&gt;v%1 (Native C++)&lt;/b&gt;</source>
         <translation>Version installée : &lt;b&gt;v%1 (C++ natif)&lt;/b&gt;</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4555" />
+        <location filename="../src/ui/base_skin.cpp" line="4912" />
         <source>Could not check for updates: %1</source>
         <translation>Impossible de vérifier les mises à jour : %1</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4679" />
+        <location filename="../src/ui/base_skin.cpp" line="5036" />
         <source>Open</source>
         <translation>Ouvrir</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4707" />
+        <location filename="../src/ui/base_skin.cpp" line="5064" />
         <source>Share with Application...</source>
         <translation>Partager avec une application...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4773" />
+        <location filename="../src/ui/base_skin.cpp" line="5130" />
         <source>Organize PDF Pages...</source>
         <translation>Organiser les pages PDF...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4776" />
+        <location filename="../src/ui/base_skin.cpp" line="5133" />
         <source>Repair PDF...</source>
         <translation>Réparer le PDF...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4781" />
+        <location filename="../src/ui/base_skin.cpp" line="5138" />
         <source>Extract Images from PDF...</source>
         <translation>Extraire les images du PDF...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4544" />
-        <location filename="../src/ui/base_skin.cpp" line="4554" />
+        <location filename="../src/ui/base_skin.cpp" line="4901" />
+        <location filename="../src/ui/base_skin.cpp" line="4911" />
         <source>Check for Updates</source>
         <translation>Vérifier les mises à jour</translation>
     </message>
     <message numerus="yes">
-        <location filename="../src/ui/base_skin.cpp" line="431" />
+        <location filename="../src/ui/base_skin.cpp" line="553" />
         <source>Replaced %n occurrence(s)</source>
         <translation>
             <numerusform>%n occurrence remplacée</numerusform>
@@ -4182,696 +4182,696 @@ Voulez-vous les enregistrer avant de continuer ?</translation>
         </translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1193" />
+        <location filename="../src/ui/base_skin.cpp" line="1341" />
         <source>Corrupted PDF Detected</source>
         <translation>PDF corrompu détecté</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1194" />
+        <location filename="../src/ui/base_skin.cpp" line="1342" />
         <source>&lt;p&gt;Failed to open &lt;b&gt;%1&lt;/b&gt;.&lt;/p&gt;&lt;p&gt;The document structure appears damaged or incomplete.&lt;/p&gt;&lt;p&gt;Would you like to repair it using QPDF?&lt;/p&gt;</source>
         <translation>&lt;p&gt;Impossible d'ouvrir &lt;b&gt;%1&lt;/b&gt;.&lt;/p&gt;&lt;p&gt;La structure du document semble endommagée ou incomplète.&lt;/p&gt;&lt;p&gt;Voulez-vous tenter de le réparer avec QPDF ?&lt;/p&gt;</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1722" />
+        <location filename="../src/ui/base_skin.cpp" line="2003" />
         <source>In-document text search is available for Text, PDF, and Archive documents.</source>
         <translation>La recherche de texte dans le document est disponible pour les documents Texte, PDF et Archives.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2174" />
+        <location filename="../src/ui/base_skin.cpp" line="2455" />
         <source>Downloading OCR language model for '%1' from repository...</source>
         <translation>Téléchargement du modèle linguistique OCR pour '%1' depuis le dépôt...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1839" />
-        <location filename="../src/ui/base_skin.cpp" line="2175" />
-        <location filename="../src/ui/base_skin.cpp" line="2187" />
-        <location filename="../src/ui/base_skin.cpp" line="2704" />
+        <location filename="../src/ui/base_skin.cpp" line="2120" />
+        <location filename="../src/ui/base_skin.cpp" line="2456" />
+        <location filename="../src/ui/base_skin.cpp" line="2468" />
+        <location filename="../src/ui/base_skin.cpp" line="2985" />
         <source>Cancel</source>
         <translation>Annuler</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2187" />
+        <location filename="../src/ui/base_skin.cpp" line="2468" />
         <source>Downloading English OCR model (eng)...</source>
         <translation>Téléchargement du modèle OCR anglais (eng)...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2230" />
-        <location filename="../src/ui/base_skin.cpp" line="2257" />
+        <location filename="../src/ui/base_skin.cpp" line="2511" />
+        <location filename="../src/ui/base_skin.cpp" line="2538" />
         <source>OCR</source>
         <translation>OCR</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2230" />
+        <location filename="../src/ui/base_skin.cpp" line="2511" />
         <source>Unable to render PDF page for OCR.</source>
         <translation>Impossible de rendre la page PDF pour l'OCR.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2257" />
+        <location filename="../src/ui/base_skin.cpp" line="2538" />
         <source>Unable to prepare input image for OCR.</source>
         <translation>Impossible de préparer l'image d'entrée pour l'OCR.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2269" />
+        <location filename="../src/ui/base_skin.cpp" line="2550" />
         <source>Tesseract encountered an error:&lt;br&gt;&lt;code&gt;%1&lt;/code&gt;</source>
         <translation>Tesseract a rencontré une erreur :&lt;br&gt;&lt;code&gt;%1&lt;/code&gt;</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2473" />
+        <location filename="../src/ui/base_skin.cpp" line="2754" />
         <source>Text file saved successfully!</source>
         <translation>Fichier texte enregistré avec succès !</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2475" />
+        <location filename="../src/ui/base_skin.cpp" line="2756" />
         <source>Failed to save changes to text file.</source>
         <translation>Échec de l'enregistrement des modifications du fichier texte.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2520" />
+        <location filename="../src/ui/base_skin.cpp" line="2801" />
         <source>Failed to save text file to:
 %1</source>
         <translation>Échec de l'enregistrement du fichier texte vers :
 %1</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2532" />
+        <location filename="../src/ui/base_skin.cpp" line="2813" />
         <source>Failed to copy file to:
 %1</source>
         <translation>Échec de la copie du fichier vers :
 %1</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2547" />
+        <location filename="../src/ui/base_skin.cpp" line="2828" />
         <source>File saved successfully to:
 %1</source>
         <translation>Fichier enregistré avec succès vers :
 %1</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2560" />
+        <location filename="../src/ui/base_skin.cpp" line="2841" />
         <source>Save Current Page as PDF</source>
         <translation>Enregistrer la page actuelle en PDF</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2560" />
+        <location filename="../src/ui/base_skin.cpp" line="2841" />
         <source>PDF Document (*.pdf)</source>
         <translation>Document PDF (*.pdf)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2569" />
-        <location filename="../src/ui/base_skin.cpp" line="2590" />
+        <location filename="../src/ui/base_skin.cpp" line="2850" />
+        <location filename="../src/ui/base_skin.cpp" line="2871" />
         <source>Page Saved</source>
         <translation>Page enregistrée</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2569" />
-        <location filename="../src/ui/base_skin.cpp" line="2590" />
+        <location filename="../src/ui/base_skin.cpp" line="2850" />
+        <location filename="../src/ui/base_skin.cpp" line="2871" />
         <source>Current page successfully saved to:
 %1</source>
         <translation>Page actuelle enregistrée avec succès vers :
 %1</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2571" />
-        <location filename="../src/ui/base_skin.cpp" line="2592" />
+        <location filename="../src/ui/base_skin.cpp" line="2852" />
+        <location filename="../src/ui/base_skin.cpp" line="2873" />
         <source>Error Saving Page</source>
         <translation>Erreur lors de l'enregistrement de la page</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2571" />
+        <location filename="../src/ui/base_skin.cpp" line="2852" />
         <source>Failed to save current page as PDF:
 %1</source>
         <translation>Échec de l'enregistrement de la page actuelle en PDF :
 %1</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2583" />
+        <location filename="../src/ui/base_skin.cpp" line="2864" />
         <source>PNG Image (*.png);;JPEG Image (*.jpg *.jpeg);;WebP Image (*.webp);;All Files (*)</source>
         <translation>Image PNG (*.png);;Image JPEG (*.jpg *.jpeg);;Image WebP (*.webp);;Tous les fichiers (*)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2585" />
+        <location filename="../src/ui/base_skin.cpp" line="2866" />
         <source>Save Current Page as Image</source>
         <translation>Enregistrer la page actuelle en image</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2592" />
+        <location filename="../src/ui/base_skin.cpp" line="2873" />
         <source>Failed to save current page as image.</source>
         <translation>Échec de l'enregistrement de la page actuelle en image.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4761" />
-        <location filename="../src/ui/base_skin.cpp" line="4767" />
-        <location filename="../src/ui/base_skin.cpp" line="4790" />
+        <location filename="../src/ui/base_skin.cpp" line="5118" />
+        <location filename="../src/ui/base_skin.cpp" line="5124" />
+        <location filename="../src/ui/base_skin.cpp" line="5147" />
         <source>Save As...</source>
         <translation>Enregistrer sous...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2703" />
+        <location filename="../src/ui/base_skin.cpp" line="2984" />
         <source>Don't Save</source>
         <translation>Ne pas enregistrer</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2733" />
+        <location filename="../src/ui/base_skin.cpp" line="3014" />
         <source>Failed to save text file changes.</source>
         <translation>Échec de l'enregistrement des modifications du fichier texte.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4298" />
+        <location filename="../src/ui/base_skin.cpp" line="4655" />
         <source>Create Archive</source>
         <translation>Créer une archive</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4299" />
+        <location filename="../src/ui/base_skin.cpp" line="4656" />
         <source>The Archive Engine plugin (libarchive) is not currently active.</source>
         <translation>Le greffon du moteur d'archives (libarchive) n'est pas actif actuellement.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4387" />
+        <location filename="../src/ui/base_skin.cpp" line="4744" />
         <source>Studio audio and hardware GPU video playback</source>
         <translation>Audio studio et lecture vidéo GPU matérielle</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4404" />
-        <location filename="../src/ui/base_skin.cpp" line="4478" />
+        <location filename="../src/ui/base_skin.cpp" line="4761" />
+        <location filename="../src/ui/base_skin.cpp" line="4835" />
         <source>Keyboard Shortcuts Guide</source>
         <translation>Guide des raccourcis clavier</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4409" />
+        <location filename="../src/ui/base_skin.cpp" line="4766" />
         <source>Search shortcut or action...</source>
         <translation>Rechercher un raccourci ou une action...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4416" />
-        <location filename="../src/ui/base_skin.cpp" line="4417" />
-        <location filename="../src/ui/base_skin.cpp" line="4418" />
-        <location filename="../src/ui/base_skin.cpp" line="4419" />
-        <location filename="../src/ui/base_skin.cpp" line="4420" />
+        <location filename="../src/ui/base_skin.cpp" line="4773" />
+        <location filename="../src/ui/base_skin.cpp" line="4774" />
+        <location filename="../src/ui/base_skin.cpp" line="4775" />
+        <location filename="../src/ui/base_skin.cpp" line="4776" />
+        <location filename="../src/ui/base_skin.cpp" line="4777" />
         <source>Navigation</source>
         <translation>Navigation</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4416" />
+        <location filename="../src/ui/base_skin.cpp" line="4773" />
         <source>Previous File</source>
         <translation>Fichier précédent</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4416" />
+        <location filename="../src/ui/base_skin.cpp" line="4773" />
         <source>Left / Backspace</source>
         <translation>Gauche / Retour arrière</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4417" />
+        <location filename="../src/ui/base_skin.cpp" line="4774" />
         <source>Next File</source>
         <translation>Fichier suivant</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4417" />
+        <location filename="../src/ui/base_skin.cpp" line="4774" />
         <source>Right / Space</source>
         <translation>Droite / Espace</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4418" />
+        <location filename="../src/ui/base_skin.cpp" line="4775" />
         <source>Previous Page (PDF)</source>
         <translation>Page précédente (PDF)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4418" />
+        <location filename="../src/ui/base_skin.cpp" line="4775" />
         <source>Page Up (or Wheel Up at top)</source>
         <translation>Page précédente (ou molette haut en haut de page)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4419" />
+        <location filename="../src/ui/base_skin.cpp" line="4776" />
         <source>Next Page (PDF)</source>
         <translation>Page suivante (PDF)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4419" />
+        <location filename="../src/ui/base_skin.cpp" line="4776" />
         <source>Page Down (or Wheel Down at bottom)</source>
         <translation>Page suivante (ou molette bas en bas de page)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4420" />
+        <location filename="../src/ui/base_skin.cpp" line="4777" />
         <source>Folder Gallery View</source>
         <translation>Vue galerie du dossier</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4423" />
-        <location filename="../src/ui/base_skin.cpp" line="4424" />
-        <location filename="../src/ui/base_skin.cpp" line="4425" />
-        <location filename="../src/ui/base_skin.cpp" line="4426" />
-        <location filename="../src/ui/base_skin.cpp" line="4427" />
-        <location filename="../src/ui/base_skin.cpp" line="4428" />
-        <location filename="../src/ui/base_skin.cpp" line="4429" />
-        <location filename="../src/ui/base_skin.cpp" line="4430" />
-        <location filename="../src/ui/base_skin.cpp" line="4431" />
-        <location filename="../src/ui/base_skin.cpp" line="4432" />
-        <location filename="../src/ui/base_skin.cpp" line="4433" />
+        <location filename="../src/ui/base_skin.cpp" line="4780" />
+        <location filename="../src/ui/base_skin.cpp" line="4781" />
+        <location filename="../src/ui/base_skin.cpp" line="4782" />
+        <location filename="../src/ui/base_skin.cpp" line="4783" />
+        <location filename="../src/ui/base_skin.cpp" line="4784" />
+        <location filename="../src/ui/base_skin.cpp" line="4785" />
+        <location filename="../src/ui/base_skin.cpp" line="4786" />
+        <location filename="../src/ui/base_skin.cpp" line="4787" />
+        <location filename="../src/ui/base_skin.cpp" line="4788" />
+        <location filename="../src/ui/base_skin.cpp" line="4789" />
+        <location filename="../src/ui/base_skin.cpp" line="4790" />
         <source>View</source>
         <translation>Affichage</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4423" />
+        <location filename="../src/ui/base_skin.cpp" line="4780" />
         <source>Toggle Fullscreen</source>
         <translation>Basculer en plein écran</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4424" />
+        <location filename="../src/ui/base_skin.cpp" line="4781" />
         <source>Photo Slideshow</source>
         <translation>Diaporama photo</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4425" />
+        <location filename="../src/ui/base_skin.cpp" line="4782" />
         <source>Zoom In</source>
         <translation>Zoom avant</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4425" />
+        <location filename="../src/ui/base_skin.cpp" line="4782" />
         <source>Ctrl++ (or Ctrl+Wheel Up)</source>
         <translation>Ctrl++ (ou Ctrl+Molette haut)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4426" />
+        <location filename="../src/ui/base_skin.cpp" line="4783" />
         <source>Zoom Out</source>
         <translation>Zoom arrière</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4426" />
+        <location filename="../src/ui/base_skin.cpp" line="4783" />
         <source>Ctrl+- (or Ctrl+Wheel Down)</source>
         <translation>Ctrl+- (ou Ctrl+Molette bas)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4427" />
+        <location filename="../src/ui/base_skin.cpp" line="4784" />
         <source>Zoom 100% (Original Size)</source>
         <translation>Zoom 100% (taille d'origine)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4429" />
+        <location filename="../src/ui/base_skin.cpp" line="4786" />
         <source>Thumbnail Strip (Filmstrip)</source>
         <translation>Bandeau de miniatures (pellicule)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4430" />
+        <location filename="../src/ui/base_skin.cpp" line="4787" />
         <source>Document Outline (TOC)</source>
         <translation>Plan du document (sommaire)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4432" />
+        <location filename="../src/ui/base_skin.cpp" line="4789" />
         <source>Show / Hide Menu Bar</source>
         <translation>Afficher / masquer la barre de menus</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4433" />
+        <location filename="../src/ui/base_skin.cpp" line="4790" />
         <source>Show / Hide Toolbar</source>
         <translation>Afficher / masquer la barre d'outils</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4436" />
-        <location filename="../src/ui/base_skin.cpp" line="4437" />
-        <location filename="../src/ui/base_skin.cpp" line="4438" />
-        <location filename="../src/ui/base_skin.cpp" line="4439" />
-        <location filename="../src/ui/base_skin.cpp" line="4440" />
-        <location filename="../src/ui/base_skin.cpp" line="4441" />
-        <location filename="../src/ui/base_skin.cpp" line="4442" />
-        <location filename="../src/ui/base_skin.cpp" line="4443" />
-        <location filename="../src/ui/base_skin.cpp" line="4444" />
-        <location filename="../src/ui/base_skin.cpp" line="4445" />
-        <location filename="../src/ui/base_skin.cpp" line="4446" />
-        <location filename="../src/ui/base_skin.cpp" line="4447" />
-        <location filename="../src/ui/base_skin.cpp" line="4448" />
-        <location filename="../src/ui/base_skin.cpp" line="4449" />
-        <location filename="../src/ui/base_skin.cpp" line="4450" />
+        <location filename="../src/ui/base_skin.cpp" line="4793" />
+        <location filename="../src/ui/base_skin.cpp" line="4794" />
+        <location filename="../src/ui/base_skin.cpp" line="4795" />
+        <location filename="../src/ui/base_skin.cpp" line="4796" />
+        <location filename="../src/ui/base_skin.cpp" line="4797" />
+        <location filename="../src/ui/base_skin.cpp" line="4798" />
+        <location filename="../src/ui/base_skin.cpp" line="4799" />
+        <location filename="../src/ui/base_skin.cpp" line="4800" />
+        <location filename="../src/ui/base_skin.cpp" line="4801" />
+        <location filename="../src/ui/base_skin.cpp" line="4802" />
+        <location filename="../src/ui/base_skin.cpp" line="4803" />
+        <location filename="../src/ui/base_skin.cpp" line="4804" />
+        <location filename="../src/ui/base_skin.cpp" line="4805" />
+        <location filename="../src/ui/base_skin.cpp" line="4806" />
+        <location filename="../src/ui/base_skin.cpp" line="4807" />
         <source>File</source>
         <translation>Fichier</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4436" />
+        <location filename="../src/ui/base_skin.cpp" line="4793" />
         <source>Open File...</source>
         <translation>Ouvrir un fichier...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4437" />
+        <location filename="../src/ui/base_skin.cpp" line="4794" />
         <source>Open Folder...</source>
         <translation>Ouvrir un dossier...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4438" />
+        <location filename="../src/ui/base_skin.cpp" line="4795" />
         <source>Open with Default Application</source>
         <translation>Ouvrir avec l'application par défaut</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4439" />
+        <location filename="../src/ui/base_skin.cpp" line="4796" />
         <source>Save Changes</source>
         <translation>Enregistrer les modifications</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4440" />
+        <location filename="../src/ui/base_skin.cpp" line="4797" />
         <source>Save Copy As...</source>
         <translation>Enregistrer une copie sous...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4441" />
+        <location filename="../src/ui/base_skin.cpp" line="4798" />
         <source>Export As...</source>
         <translation>Exporter sous...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4443" />
+        <location filename="../src/ui/base_skin.cpp" line="4800" />
         <source>Copy Content / Text</source>
         <translation>Copier le contenu / texte</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4444" />
-        <location filename="../src/ui/base_skin.cpp" line="4700" />
+        <location filename="../src/ui/base_skin.cpp" line="4801" />
+        <location filename="../src/ui/base_skin.cpp" line="5057" />
         <source>Copy File Path</source>
         <translation>Copier le chemin du fichier</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1705" />
+        <location filename="../src/ui/base_skin.cpp" line="1986" />
         <source>Text Lines:</source>
         <translation>Lignes de texte :</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="1949" />
-        <location filename="../src/ui/base_skin.cpp" line="2042" />
+        <location filename="../src/ui/base_skin.cpp" line="2230" />
+        <location filename="../src/ui/base_skin.cpp" line="2323" />
         <source>Export Successful</source>
         <translation>Exportation réussie</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2046" />
+        <location filename="../src/ui/base_skin.cpp" line="2327" />
         <source>Failed to export file to:
 %1</source>
         <translation>Échec de l'exportation du fichier vers :
 %1</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2330" />
+        <location filename="../src/ui/base_skin.cpp" line="2611" />
         <source>Tesseract encountered an error on snippet:&lt;br&gt;&lt;code&gt;%1&lt;/code&gt;</source>
         <translation>Tesseract a rencontré une erreur sur l'extrait :&lt;br&gt;&lt;code&gt;%1&lt;/code&gt;</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2338" />
+        <location filename="../src/ui/base_skin.cpp" line="2619" />
         <source>✓ OCR Text copied to clipboard (%1 words)</source>
         <translation>✓ Texte OCR copié dans le presse-papiers (%1 mots)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2341" />
+        <location filename="../src/ui/base_skin.cpp" line="2622" />
         <source> (Area)</source>
         <translation> (Zone)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="2450" />
+        <location filename="../src/ui/base_skin.cpp" line="2731" />
         <source>Image rotated and saved</source>
         <translation>Image pivotée et enregistrée</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4377" />
+        <location filename="../src/ui/base_skin.cpp" line="4734" />
         <source>Dev Build</source>
         <translation>Version de développement</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4445" />
+        <location filename="../src/ui/base_skin.cpp" line="4802" />
         <source>Cut Text</source>
         <translation>Couper le texte</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4446" />
+        <location filename="../src/ui/base_skin.cpp" line="4803" />
         <source>Paste Text</source>
         <translation>Coller le texte</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4448" />
+        <location filename="../src/ui/base_skin.cpp" line="4805" />
         <source>Rename Item (Folder)</source>
         <translation>Renommer l'élément (dossier)</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4449" />
+        <location filename="../src/ui/base_skin.cpp" line="4806" />
         <source>Create New Folder</source>
         <translation>Créer un nouveau dossier</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4450" />
+        <location filename="../src/ui/base_skin.cpp" line="4807" />
         <source>Exit Application</source>
         <translation>Quitter l'application</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4453" />
-        <location filename="../src/ui/base_skin.cpp" line="4454" />
-        <location filename="../src/ui/base_skin.cpp" line="4455" />
-        <location filename="../src/ui/base_skin.cpp" line="4456" />
+        <location filename="../src/ui/base_skin.cpp" line="4810" />
+        <location filename="../src/ui/base_skin.cpp" line="4811" />
+        <location filename="../src/ui/base_skin.cpp" line="4812" />
+        <location filename="../src/ui/base_skin.cpp" line="4813" />
         <source>Transform</source>
         <translation>Transformer</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4453" />
+        <location filename="../src/ui/base_skin.cpp" line="4810" />
         <source>Rotate 90° Clockwise</source>
         <translation>Pivoter à 90° dans le sens horaire</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4454" />
+        <location filename="../src/ui/base_skin.cpp" line="4811" />
         <source>Rotate 90° Counterclockwise</source>
         <translation>Pivoter à 90° dans le sens antihoraire</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4456" />
+        <location filename="../src/ui/base_skin.cpp" line="4813" />
         <source>Flip Vertically</source>
         <translation>Retourner verticalement</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4459" />
-        <location filename="../src/ui/base_skin.cpp" line="4460" />
-        <location filename="../src/ui/base_skin.cpp" line="4461" />
-        <location filename="../src/ui/base_skin.cpp" line="4462" />
-        <location filename="../src/ui/base_skin.cpp" line="4463" />
+        <location filename="../src/ui/base_skin.cpp" line="4816" />
+        <location filename="../src/ui/base_skin.cpp" line="4817" />
+        <location filename="../src/ui/base_skin.cpp" line="4818" />
+        <location filename="../src/ui/base_skin.cpp" line="4819" />
+        <location filename="../src/ui/base_skin.cpp" line="4820" />
         <source>Tools</source>
         <translation>Outils</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4460" />
+        <location filename="../src/ui/base_skin.cpp" line="4817" />
         <source>Undo</source>
         <translation>Annuler</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4461" />
+        <location filename="../src/ui/base_skin.cpp" line="4818" />
         <source>Redo</source>
         <translation>Rétablir</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4462" />
+        <location filename="../src/ui/base_skin.cpp" line="4819" />
         <source>Trim Audio Clip</source>
         <translation>Découper le clip audio</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4463" />
+        <location filename="../src/ui/base_skin.cpp" line="4820" />
         <source>Play / Pause Media</source>
         <translation>Lecture / Pause média</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4463" />
+        <location filename="../src/ui/base_skin.cpp" line="4820" />
         <source>Space</source>
         <translation>Espace</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4466" />
-        <location filename="../src/ui/base_skin.cpp" line="4467" />
-        <location filename="../src/ui/base_skin.cpp" line="4468" />
-        <location filename="../src/ui/base_skin.cpp" line="4469" />
-        <location filename="../src/ui/base_skin.cpp" line="4470" />
+        <location filename="../src/ui/base_skin.cpp" line="4823" />
+        <location filename="../src/ui/base_skin.cpp" line="4824" />
+        <location filename="../src/ui/base_skin.cpp" line="4825" />
+        <location filename="../src/ui/base_skin.cpp" line="4826" />
+        <location filename="../src/ui/base_skin.cpp" line="4827" />
         <source>Text</source>
         <translation>Texte</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4466" />
+        <location filename="../src/ui/base_skin.cpp" line="4823" />
         <source>Toggle Text Editing</source>
         <translation>Basculer l'édition de texte</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4467" />
+        <location filename="../src/ui/base_skin.cpp" line="4824" />
         <source>Find and Replace</source>
         <translation>Rechercher et remplacer</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4468" />
+        <location filename="../src/ui/base_skin.cpp" line="4825" />
         <source>Toggle Word Wrap</source>
         <translation>Basculer le retour à la ligne</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4469" />
+        <location filename="../src/ui/base_skin.cpp" line="4826" />
         <source>Toggle Line Numbers</source>
         <translation>Basculer les numéros de ligne</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4470" />
+        <location filename="../src/ui/base_skin.cpp" line="4827" />
         <source>Toggle Syntax Highlighting</source>
         <translation>Basculer la coloration syntaxique</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4473" />
-        <location filename="../src/ui/base_skin.cpp" line="4474" />
-        <location filename="../src/ui/base_skin.cpp" line="4475" />
-        <location filename="../src/ui/base_skin.cpp" line="4476" />
+        <location filename="../src/ui/base_skin.cpp" line="4830" />
+        <location filename="../src/ui/base_skin.cpp" line="4831" />
+        <location filename="../src/ui/base_skin.cpp" line="4832" />
+        <location filename="../src/ui/base_skin.cpp" line="4833" />
         <source>PDF</source>
         <translation>PDF</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4473" />
+        <location filename="../src/ui/base_skin.cpp" line="4830" />
         <source>PDF Tools Hub</source>
         <translation>Centre d'outils PDF</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4474" />
+        <location filename="../src/ui/base_skin.cpp" line="4831" />
         <source>Text Highlighter</source>
         <translation>Surligneur de texte</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4475" />
+        <location filename="../src/ui/base_skin.cpp" line="4832" />
         <source>Insert Blank Page</source>
         <translation>Insérer une page vierge</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4476" />
+        <location filename="../src/ui/base_skin.cpp" line="4833" />
         <source>Snapshot / Area Select</source>
         <translation>Capture / Sélection de zone</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4478" />
+        <location filename="../src/ui/base_skin.cpp" line="4835" />
         <source>Help</source>
         <translation>Aide</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4482" />
+        <location filename="../src/ui/base_skin.cpp" line="4839" />
         <source>Category</source>
         <translation>Catégorie</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4545" />
+        <location filename="../src/ui/base_skin.cpp" line="4902" />
         <source>✅ BubezView is up to date!</source>
         <translation>✅ BubezView est à jour !</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4547" />
+        <location filename="../src/ui/base_skin.cpp" line="4904" />
         <source>There are no updates available at this time.</source>
         <translation>Aucune mise à jour n'est disponible pour le moment.</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4687" />
+        <location filename="../src/ui/base_skin.cpp" line="5044" />
         <source>Copy</source>
         <translation>Copier</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4718" />
+        <location filename="../src/ui/base_skin.cpp" line="5075" />
         <source>Other Application...</source>
         <translation>Autre application...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4699" />
+        <location filename="../src/ui/base_skin.cpp" line="5056" />
         <source>Share</source>
         <translation>Partager</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4740" />
+        <location filename="../src/ui/base_skin.cpp" line="5097" />
         <source>Compress / Create Archive...</source>
         <translation>Compresser / Créer une archive...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4744" />
+        <location filename="../src/ui/base_skin.cpp" line="5101" />
         <source>Show Folders</source>
         <translation>Afficher les dossiers</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4756" />
+        <location filename="../src/ui/base_skin.cpp" line="5113" />
         <source>Rotate 90° Right</source>
         <translation>Pivoter de 90° à droite</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4757" />
+        <location filename="../src/ui/base_skin.cpp" line="5114" />
         <source>Rotate 90° Left</source>
         <translation>Pivoter de 90° à gauche</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4762" />
+        <location filename="../src/ui/base_skin.cpp" line="5119" />
         <source>Convert / Export in Other Formats...</source>
         <translation>Convertir / Exporter dans d'autres formats...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4768" />
-        <location filename="../src/ui/base_skin.cpp" line="4791" />
+        <location filename="../src/ui/base_skin.cpp" line="5125" />
+        <location filename="../src/ui/base_skin.cpp" line="5148" />
         <source>Export in Other Formats...</source>
         <translation>Exporter dans d'autres formats...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4843" />
+        <location filename="../src/ui/base_skin.cpp" line="5200" />
         <source>MIME Type</source>
         <translation>Type MIME</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4843" />
+        <location filename="../src/ui/base_skin.cpp" line="5200" />
         <source>Unknown</source>
         <translation>Inconnu</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4844" />
+        <location filename="../src/ui/base_skin.cpp" line="5201" />
         <source>Size</source>
         <translation>Taille</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4845" />
+        <location filename="../src/ui/base_skin.cpp" line="5202" />
         <source>Last modified</source>
         <translation>Dernière modification</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4846" />
+        <location filename="../src/ui/base_skin.cpp" line="5203" />
         <source>Permissions</source>
         <translation>Permissions</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4850" />
+        <location filename="../src/ui/base_skin.cpp" line="5207" />
         <source>Path</source>
         <translation>Chemin</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4455" />
-        <location filename="../src/ui/base_skin.cpp" line="4758" />
+        <location filename="../src/ui/base_skin.cpp" line="4812" />
+        <location filename="../src/ui/base_skin.cpp" line="5115" />
         <source>Flip Horizontally</source>
         <translation>Retourner horizontalement</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="3162" />
+        <location filename="../src/ui/base_skin.cpp" line="3446" />
         <source>%1 lines • %2 words • %3 characters • %4</source>
         <translation>%1 lignes • %2 mots • %3 caractères • %4</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4428" />
+        <location filename="../src/ui/base_skin.cpp" line="4785" />
         <source>Fit to Window</source>
         <translation>Ajuster à la fenêtre</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4789" />
+        <location filename="../src/ui/base_skin.cpp" line="5146" />
         <source>Find in Document...</source>
         <translation>Rechercher dans le document...</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4796" />
+        <location filename="../src/ui/base_skin.cpp" line="5153" />
         <source>Play / Pause</source>
         <translation>Lecture / Pause</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4799" />
+        <location filename="../src/ui/base_skin.cpp" line="5156" />
         <source>Stop</source>
         <translation>Arrêter</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4808" />
+        <location filename="../src/ui/base_skin.cpp" line="5165" />
         <source>Thumbnail Strip</source>
         <translation>Bandeau de miniatures</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4447" />
-        <location filename="../src/ui/base_skin.cpp" line="4815" />
+        <location filename="../src/ui/base_skin.cpp" line="4804" />
+        <location filename="../src/ui/base_skin.cpp" line="5172" />
         <source>Move to Trash</source>
         <translation>Déplacer vers la corbeille</translation>
     </message>
     <message>
-        <location filename="../src/ui/base_skin.cpp" line="4816" />
+        <location filename="../src/ui/base_skin.cpp" line="5173" />
         <source>File Properties &amp; Metadata...</source>
         <translation>Propriétés et métadonnées du fichier...</translation>
     </message>
@@ -4948,7 +4948,7 @@ Voulez-vous les enregistrer avant de continuer ?</translation>
     </message>
     <message>
         <location filename="../src/ui/extensions/build_console_dialog.cpp" line="132" />
-        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="334" />
+        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="335" />
         <source>Close</source>
         <translation>Fermer</translation>
     </message>
@@ -5003,6 +5003,11 @@ Utilisez Vérifier les mises à jour pour télécharger les nouvelles versions A
     </message>
     <message>
         <location filename="../src/ui/extensions/build_console_dialog.cpp" line="317" />
+        <source>BubezView &amp; plugins</source>
+        <translation>BubezView et greffons</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="318" />
         <source>
 &gt;&gt;&gt; Component build completed. Starting next component: %1...
 </source>
@@ -5011,51 +5016,51 @@ Utilisez Vérifier les mises à jour pour télécharger les nouvelles versions A
 </translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="324" />
+        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="325" />
         <source>✅ Compilation completed successfully! Changes will take effect the next time you start BubezView.</source>
         <translation>✅ Compilation terminée avec succès ! Les modifications prendront effet au prochain démarrage de BubezView.</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="326" />
+        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="327" />
         <source>
 [Success] Recompilation finished successfully!</source>
         <translation>
 [Succès] Recompilation terminée avec succès !</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="340" />
+        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="341" />
         <source>❌ Compilation failed (exit code %1).</source>
         <translation>❌ Échec de la compilation (code de sortie %1).</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="342" />
+        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="343" />
         <source>
 [Failed] Build script terminated with exit code %1.</source>
         <translation>
 [Échec] Le script de compilation s'est terminé avec le code de sortie %1.</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="360" />
+        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="361" />
         <source>Cancel Compilation</source>
         <translation>Annuler la compilation</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="361" />
+        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="362" />
         <source>Are you sure you want to cancel the active build process?</source>
         <translation>Voulez-vous vraiment annuler le processus de compilation en cours ?</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="368" />
+        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="369" />
         <source>⚠️ Compilation cancelled by user.</source>
         <translation>⚠️ Compilation annulée par l'utilisateur.</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="411" />
+        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="412" />
         <source>Build in Progress</source>
         <translation>Compilation en cours</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="412" />
+        <location filename="../src/ui/extensions/build_console_dialog.cpp" line="413" />
         <source>Compilation is currently running. Do you want to cancel it and close?</source>
         <translation>Une compilation est actuellement en cours. Voulez-vous l'annuler et fermer ?</translation>
     </message>
@@ -5274,289 +5279,6 @@ Utilisez Vérifier les mises à jour pour télécharger les nouvelles versions A
         <location filename="../src/ui/extensions/build_options_dialog.cpp" line="413" />
         <source>Close</source>
         <translation>Fermer</translation>
-    </message>
-</context>
-<context>
-    <name>CompilerWizardDialog</name>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="30" />
-        <source>🧙 Compiler Wizard — Advanced CPU &amp; Instruction Tuning</source>
-        <translation>🧙 Assistant de compilation — Optimisation CPU et instructions</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="89" />
-        <source>Tailored CPU Performance Tuning</source>
-        <translation>Optimisation des performances adaptée au CPU</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="90" />
-        <source>1. Processor &amp; Microarchitecture</source>
-        <translation>1. Processeur et microarchitecture</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="92" />
-        <source>🟢 &lt;b&gt;Highly Recommended.&lt;/b&gt; Emits instructions tailored specifically to your CPU model, maximizing execution speed across the user interface and file processing.</source>
-        <translation>🟢 &lt;b&gt;Fortement recommandé.&lt;/b&gt; Génère des instructions adaptées à votre modèle de CPU afin de maximiser la vitesse d'exécution de l'interface et du traitement des fichiers.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="103" />
-        <source>Whole-Program Optimization (Lower RAM)</source>
-        <translation>Optimisation globale du programme (moins de RAM)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="104" />
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="115" />
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="126" />
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="137" />
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="148" />
-        <source>2. Program Core &amp; Interface (BubezView Only)</source>
-        <translation>2. Cœur du programme et interface (BubezView uniquement)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="106" />
-        <source>🟢 &lt;b&gt;Recommended.&lt;/b&gt; Performs whole-program optimization across all units at link time. Eliminates dead code, reduces RAM footprint, and ensures fast cold launch.</source>
-        <translation>🟢 &lt;b&gt;Recommandé.&lt;/b&gt; Effectue une optimisation globale lors de l'édition de liens. Élimine le code mort, réduit l'empreinte RAM et accélère le démarrage à froid.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="114" />
-        <source>Instant Switching between Viewers</source>
-        <translation>Basculement instantané entre les visionneuses</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="117" />
-        <source>🟢 &lt;b&gt;Recommended.&lt;/b&gt; Eliminates intermediate dispatch overhead when switching tabs between Images, PDF, Text, and Archives.</source>
-        <translation>🟢 &lt;b&gt;Recommandé.&lt;/b&gt; Élimine le surcoût de répartition intermédiaire lors du changement d'onglet entre Images, PDF, Texte et Archives.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="125" />
-        <source>Instant Responsiveness for Menus &amp; Buttons</source>
-        <translation>Réactivité instantanée des menus et boutons</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="128" />
-        <source>🟢 &lt;b&gt;Recommended.&lt;/b&gt; Removes delays when clicking toolbars, menus, and shortcuts by linking internal functions directly.</source>
-        <translation>🟢 &lt;b&gt;Recommandé.&lt;/b&gt; Supprime les délais lors des clics sur les barres d'outils, menus et raccourcis en liant directement les fonctions internes.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="136" />
-        <source>Extra CPU Registers for UI &amp; Rendering</source>
-        <translation>Registres CPU supplémentaires pour l'interface et le rendu</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="139" />
-        <source>🟢 &lt;b&gt;Recommended.&lt;/b&gt; Frees up an extra CPU register normally at rest and dedicates it to accelerating interface animation and window drawing.</source>
-        <translation>🟢 &lt;b&gt;Recommandé.&lt;/b&gt; Libère un registre CPU supplémentaire habituellement inutilisé et le dédie à l'accélération des animations et du dessin des fenêtres.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="147" />
-        <source>In-RAM Fast Compilation (Less SSD Wear)</source>
-        <translation>Compilation rapide en RAM (moins d'usure du SSD)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="150" />
-        <source>🟢 &lt;b&gt;Recommended.&lt;/b&gt; Uses system RAM pipes during compilation instead of temporary disk files, speeding up builds and protecting SSD lifespan.</source>
-        <translation>🟢 &lt;b&gt;Recommandé.&lt;/b&gt; Utilise des tubes en RAM système pendant la compilation au lieu de fichiers temporaires sur disque, accélérant la compilation et préservant le SSD.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="161" />
-        <source>Parallel Pixel Processing (SIMD)</source>
-        <translation>Traitement parallèle des pixels (SIMD)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="162" />
-        <source>3. Image Viewer &amp; Graphics Canvas (BubezView Only)</source>
-        <translation>3. Visionneuse d'images et canevas graphique (BubezView uniquement)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="164" />
-        <source>🟢 &lt;b&gt;Recommended for Images.&lt;/b&gt; Processes multiple pixels simultaneously in a single clock cycle, dramatically speeding up zooming and rendering.</source>
-        <translation>🟢 &lt;b&gt;Recommandé pour les images.&lt;/b&gt; Traite plusieurs pixels simultanément en un seul cycle d'horloge, accélérant fortement le zoom et le rendu.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="175" />
-        <source>Fast Archive Decompression (ZIP, 7Z, TAR)</source>
-        <translation>Décompression rapide des archives (ZIP, 7Z, TAR)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="176" />
-        <source>4. Engine Plugins &amp; Heavy Formats (Requires Plugin Build)</source>
-        <translation>4. Greffons moteur et formats lourds (compilation des greffons requise)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="178" />
-        <source>🧩 &lt;b&gt;Requires Plugin Build.&lt;/b&gt; Emits hardware CRC32 CPU instructions to dramatically speed up archive extraction and integrity verification in LibArchive.</source>
-        <translation>🧩 &lt;b&gt;Compilation des greffons requise.&lt;/b&gt; Génère des instructions CPU matérielles CRC32 pour accélérer nettement l'extraction et la vérification d'intégrité dans LibArchive.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="199" />
-        <source>🖥️ &lt;b&gt;Host CPU Architecture &amp; Active Build State&lt;/b&gt;</source>
-        <translation>🖥️ &lt;b&gt;Architecture CPU hôte et état de compilation actif&lt;/b&gt;</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="214" />
-        <source>Model:</source>
-        <translation>Modèle :</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="219" />
-        <source>Logical Cores:</source>
-        <translation>Cœurs Logiques :</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="221" />
-        <source>%1 threads</source>
-        <translation>%1 threads</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="224" />
-        <source>Cache Hierarchy:</source>
-        <translation>Hiérarchie du Cache :</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="242" />
-        <source>&lt;b&gt;Quick Preset:&lt;/b&gt;</source>
-        <translation>&lt;b&gt;Préréglage rapide :&lt;/b&gt;</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="251" />
-        <source>🔄 Active Configuration in Use</source>
-        <translation>🔄 Configuration active utilisée</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="252" />
-        <source>🟢 Recommended for Host CPU (Zero Risk)</source>
-        <translation>🟢 Recommandé pour le CPU hôte (sans risque)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="253" />
-        <source>🎨 Optimized for Images &amp; Graphics</source>
-        <translation>🎨 Optimisé pour les images et graphismes</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="254" />
-        <source>⚡ Maximum Performance (UI + Images + Plugins)</source>
-        <translation>⚡ Performances maximales (Interface + Images + Greffons)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="255" />
-        <source>⚙️ Custom Configuration</source>
-        <translation>⚙️ Configuration personnalisée</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="256" />
-        <source>🧹 Clear All</source>
-        <translation>🧹 Tout effacer</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="308" />
-        <source>⚠️ Unsupported by your processor (%1). Enabling this tier would cause crashes (SIGILL / Illegal Instruction).</source>
-        <translation>⚠️ Non pris en charge par votre processeur (%1). Activer ce niveau provoquerait des plantages (SIGILL / Instruction illégale).</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="310" />
-        <source>Unsupported by CPU</source>
-        <translation>Non pris en charge par le CPU</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="324" />
-        <source>Detailed information about %1</source>
-        <translation>Informations détaillées sur %1</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="339" />
-        <source>&lt;b&gt;Generated Compiler Flags:&lt;/b&gt;</source>
-        <translation>&lt;b&gt;Options de compilation générées :&lt;/b&gt;</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="368" />
-        <source>📋 Copy Flags</source>
-        <translation>📋 Copier les options</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="382" />
-        <source>💾 Save Configuration</source>
-        <translation>💾 Save Configuration</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="388" />
-        <source>⚙️ Save &amp;&amp; Recompile Now</source>
-        <translation>⚙️ Enregistrer &amp;&amp; recompiler maintenant</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="412" />
-        <source># Standard build baseline (no additional custom compiler flags)</source>
-        <translation># Configuration de compilation standard (aucune option personnalisée supplémentaire)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="420" />
-        <source>🧩 &lt;b&gt;Plugin Recompilation Required:&lt;/b&gt; This configuration extends deep optimizations to the underlying media and document engines. Recompiling will prompt you to update plugins (&lt;code&gt;bubez_pdf.so&lt;/code&gt;, &lt;code&gt;bubez_archive.so&lt;/code&gt;) or manage them manually.</source>
-        <translation>🧩 &lt;b&gt;Recompilation des greffons requise :&lt;/b&gt; Cette configuration étend les optimisations avancées aux moteurs multimédias et documentaires. La recompilation vous proposera de mettre à jour les greffons (&lt;code&gt;bubez_pdf.so&lt;/code&gt;, &lt;code&gt;bubez_archive.so&lt;/code&gt;) ou de les gérer manuellement.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="425" />
-        <source>⚡ &lt;b&gt;Fast UI &amp; Image Build:&lt;/b&gt; Only BubezView main executable will be recompiled (~2s). Modular plugins will not be touched.</source>
-        <translation>⚡ &lt;b&gt;Compilation rapide interface et images :&lt;/b&gt; Seul l'exécutable principal BubezView sera recompilé (~2 s). Les greffons modulaires ne seront pas modifiés.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="575" />
-        <source>&lt;span style='color: #facc15; font-weight: bold;'&gt;🟡 Situational / Specialized&lt;/span&gt;</source>
-        <translation>&lt;span style='color: #facc15; font-weight: bold;'&gt;🟡 Spécifique / Spécialisé&lt;/span&gt;</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="596" />
-        <source>Copied</source>
-        <translation>Copié</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="596" />
-        <source>Compiler flags copied to clipboard.</source>
-        <translation>Options de compilation copiées dans le presse-papiers.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="618" />
-        <source>Advanced Plugin Optimization</source>
-        <translation>Optimisation avancée des greffons</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="619" />
-        <source>&lt;h3&gt;Advanced Optimization Options Selected&lt;/h3&gt;&lt;p&gt;These advanced computation options will deliver their full performance potential once modular engine plugins are also recompiled.&lt;/p&gt;&lt;p&gt;&lt;b&gt;Components affected by recompilation:&lt;/b&gt;&lt;br&gt;• Main application (&lt;code&gt;bubezview&lt;/code&gt;)&lt;br&gt;• PDF viewer plugin (&lt;code&gt;bubez_pdf.so&lt;/code&gt;)&lt;br&gt;• Archive manager plugin (&lt;code&gt;bubez_archive.so&lt;/code&gt;)&lt;/p&gt;&lt;p&gt;How would you like to proceed?&lt;/p&gt;</source>
-        <translation>&lt;h3&gt;Options d'optimisation avancée sélectionnées&lt;/h3&gt;&lt;p&gt;Ces options de calcul avancées offriront leur plein potentiel une fois les greffons moteurs modulaires également recompilés.&lt;/p&gt;&lt;p&gt;&lt;b&gt;Composants concernés par la recompilation :&lt;/b&gt;&lt;br&gt;• Application principale (&lt;code&gt;bubezview&lt;/code&gt;)&lt;br&gt;• Greffon visionneuse PDF (&lt;code&gt;bubez_pdf.so&lt;/code&gt;)&lt;br&gt;• Greffon gestionnaire d'archives (&lt;code&gt;bubez_archive.so&lt;/code&gt;)&lt;/p&gt;&lt;p&gt;Comment souhaitez-vous procéder ?&lt;/p&gt;</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="627" />
-        <source>⚙️ Recompile All (BubezView + Plugins)</source>
-        <translation>⚙️ Tout recompiler (BubezView + Greffons)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="628" />
-        <source>🧩 Manual Management...</source>
-        <translation>🧩 Gestion manuelle...</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="374" />
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="629" />
-        <source>Cancel</source>
-        <translation>Annuler</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="574" />
-        <source>&lt;span style='color: #4ade80; font-weight: bold;'&gt;🟢 Recommended for BubezView&lt;/span&gt;</source>
-        <translation>&lt;span style='color: #4ade80; font-weight: bold;'&gt;🟢 Recommandé pour BubezView&lt;/span&gt;</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="583" />
-        <source>Category</source>
-        <translation>Catégorie</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="583" />
-        <source>Status</source>
-        <translation>État</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/compiler_wizard_dialog.cpp" line="585" />
-        <source>Compiler Flag Details: %1</source>
-        <translation>Détails du Flag de Compilation : %1</translation>
     </message>
 </context>
 <context>
@@ -7861,427 +7583,517 @@ Cliquez pour passer au mode de compilation native depuis les sources.</translati
 <context>
     <name>FirstRunWizard</name>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="306" />
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="352" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="313" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="359" />
         <source>Next &gt;</source>
         <translation>Suivant &gt;</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="956" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="809" />
+        <source>Build Strategy</source>
+        <translation>Stratégie de compilation</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="873" />
+        <source>Responsive</source>
+        <translation>Réactive</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="877" />
+        <source>Balanced compilation (-O2): smaller binary, faster startup, ideal for quick everyday use.</source>
+        <translation>Compilation équilibrée (-O2) : binaire plus léger, démarrage plus rapide, idéal au quotidien.</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="879" />
+        <source>Maximum Power</source>
+        <translation>Puissance maximale</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="883" />
+        <source>Aggressive compilation (-O3): higher throughput for heavy files, large images, PDFs, and OCR.</source>
+        <translation>Compilation agressive (-O3) : débit supérieur pour les gros fichiers, images, PDF et OCR.</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="909" />
+        <source>Optimization mode</source>
+        <translation>Mode d'optimisation</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="929" />
+        <source>Features not available in AppImage mode. Click for details.</source>
+        <translation>Fonctions non disponibles en mode AppImage. Cliquez pour plus de détails.</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="949" />
+        <source>📦 Features not available in AppImage mode (precompiled portable package).</source>
+        <translation>📦 Fonctions non disponibles en mode AppImage (paquet portable précompilé).</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="967" />
+        <source>Fast Restart</source>
+        <translation>Redémarrage rapide</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="969" />
+        <source>Keeps BubezView ready in RAM after closing for instant reopening.</source>
+        <translation>Garde BubezView prêt en RAM après la fermeture pour une réouverture instantanée.</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="984" />
+        <source>Keep alive</source>
+        <translation>Toujours actif</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1080" />
+        <source>Heavy computation for large images, PDFs, archives, and OCR (-O3).</source>
+        <translation>Calcul intensif pour les grandes images, PDF, archives et OCR (-O3).</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1082" />
+        <source>Snappier startup and lightweight everyday use (-O2).</source>
+        <translation>Démarrage plus rapide et utilisation quotidienne légère (-O2).</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1114" />
         <source>🔒 Requires administrator privileges (sudo) to install system packages.</source>
         <translation>🔒 Nécessite les droits d'administrateur (sudo) pour installer les paquets système.</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="958" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1116" />
         <source>✨ Leaves the system untouched and requires no password (everything stays in your Home folder).</source>
         <translation>✨ Laisse le système intact et ne nécessite aucun mot de passe (tout reste dans votre dossier personnel).</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="960" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1118" />
         <source>⚡ Native compilation with advanced CPU instructions — recommended for fast PCs.</source>
         <translation>⚡ Compilation native avec instructions CPU avancées — recommandé pour les PC rapides.</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1027" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1127" />
+        <source>AppImage Mode</source>
+        <translation>Mode AppImage</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1128" />
+        <source>These features are not available in AppImage mode.
+
+All engines and modules are already precompiled inside the portable AppImage package.</source>
+        <translation>Ces fonctionnalités ne sont pas disponibles en mode AppImage.
+
+Tous les moteurs et modules sont déjà précompilés dans le paquet portable AppImage.</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1238" />
         <source>Ready to Launch</source>
         <translation>Prêt à démarrer</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1029" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1240" />
         <source>Review your setup before launching BubezView. You can go back to adjust any option.</source>
         <translation>Vérifiez votre configuration avant de lancer BubezView. Vous pouvez revenir en arrière pour modifier vos choix.</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1036" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1247" />
         <source>Selected Configuration</source>
         <translation>Configuration sélectionnée</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1074" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1285" />
         <source>🎨  Appearance</source>
         <translation>🎨  Apparence</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1075" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1286" />
         <source>⌨️  Desktop</source>
         <translation>⌨️  Bureau</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1076" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1287" />
         <source>💻  Hardware</source>
         <translation>💻  Matériel</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1077" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1288" />
         <source>⚙️  Engines</source>
         <translation>⚙️  Moteurs</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1078" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1289" />
         <source>⚡  Standby</source>
         <translation>⚡  Veille</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1110" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1321" />
         <source>System Default</source>
         <translation>Langue du système</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1114" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1325" />
         <source>Modern Light</source>
         <translation>Clair moderne</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1116" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1327" />
         <source>Dark Slate</source>
         <translation>Ardoise sombre</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1118" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1329" />
         <source>Zinc Gray</source>
         <translation>Gris zinc</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1134" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1345" />
         <source>Spacebar active (%1)</source>
         <translation>Barre d'espace active (%1)</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1135" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1346" />
         <source>Enabled (%1 — global shortcut)</source>
         <translation>Activé (%1 — raccourci global)</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1137" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1348" />
         <source>Disabled (manual launch only)</source>
         <translation>Désactivé (lancement manuel uniquement)</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="786" />
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1144" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="793" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1355" />
         <source>x86-64 Processor</source>
         <translation>Processeur x86-64</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="47" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="54" />
         <source>Desktop Shortcut Guide</source>
         <translation>Guide des raccourcis bureau</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="55" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="62" />
         <source>&lt;h3&gt;📋 System Shortcut Configuration&lt;/h3&gt;</source>
         <translation>&lt;h3&gt;📋 Configuration du raccourci système&lt;/h3&gt;</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="59" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="66" />
         <source>On desktop environments or window managers without native Spacebar file manager support (e.g. XFCE, i3, Sway), you can assign a global shortcut (such as &lt;b&gt;Ctrl+Space&lt;/b&gt;) to launch BubezView with the command below.</source>
         <translation>Sur les environnements de bureau ou gestionnaires de fenêtres sans prise en charge native de la barre d'espace dans le gestionnaire de fichiers (ex. XFCE, i3, Sway), vous pouvez attribuer un raccourci global (comme &lt;b&gt;Ctrl+Espace&lt;/b&gt;) pour lancer BubezView avec la commande ci-dessous.</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="66" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="73" />
         <source>Command to bind</source>
         <translation>Commande à associer</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="81" />
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="89" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="88" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="96" />
         <source>📋 Copy</source>
         <translation>📋 Copier</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="87" />
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="643" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="94" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="650" />
         <source>✅ Copied!</source>
         <translation>✅ Copié !</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="96" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="103" />
         <source>1. Open your desktop environment's &lt;b&gt;Keyboard Settings&lt;/b&gt;.&lt;br&gt;2. Add a custom shortcut bound to the command copied above.&lt;br&gt;3. Press your chosen shortcut (e.g. &lt;b&gt;Ctrl+Space&lt;/b&gt;) to preview files.</source>
         <translation>1. Ouvrez les &lt;b&gt;Paramètres du clavier&lt;/b&gt; de votre environnement de bureau.&lt;br&gt;2. Ajoutez un raccourci personnalisé associé à la commande copiée ci-dessus.&lt;br&gt;3. Appuyez sur le raccourci choisi (ex. &lt;b&gt;Ctrl+Espace&lt;/b&gt;) pour prévisualiser les fichiers.</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="106" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="113" />
         <source>Close</source>
         <translation>Fermer</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="204" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="211" />
         <source>📄 document_preview.pdf  [1/1]</source>
         <translation>📄 document_preview.pdf  [1/1]</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="234" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="241" />
         <source>Edit</source>
         <translation>Modifier</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="235" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="242" />
         <source>Share</source>
         <translation>Partager</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="260" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="267" />
         <source>BubezView Setup Wizard</source>
         <translation>Assistant de configuration BubezView</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="293" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="300" />
         <source>Cancel</source>
         <translation>Annuler</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="300" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="307" />
         <source>&lt; Back</source>
         <translation>&lt; Retour</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="375" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="382" />
         <source>Welcome to BubezView</source>
         <translation>Bienvenue dans BubezView</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="377" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="384" />
         <source>Native viewer and instant file preview for Linux.</source>
         <translation>Visionneuse native et aperçu instantané de fichiers pour Linux.</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="384" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="391" />
         <source>Interface Language</source>
         <translation>Langue de l'interface</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="414" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="421" />
         <source>Detected system language (%1):</source>
         <translation>Langue système détectée (%1) :</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="416" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="423" />
         <source>Default language (English — unsupported system locale):</source>
         <translation>Langue par défaut (anglais — langue système non prise en charge) :</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="434" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="441" />
         <source>Appearance &amp;&amp; Theme</source>
         <translation>Apparence &amp;&amp; thème</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="458" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="465" />
         <source>Dark studio (#1e1f22)</source>
         <translation>Studio sombre (#1e1f22)</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="459" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="466" />
         <source>Dark slate (#22262b)</source>
         <translation>Ardoise sombre (#22262b)</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="460" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="467" />
         <source>Light titanium (#e2e5ea)</source>
         <translation>Titane clair (#e2e5ea)</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="586" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="593" />
         <source>Desktop Integration &amp; Spacebar</source>
         <translation>Intégration au bureau &amp; barre d'espace</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="588" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="595" />
         <source>Press the Spacebar on any file to open an instant preview.</source>
         <translation>Appuyez sur la barre d'espace sur n'importe quel fichier pour ouvrir un aperçu instantané.</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="595" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="602" />
         <source>Spacebar Integration Status</source>
         <translation>État de l'intégration de la barre d'espace</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="617" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="624" />
         <source>&lt;b&gt;System Shortcut Configuration:&lt;/b&gt; Assign a global shortcut (e.g. &lt;b&gt;Ctrl + Space&lt;/b&gt;) in your desktop keyboard settings to this command:</source>
         <translation>&lt;b&gt;Configuration du raccourci système :&lt;/b&gt; attribuez un raccourci global (ex. &lt;b&gt;Ctrl + Espace&lt;/b&gt;) dans les paramètres du clavier de votre bureau à cette commande :</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="636" />
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="645" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="643" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="652" />
         <source>📋 Copy command</source>
         <translation>📋 Copier la commande</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="650" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="657" />
         <source>Guide...</source>
         <translation>Guide...</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="665" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="672" />
         <source>Integration Options</source>
         <translation>Options d'intégration</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="671" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="678" />
         <source>Enable desktop integration (mouse context menu and file manager association)</source>
         <translation>Activer l'intégration au bureau (menu contextuel de la souris et association au gestionnaire de fichiers)</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="715" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="722" />
         <source>&lt;div style='background-color: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.40); border-radius: 8px; padding: 14px 16px;'&gt;&lt;div style='color: #10b981; font-weight: 700; font-size: 13px; margin-bottom: 4px;'&gt;✅ Integration active and Spacebar bound successfully for %1&lt;/div&gt;&lt;div style='font-size: 11px; line-height: 1.5;'&gt;The binding was configured and verified automatically. Press the &lt;b&gt;Spacebar&lt;/b&gt; on any file in your file manager to open an instant preview, and &lt;b&gt;Esc&lt;/b&gt; to close it.&lt;/div&gt;&lt;/div&gt;</source>
         <translation>&lt;div style='background-color: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.40); border-radius: 8px; padding: 14px 16px;'&gt;&lt;div style='color: #10b981; font-weight: 700; font-size: 13px; margin-bottom: 4px;'&gt;✅ Intégration active et barre d'espace associée avec succès pour %1&lt;/div&gt;&lt;div style='font-size: 11px; line-height: 1.5;'&gt;L'association a été configurée et vérifiée automatiquement. Appuyez sur la &lt;b&gt;barre d'espace&lt;/b&gt; sur n'importe quel fichier de votre gestionnaire de fichiers pour ouvrir un aperçu instantané, et sur &lt;b&gt;Échap&lt;/b&gt; pour le fermer.&lt;/div&gt;&lt;/div&gt;</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="731" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="738" />
         <source>&lt;div style='background-color: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.40); border-radius: 8px; padding: 14px 16px;'&gt;&lt;div style='color: #f59e0b; font-weight: 700; font-size: 13px; margin-bottom: 4px;'&gt;⚠️ %1 environment: direct Spacebar binding unavailable&lt;/div&gt;&lt;div style='font-size: 11px; line-height: 1.5;'&gt;To enable quick preview, configure a global shortcut (e.g. &lt;b&gt;Ctrl+Space&lt;/b&gt;) bound to the command below.&lt;/div&gt;&lt;/div&gt;</source>
         <translation>&lt;div style='background-color: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.40); border-radius: 8px; padding: 14px 16px;'&gt;&lt;div style='color: #f59e0b; font-weight: 700; font-size: 13px; margin-bottom: 4px;'&gt;⚠️ Environnement %1 : association directe de la barre d'espace indisponible&lt;/div&gt;&lt;div style='font-size: 11px; line-height: 1.5;'&gt;Pour activer l'aperçu rapide, configurez un raccourci global (ex. &lt;b&gt;Ctrl+Espace&lt;/b&gt;) associé à la commande ci-dessous.&lt;/div&gt;&lt;/div&gt;</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="748" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="755" />
         <source>&lt;div style='background-color: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.40); border-radius: 8px; padding: 14px 16px;'&gt;&lt;div style='color: #f59e0b; font-weight: 700; font-size: 13px; margin-bottom: 4px;'&gt;⚠️ Detected environment: %1 (no native direct Spacebar support)&lt;/div&gt;&lt;div style='font-size: 11px; line-height: 1.5;'&gt;Your desktop environment requires a global system shortcut to launch the preview.&lt;/div&gt;&lt;/div&gt;</source>
         <translation>&lt;div style='background-color: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.40); border-radius: 8px; padding: 14px 16px;'&gt;&lt;div style='color: #f59e0b; font-weight: 700; font-size: 13px; margin-bottom: 4px;'&gt;⚠️ Environnement détecté : %1 (aucune prise en charge native de la barre d'espace)&lt;/div&gt;&lt;div style='font-size: 11px; line-height: 1.5;'&gt;Votre environnement de bureau nécessite un raccourci système global pour lancer l'aperçu.&lt;/div&gt;&lt;/div&gt;</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="776" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="783" />
         <source>Performance &amp; Compilation</source>
         <translation>Performances &amp; compilation</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="778" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="785" />
         <source>Optimization level for your CPU and fast-restart standby time.</source>
         <translation>Niveau d'optimisation pour votre CPU et durée de veille en redémarrage rapide.</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="790" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="797" />
         <source>⚡ &lt;b&gt;%1&lt;/b&gt; (%2 threads)  •  ISA: &lt;b&gt;x86-64-%3&lt;/b&gt;</source>
         <translation>⚡ &lt;b&gt;%1&lt;/b&gt; (%2 threads)  •  ISA : &lt;b&gt;x86-64-%3&lt;/b&gt;</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="802" />
-        <source>Compilation / Execution Strategy</source>
-        <translation>Stratégie de compilation / d'exécution</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="832" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="840" />
         <source>System Packages</source>
         <translation>Paquets système</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="832" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="840" />
         <source>Requires sudo</source>
         <translation>Nécessite sudo</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="833" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="841" />
         <source>Compile Missing</source>
         <translation>Compiler les manquants</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="833" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="841" />
         <source>No password (Home)</source>
         <translation>Sans mot de passe (Home)</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="834" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="842" />
         <source>Maximum Performance</source>
         <translation>Performances maximales</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="834" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="842" />
         <source>Fast PCs only</source>
         <translation>PC rapides uniquement</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="866" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="958" />
         <source>Fast Restart (RAM Standby)</source>
         <translation>Redémarrage rapide (veille RAM)</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="871" />
-        <source>Keep alive in memory:</source>
-        <translation>Maintenir actif en mémoire :</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="880" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="980" />
         <source>Disabled</source>
         <translation>Désactivé</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="881" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="981" />
         <source>10 minutes</source>
         <translation>10 minutes</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="882" />
-        <source>30 minutes (Recommended)</source>
-        <translation>30 minutes (recommandé)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="883" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="983" />
         <source>1 hour</source>
         <translation>1 heure</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="884" />
-        <source>Always active</source>
-        <translation>Toujours actif</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1148" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1359" />
         <source>VM</source>
         <translation>VM</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1150" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1361" />
         <source>Laptop</source>
         <translation>Portable</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1152" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1363" />
         <source>Desktop</source>
         <translation>Bureau</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1166" />
-        <source>System Packages (requires sudo)</source>
-        <translation>Paquets système (requiert sudo)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1168" />
-        <source>Compile Missing (Home, no password)</source>
-        <translation>Compiler les manquants (Home, sans mot de passe)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1170" />
-        <source>Maximum Performance (native CPU build)</source>
-        <translation>Performances maximales (compilation native CPU)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1176" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="982" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1395" />
         <source>30 minutes</source>
         <translation>30 minutes</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1184" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1378" />
+        <source>Portable AppImage (precompiled)</source>
+        <translation>AppImage portable (précompilé)</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1381" />
+        <source>Maximum Power (-O3)</source>
+        <translation>Puissance maximale (-O3)</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1382" />
+        <source>Responsive (-O2)</source>
+        <translation>Réactive (-O2)</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1384" />
+        <source>System Packages • %1</source>
+        <translation>Paquets système • %1</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1386" />
+        <source>Compile Missing (Home) • %1</source>
+        <translation>Compiler les manquants (Home) • %1</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1388" />
+        <source>Maximum Performance • %1</source>
+        <translation>Performances maximales • %1</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1404" />
+        <source>Maximum Power -O3</source>
+        <translation>Puissance maximale -O3</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1405" />
+        <source>Responsive -O2</source>
+        <translation>Réactive -O2</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1406" />
+        <source>BubezView (%1)</source>
+        <translation>BubezView (%1)</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1411" />
         <source>Launch BubezView</source>
         <translation>Lancer BubezView</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1185" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1412" />
         <source>Compile &amp; Launch BubezView</source>
         <translation>Compiler et lancer BubezView</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1198" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1425" />
         <source>✅ All set — immediate launch</source>
         <translation>✅ Tout est prêt — lancement immédiat</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1199" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1426" />
         <source>All core viewing engines are ready. BubezView will open right away.</source>
         <translation>Tous les moteurs de base sont prêts. BubezView va s'ouvrir immédiatement.</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1209" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1436" />
         <source>🛠️ Local user-space build queued</source>
         <translation>🛠️ Compilation locale en file d'attente</translation>
     </message>
     <message>
-        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1211" />
+        <location filename="../src/ui/extensions/first_run_wizard.cpp" line="1438" />
         <source>Components to compile in your Home folder (no password required): &lt;b&gt;%1&lt;/b&gt;</source>
         <translation>Composants à compiler dans votre dossier Home (sans mot de passe) : &lt;b&gt;%1&lt;/b&gt;</translation>
     </message>
@@ -12143,12 +11955,12 @@ Erreurs :
         <translation>Recherche approfondie dans les fichiers texte/code, PDF, archives et métadonnées EXIF</translation>
     </message>
     <message>
-        <location filename="../src/viewers/folder/folder_viewer.cpp" line="1114" />
+        <location filename="../src/viewers/folder/folder_viewer.cpp" line="1123" />
         <source>%1 • %2 Items (%3)</source>
         <translation>%1 • %2 Items (%3)</translation>
     </message>
     <message>
-        <location filename="../src/viewers/folder/folder_viewer.cpp" line="1790" />
+        <location filename="../src/viewers/folder/folder_viewer.cpp" line="1801" />
         <source>Folder Studio module (bubez_folder.so) is not installed.
 
 Build or install the Folder Studio plugin to unlock multi-format Duplicates, PhotoRec/TestDisk Recovery, Smart Tree Organizer, and Batch Tools.</source>
@@ -12157,7 +11969,7 @@ Build or install the Folder Studio plugin to unlock multi-format Duplicates, Pho
 Compilez ou installez l'extension Folder Studio pour débloquer les doublons multiformat, la récupération PhotoRec/TestDisk, l'organisateur d'arborescence intelligent et les outils par lots.</translation>
     </message>
     <message>
-        <location filename="../src/viewers/folder/folder_viewer.cpp" line="1043" />
+        <location filename="../src/viewers/folder/folder_viewer.cpp" line="1052" />
         <source>Folder</source>
         <translation>Dossier</translation>
     </message>
@@ -12868,122 +12680,122 @@ Compilez ou installez l'extension Folder Studio pour débloquer les doublons mul
 <context>
     <name>ImageProcessor</name>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1101" />
+        <location filename="../src/core/services/image_processor.cpp" line="1102" />
         <source>Original</source>
         <translation>Original</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1102" />
+        <location filename="../src/core/services/image_processor.cpp" line="1103" />
         <source>Teal &amp; Orange</source>
         <translation>Bleu canard &amp; Orange</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1103" />
+        <location filename="../src/core/services/image_processor.cpp" line="1104" />
         <source>Vintage Sepia</source>
         <translation>Sépia vintage</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1104" />
+        <location filename="../src/core/services/image_processor.cpp" line="1105" />
         <source>Retro Film</source>
         <translation>Film rétro</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1105" />
+        <location filename="../src/core/services/image_processor.cpp" line="1106" />
         <source>Film Noir (B&amp;W)</source>
         <translation>Film noir (N&amp;B)</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1106" />
+        <location filename="../src/core/services/image_processor.cpp" line="1107" />
         <source>Red Filter (Sky B&amp;W)</source>
         <translation>Filtre rouge (Ciel N&amp;B)</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1107" />
+        <location filename="../src/core/services/image_processor.cpp" line="1108" />
         <source>Orange Filter (Skin B&amp;W)</source>
         <translation>Filtre orange (Peau N&amp;B)</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1108" />
+        <location filename="../src/core/services/image_processor.cpp" line="1109" />
         <source>Golden Hour</source>
         <translation>Heure dorée</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1109" />
+        <location filename="../src/core/services/image_processor.cpp" line="1110" />
         <source>Nordic Cool</source>
         <translation>Froid nordique</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1110" />
+        <location filename="../src/core/services/image_processor.cpp" line="1111" />
         <source>Cross Process</source>
         <translation>Traitement croisé</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1111" />
+        <location filename="../src/core/services/image_processor.cpp" line="1112" />
         <source>Cyberpunk Shift</source>
         <translation>Teinte cyberpunk</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1112" />
+        <location filename="../src/core/services/image_processor.cpp" line="1113" />
         <source>Document &amp; Text</source>
         <translation>Document &amp; Texte</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1120" />
+        <location filename="../src/core/services/image_processor.cpp" line="1121" />
         <source>No filter applied</source>
         <translation>Aucun filtre appliqué</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1121" />
+        <location filename="../src/core/services/image_processor.cpp" line="1122" />
         <source>Hollywood cinematic color grading</source>
         <translation>Étalonnage cinématographique hollywoodien</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1122" />
+        <location filename="../src/core/services/image_processor.cpp" line="1123" />
         <source>Classic antique sepia toning</source>
         <translation>Virage sépia antique classique</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1123" />
+        <location filename="../src/core/services/image_processor.cpp" line="1124" />
         <source>Analog matte shadows and soft warmth</source>
         <translation>Ombres argentiques mates et douce chaleur</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1124" />
+        <location filename="../src/core/services/image_processor.cpp" line="1125" />
         <source>High contrast dramatic monochrome</source>
         <translation>Monochrome dramatique à fort contraste</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1125" />
+        <location filename="../src/core/services/image_processor.cpp" line="1126" />
         <source>Deep sky contrast and bright foliage</source>
         <translation>Contraste profond du ciel et feuillage lumineux</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1126" />
+        <location filename="../src/core/services/image_processor.cpp" line="1127" />
         <source>Smooth flattering portrait skin tones</source>
         <translation>Tons chair doux et flatteurs pour le portrait</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1127" />
+        <location filename="../src/core/services/image_processor.cpp" line="1128" />
         <source>Warm amber sunset glow</source>
         <translation>Lueur ambrée chaleureuse du coucher de soleil</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1128" />
+        <location filename="../src/core/services/image_processor.cpp" line="1129" />
         <source>Glacial atmosphere with cyan undertones</source>
         <translation>Atmosphère glaciaire aux nuances cyan</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1129" />
+        <location filename="../src/core/services/image_processor.cpp" line="1130" />
         <source>High saturation punchy lomo look</source>
         <translation>Style lomo percutant à haute saturation</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1130" />
+        <location filename="../src/core/services/image_processor.cpp" line="1131" />
         <source>Vibrant neon magenta and blue night shift</source>
         <translation>Ambiance nocturne néon magenta et bleu</translation>
     </message>
     <message>
-        <location filename="../src/core/services/image_processor.cpp" line="1131" />
+        <location filename="../src/core/services/image_processor.cpp" line="1132" />
         <source>Sharp black text on clean white paper</source>
         <translation>Texte noir net sur papier blanc propre</translation>
     </message>
@@ -13488,23 +13300,28 @@ Les pixels de l'image et le profil de couleur ne seront pas modifiés.</translat
 <context>
     <name>ImageViewer</name>
     <message>
-        <location filename="../src/viewers/image/image_viewer.cpp" line="1041" />
-        <location filename="../src/viewers/image/image_viewer.cpp" line="1052" />
+        <location filename="../src/viewers/image/image_viewer.cpp" line="663" />
+        <source>%1 × %2 px (Enter = Crop, Esc = Cancel)</source>
+        <translation>%1 × %2 px (Entrée = Recadrer, Échap = Annuler)</translation>
+    </message>
+    <message>
+        <location filename="../src/viewers/image/image_viewer.cpp" line="1392" />
+        <location filename="../src/viewers/image/image_viewer.cpp" line="1402" />
         <source>Original Image</source>
         <translation>Image d'origine</translation>
     </message>
     <message>
-        <location filename="../src/viewers/image/image_viewer.cpp" line="1041" />
+        <location filename="../src/viewers/image/image_viewer.cpp" line="1392" />
         <source>Edit #%1</source>
         <translation>Modification #%1</translation>
     </message>
     <message>
-        <location filename="../src/viewers/image/image_viewer.cpp" line="1052" />
+        <location filename="../src/viewers/image/image_viewer.cpp" line="1402" />
         <source>Current State</source>
         <translation>État actuel</translation>
     </message>
     <message>
-        <location filename="../src/viewers/image/image_viewer.cpp" line="1063" />
+        <location filename="../src/viewers/image/image_viewer.cpp" line="1412" />
         <source>Redo #%1</source>
         <translation>Rétablir #%1</translation>
     </message>
@@ -15692,17 +15509,7 @@ Configurez d'abord votre base de données NSS de carte à puce / PKCS#11 (géné
 <context>
     <name>PdfHistoryCard</name>
     <message>
-        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="40" />
-        <source>● Active</source>
-        <translation>● Actif</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="45" />
-        <source>Step %1</source>
-        <translation>Étape %1</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="70" />
+        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="54" />
         <source>📄</source>
         <translation>📄</translation>
     </message>
@@ -15710,19 +15517,29 @@ Configurez d'abord votre base de données NSS de carte à puce / PKCS#11 (géné
 <context>
     <name>PdfHistoryWidget</name>
     <message>
-        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="160" />
-        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="264" />
+        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="139" />
+        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="362" />
         <source>🎞️ Visual History &amp; Document Timeline</source>
         <translation>🎞️ Historique visuel &amp; chronologie du document</translation>
     </message>
     <message>
-        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="184" />
-        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="261" />
+        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="161" />
+        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="359" />
         <source>No modification history available yet.</source>
         <translation>Aucun historique de modification disponible pour le moment.</translation>
     </message>
     <message>
-        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="269" />
+        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="289" />
+        <source>● Active</source>
+        <translation>● Actif</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="289" />
+        <source>Step %1</source>
+        <translation>Étape %1</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/pdf/pdf_history_widget.cpp" line="367" />
         <source>🎞️ Visual History &amp; Document Timeline (%1 steps)</source>
         <translation>🎞️ Historique visuel &amp; chronologie du document (%1 étapes)</translation>
     </message>
@@ -16381,12 +16198,12 @@ Veuillez choisir un autre nom de fichier de sortie.</translation>
         <translation>⚠️ Texte appliqué avec chevauchement</translation>
     </message>
     <message>
-        <location filename="../src/plugins/pdf/pdf_page_widget_tools.cpp" line="1927" />
+        <location filename="../src/plugins/pdf/pdf_page_widget_tools.cpp" line="1925" />
         <source>Select Image to Insert</source>
         <translation>Sélectionner une image à insérer</translation>
     </message>
     <message>
-        <location filename="../src/plugins/pdf/pdf_page_widget_tools.cpp" line="1929" />
+        <location filename="../src/plugins/pdf/pdf_page_widget_tools.cpp" line="1927" />
         <source>Images (*.png *.jpg *.jpeg *.webp *.bmp *.svg *.tiff);;All Files (*)</source>
         <translation>Images (*.png *.jpg *.jpeg *.webp *.bmp *.svg *.tiff);;Tous les fichiers (*)</translation>
     </message>
@@ -17339,7 +17156,7 @@ Cliquez pour résoudre.</translation>
         <translation>🖼️ Zone copiée dans le presse-papiers à 300 DPI (%1 × %2 px)</translation>
     </message>
     <message>
-        <location filename="../src/plugins/pdf/pdf_viewer_history_organizer.cpp" line="567" />
+        <location filename="../src/plugins/pdf/pdf_viewer_history_organizer.cpp" line="575" />
         <source>Organize Pages</source>
         <translation>Organiser les pages</translation>
     </message>
@@ -17416,12 +17233,12 @@ Cliquez pour résoudre.</translation>
         <translation>Le fichier source du document est manquant.</translation>
     </message>
     <message>
-        <location filename="../src/plugins/pdf/pdf_viewer_history_organizer.cpp" line="150" />
+        <location filename="../src/plugins/pdf/pdf_viewer_history_organizer.cpp" line="158" />
         <source>Original Document</source>
         <translation>Document original</translation>
     </message>
     <message>
-        <location filename="../src/plugins/pdf/pdf_viewer_history_organizer.cpp" line="181" />
+        <location filename="../src/plugins/pdf/pdf_viewer_history_organizer.cpp" line="189" />
         <source>Document Edit</source>
         <translation>Modification du document</translation>
     </message>
@@ -17684,127 +17501,127 @@ Cliquez pour résoudre.</translation>
 <context>
     <name>QObject</name>
     <message>
-        <location filename="../src/main.cpp" line="790" />
+        <location filename="../src/main.cpp" line="778" />
         <source>Select a file to open</source>
         <translation>Sélectionner un fichier à ouvrir</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1342" />
+        <location filename="../src/core/system/build_config.cpp" line="1383" />
         <source>PDF Document Viewer</source>
         <translation>Visionneuse de documents PDF</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1343" />
+        <location filename="../src/core/system/build_config.cpp" line="1384" />
         <source>High-fidelity vector PDF reader, text selection, page search, and zoom.</source>
         <translation>Lecteur PDF vectoriel haute fidélité, sélection de texte, recherche dans les pages et zoom.</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1352" />
+        <location filename="../src/core/system/build_config.cpp" line="1393" />
         <source>Embedded Image Extraction</source>
         <translation>Extraction d'images intégrées</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1353" />
+        <location filename="../src/core/system/build_config.cpp" line="1394" />
         <source>Extracts lossless PNG/JPG photos embedded inside PDFs.</source>
         <translation>Extrait sans perte les photos PNG/JPG intégrées dans les PDF.</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1360" />
+        <location filename="../src/core/system/build_config.cpp" line="1401" />
         <source>International &amp; CJK Font Encodings (poppler-data)</source>
         <translation>Encodages de polices internationaux et CJK (poppler-data)</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1361" />
+        <location filename="../src/core/system/build_config.cpp" line="1402" />
         <source>Provides CMAP tables for Asian (Chinese, Japanese, Korean) and complex international character sets.</source>
         <translation>Fournit les tables CMAP pour les jeux de caractères asiatiques (chinois, japonais, coréen) et internationaux complexes.</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1368" />
+        <location filename="../src/core/system/build_config.cpp" line="1409" />
         <source>Advanced PDF Merge &amp; Optimizer (QPDF)</source>
         <translation>Fusion et optimisation avancées de PDF (QPDF)</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1369" />
+        <location filename="../src/core/system/build_config.cpp" line="1410" />
         <source>Font deduplication, bookmark preservation, and stream linearization.</source>
         <translation>Déduplication des polices, préservation des signets et linéarisation des flux.</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1376" />
+        <location filename="../src/core/system/build_config.cpp" line="1417" />
         <source>Optical Character Recognition (OCR)</source>
         <translation>Reconnaissance optique de caractères (OCR)</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1377" />
+        <location filename="../src/core/system/build_config.cpp" line="1418" />
         <source>Scans documents into searchable text using Tesseract neural models.</source>
         <translation>Convertit les documents numérisés en texte interrogeable à l'aide des modèles neuronaux Tesseract.</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1384" />
+        <location filename="../src/core/system/build_config.cpp" line="1425" />
         <source>Cryptographic Digital Signatures (PAdES)</source>
         <translation>Signatures numériques cryptographiques (PAdES)</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1385" />
+        <location filename="../src/core/system/build_config.cpp" line="1426" />
         <source>Applies compliant X.509 PKCS#12 digital signatures with visual seals.</source>
         <translation>Applique des signatures numériques X.509 PKCS#12 conformes avec sceaux visuels.</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1395" />
+        <location filename="../src/core/system/build_config.cpp" line="1436" />
         <source>Archive Explorer</source>
         <translation>Explorateur d'archives</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1396" />
+        <location filename="../src/core/system/build_config.cpp" line="1437" />
         <source>Inspect and extract contents of ZIP, TAR, 7Z, RAR, GZ, and ISO archives.</source>
         <translation>Inspectez et extrayez le contenu des archives ZIP, TAR, 7Z, RAR, GZ et ISO.</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1405" />
+        <location filename="../src/core/system/build_config.cpp" line="1446" />
         <source>Zstandard Codec (zstd)</source>
         <translation>Codec Zstandard (zstd)</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1406" />
+        <location filename="../src/core/system/build_config.cpp" line="1447" />
         <source>High-speed real-time compression format.</source>
         <translation>Format de compression temps réel haute vitesse.</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1413" />
+        <location filename="../src/core/system/build_config.cpp" line="1454" />
         <source>LZMA / XZ Codec</source>
         <translation>Codec LZMA / XZ</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1414" />
+        <location filename="../src/core/system/build_config.cpp" line="1455" />
         <source>Maximum density archive compression.</source>
         <translation>Compression d'archives à densité maximale.</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1424" />
+        <location filename="../src/core/system/build_config.cpp" line="1465" />
         <source>Audio &amp; Video Player</source>
         <translation>Lecteur audio et vidéo</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1425" />
+        <location filename="../src/core/system/build_config.cpp" line="1466" />
         <source>Hardware-accelerated playback for MP4, MKV, MP3, FLAC, and WAV.</source>
         <translation>Lecture avec accélération matérielle pour MP4, MKV, MP3, FLAC et WAV.</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1436" />
+        <location filename="../src/core/system/build_config.cpp" line="1477" />
         <source>Internal Office Document Viewer</source>
         <translation>Visionneuse interne de documents Office</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1437" />
+        <location filename="../src/core/system/build_config.cpp" line="1478" />
         <source>Instant native preview for Word, Excel, and ODT files without relying on external LibreOffice.</source>
         <translation>Aperçu natif instantané des fichiers Word, Excel et ODT sans dépendre de LibreOffice externe.</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1448" />
+        <location filename="../src/core/system/build_config.cpp" line="1489" />
         <source>QR Code Generator</source>
         <translation>Générateur de codes QR</translation>
     </message>
     <message>
-        <location filename="../src/core/system/build_config.cpp" line="1449" />
+        <location filename="../src/core/system/build_config.cpp" line="1490" />
         <source>Generates scannable QR codes for WiFi sharing, URLs, and quick mobile transfer.</source>
         <translation>Génère des codes QR scannables pour le partage WiFi, les URL et le transfert mobile rapide.</translation>
     </message>
@@ -19368,13 +19185,13 @@ Veuillez autoriser l'opération dans l'invite système si demandé.</translation
     </message>
     <message>
         <location filename="../src/ui/settings/settings_appearance_tab.cpp" line="203" />
-        <source>Zoom &amp; Fade</source>
-        <translation>Zoom et fondu</translation>
+        <source>Card Stack</source>
+        <translation>Pile de cartes</translation>
     </message>
     <message>
         <location filename="../src/ui/settings/settings_appearance_tab.cpp" line="204" />
-        <source>Parallax Slide</source>
-        <translation>Glissement parallaxe</translation>
+        <source>Slide</source>
+        <translation>Diapositive</translation>
     </message>
     <message>
         <location filename="../src/ui/settings/settings_appearance_tab.cpp" line="205" />
@@ -19846,237 +19663,242 @@ En-têtes manquants (%11) : %12
 <context>
     <name>SettingsExtraTab</name>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="170" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="171" />
         <source>Disabled — Standard User Mode (Optimal performance)</source>
         <translation>Désactivé — Mode utilisateur standard (performances optimales)</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="173" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="174" />
         <source>Level 3: Deep Debug (-O0 full symbols &amp; frame pointers)</source>
         <translation>Niveau 3 : Débogage approfondi (-O0 symboles complets et pointeurs de cadre)</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="96" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="97" />
         <source>Maintenance &amp;&amp; Recovery</source>
         <translation>Maintenance &amp;&amp; récupération</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="102" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="103" />
         <source>Rerun initial setup wizard, repair desktop associations and quick-look shortcuts, clear thumbnail cache, or uninstall.</source>
         <translation>Relancez l'assistant de configuration initiale, réparez les associations du bureau et les raccourcis d'aperçu rapide, videz le cache des miniatures ou désinstallez.</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="113" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="114" />
         <source>🚀 Setup Wizard...</source>
         <translation>🚀 Assistant de configuration...</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="116" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="117" />
         <source>Rerun the initial configuration wizard to customize appearance, skins, and presets</source>
         <translation>Relancer l'assistant de configuration initiale pour personnaliser l'apparence, les thèmes et les préréglages</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="119" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="120" />
         <source>🔄 Repair Integrations</source>
         <translation>🔄 Réparer les intégrations</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="122" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="123" />
         <source>Restore desktop menu launcher, file manager right-click menus, and spacebar quick-look</source>
         <translation>Restaurer le lanceur du menu d'applications, les menus contextuels du gestionnaire de fichiers et l'aperçu rapide par Barre d'espace</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="125" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="126" />
         <source>🧹 Clear Cache</source>
         <translation>🧹 Vider le cache</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="128" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="129" />
         <source>Clear thumbnail caches and temporary session files from ~/.cache/Bubez</source>
         <translation>Supprimer les caches de miniatures et les fichiers de session temporaires de ~/.cache/Bubez</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="131" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="132" />
         <source>🗑️ Uninstall...</source>
         <translation>🗑️ Désinstaller...</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="134" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="135" />
         <source>Cleanly uninstall BubezView and unregister desktop components</source>
         <translation>Désinstaller proprement BubezView et supprimer l'enregistrement des composants du bureau</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="148" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="149" />
         <source>Diagnostics &amp;&amp; Bug Reports</source>
         <translation>Diagnostics &amp;&amp; rapports de bogues</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="154" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="155" />
         <source>Configure logging verbosity or copy technical specifications for bug reporting.</source>
         <translation>Configurez la verbosité des journaux ou copiez les spécifications techniques pour signaler un bogue.</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="164" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="165" />
         <source>Diagnostic Mode:</source>
         <translation>Mode diagnostic :</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="171" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="172" />
         <source>Level 1: Lightweight Log (Session logs to ~/.cache and CLI)</source>
         <translation>Niveau 1 : Journal léger (journaux de session dans ~/.cache et CLI)</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="172" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="173" />
         <source>Level 2: Medium Debug (-O1 with debug symbols)</source>
         <translation>Niveau 2 : Débogage moyen (-O1 avec symboles de débogage)</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="206" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="207" />
         <source>💡 Terminal trace: &lt;code&gt;bubezview --debug&lt;/code&gt;</source>
         <translation>💡 Trace terminal : &lt;code&gt;bubezview --debug&lt;/code&gt;</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="212" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="213" />
         <source>📋 Copy System Report</source>
         <translation>📋 Copier le rapport système</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="239" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="240" />
         <source>● &lt;b&gt;Standard User Mode:&lt;/b&gt; Optimization -%1 (binary: -%2) • Logging disabled • Peak performance</source>
         <translation>● &lt;b&gt;Mode utilisateur standard :&lt;/b&gt; Optimisation -%1 (binaire : -%2) • Journalisation désactivée • Performances maximales</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="243" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="244" />
         <source>● &lt;b&gt;Level 1 (Lightweight Log):&lt;/b&gt; Verbose logging active to terminal and &lt;code&gt;~/.cache/Bubez/BubezView/bubezview.log&lt;/code&gt;</source>
         <translation>● &lt;b&gt;Niveau 1 (Journal léger) :&lt;/b&gt; Journalisation détaillée active dans le terminal et &lt;code&gt;~/.cache/Bubez/BubezView/bubezview.log&lt;/code&gt;</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="246" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="247" />
         <source>● &lt;b&gt;Level 2 (Medium Debug):&lt;/b&gt; Recompiled with -O1 -g for incremental bug tracing</source>
         <translation>● &lt;b&gt;Niveau 2 (Débogage moyen) :&lt;/b&gt; Recompilé avec -O1 -g pour le suivi incrémental des bogues</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="249" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="250" />
         <source>● &lt;b&gt;Level 3 (Deep Debug):&lt;/b&gt; -O0 unoptimized with full symbols &amp; frame pointers for GDB/Valgrind</source>
         <translation>● &lt;b&gt;Niveau 3 (Débogage approfondi) :&lt;/b&gt; -O0 non optimisé avec symboles complets et pointeurs de cadre pour GDB/Valgrind</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="273" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="274" />
         <source>Restore User Mode</source>
         <translation>Restaurer le mode utilisateur</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="274" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="275" />
         <source>Restoring User Mode will recompile BubezView with standard optimization (&lt;b&gt;-%1&lt;/b&gt;).&lt;br&gt;&lt;br&gt;&lt;b&gt;Target:&lt;/b&gt; Main executable only (&lt;code&gt;bubezview&lt;/code&gt;). Modular plugins will not be touched.&lt;br&gt;&lt;br&gt;Start recompilation now?</source>
         <translation>La restauration du mode utilisateur recompilera BubezView avec l'optimisation standard (&lt;b&gt;-%1&lt;/b&gt;).&lt;br&gt;&lt;br&gt;&lt;b&gt;Cible :&lt;/b&gt; Exécutable principal uniquement (&lt;code&gt;bubezview&lt;/code&gt;). Les extensions modulaires ne seront pas modifiées.&lt;br&gt;&lt;br&gt;Lancer la recompilation maintenant ?</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="311" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="312" />
         <source>Switch to Level 1</source>
         <translation>Passer au niveau 1</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="312" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="313" />
         <source>Level 1 uses standard optimization with verbose logging enabled.&lt;br&gt;&lt;br&gt;Would you like to restore standard optimization (&lt;b&gt;-%1&lt;/b&gt;) for 'bubezview'?</source>
         <translation>Le niveau 1 utilise l'optimisation standard avec la journalisation détaillée activée.&lt;br&gt;&lt;br&gt;Voulez-vous restaurer l'optimisation standard (&lt;b&gt;-%1&lt;/b&gt;) pour 'bubezview' ?</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="343" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="344" />
         <source>Switch to Level 2 (Medium Debug)</source>
         <translation>Passer au niveau 2 (Débogage moyen)</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="344" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="345" />
         <source>Level 2 requires recompiling BubezView with &lt;b&gt;-O1 -g&lt;/b&gt;.&lt;br&gt;&lt;br&gt;&lt;b&gt;Target:&lt;/b&gt; Main executable only (&lt;code&gt;bubezview&lt;/code&gt;). Modular plugins will not be touched.&lt;br&gt;&lt;br&gt;Start recompilation now?</source>
         <translation>Le niveau 2 nécessite de recompiler BubezView avec &lt;b&gt;-O1 -g&lt;/b&gt;.&lt;br&gt;&lt;br&gt;&lt;b&gt;Cible :&lt;/b&gt; Exécutable principal uniquement (&lt;code&gt;bubezview&lt;/code&gt;). Les extensions modulaires ne seront pas modifiées.&lt;br&gt;&lt;br&gt;Lancer la recompilation maintenant ?</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="372" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="373" />
         <source>Switch to Level 3 (Deep Debug)</source>
         <translation>Passer au niveau 3 (Débogage approfondi)</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="373" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="374" />
         <source>Level 3 requires recompiling BubezView with &lt;b&gt;-O0 -g -fno-omit-frame-pointer&lt;/b&gt;.&lt;br&gt;&lt;br&gt;&lt;b&gt;Target:&lt;/b&gt; Main executable only (&lt;code&gt;bubezview&lt;/code&gt;). Modular plugins will not be touched.&lt;br&gt;&lt;br&gt;Start recompilation now?</source>
         <translation>Le niveau 3 nécessite de recompiler BubezView avec &lt;b&gt;-O0 -g -fno-omit-frame-pointer&lt;/b&gt;.&lt;br&gt;&lt;br&gt;&lt;b&gt;Cible :&lt;/b&gt; Exécutable principal uniquement (&lt;code&gt;bubezview&lt;/code&gt;). Les extensions modulaires ne seront pas modifiées.&lt;br&gt;&lt;br&gt;Lancer la recompilation maintenant ?</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="509" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="510" />
         <source>Diagnostics Report Copied</source>
         <translation>Rapport de diagnostic copié</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="510" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="511" />
         <source>A complete diagnostics report containing system specifications, compiler settings, plugin statuses, and session logs has been copied to your clipboard.&lt;br&gt;&lt;br&gt;You can now paste it directly into your bug report or forum discussion.</source>
         <translation>Un rapport de diagnostic complet contenant les spécifications système, les paramètres du compilateur, l'état des extensions et les journaux de session a été copié dans le presse-papiers.&lt;br&gt;&lt;br&gt;Vous pouvez maintenant le coller directement dans votre rapport de bogue ou discussion sur le forum.</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="557" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="562" />
         <source>Desktop integrations for &lt;b&gt;%1&lt;/b&gt; have been restored successfully!&lt;br&gt;&lt;br&gt;• &lt;b&gt;Application Menu:&lt;/b&gt; Registered &lt;code&gt;bubezview.desktop&lt;/code&gt; in &lt;code&gt;~/.local/share/applications&lt;/code&gt;&lt;br&gt;• &lt;b&gt;Context Menu:&lt;/b&gt; File manager actions active (Dolphin / Nautilus / Nemo)&lt;br&gt;• &lt;b&gt;QuickLook Preview:&lt;/b&gt; Shortcut &lt;b&gt;%2&lt;/b&gt; reconfigured&lt;br&gt;• &lt;b&gt;System Cache:&lt;/b&gt; Desktop database and sycoca updated.</source>
         <translation>Les intégrations au bureau pour &lt;b&gt;%1&lt;/b&gt; ont été restaurées avec succès !&lt;br&gt;&lt;br&gt;• &lt;b&gt;Menu des applications :&lt;/b&gt; &lt;code&gt;bubezview.desktop&lt;/code&gt; enregistré dans &lt;code&gt;~/.local/share/applications&lt;/code&gt;&lt;br&gt;• &lt;b&gt;Menu contextuel :&lt;/b&gt; Actions du gestionnaire de fichiers actives (Dolphin / Nautilus / Nemo)&lt;br&gt;• &lt;b&gt;Aperçu QuickLook :&lt;/b&gt; Raccourci &lt;b&gt;%2&lt;/b&gt; reconfiguré&lt;br&gt;• &lt;b&gt;Cache système :&lt;/b&gt; Base de données du bureau et sycoca mis à jour.</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="564" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="569" />
         <source>Integrations Restored</source>
         <translation>Intégrations restaurées</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="602" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="607" />
         <source>BubezView cache has been cleared successfully!&lt;br&gt;&lt;br&gt;• &lt;b&gt;Disk space freed:&lt;/b&gt; %1&lt;br&gt;• &lt;b&gt;Temporary files removed:&lt;/b&gt; %2&lt;br&gt;• &lt;b&gt;In-memory cache:&lt;/b&gt; cleared and released</source>
         <translation>Le cache de BubezView a été vidé avec succès !&lt;br&gt;&lt;br&gt;• &lt;b&gt;Espace disque libéré :&lt;/b&gt; %1&lt;br&gt;• &lt;b&gt;Fichiers temporaires supprimés :&lt;/b&gt; %2&lt;br&gt;• &lt;b&gt;Cache en mémoire :&lt;/b&gt; vidé et libéré</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="608" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="613" />
         <source>Cache Cleared</source>
         <translation>Cache vidé</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="614" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="619" />
         <source>Uninstall BubezView</source>
         <translation>Désinstaller BubezView</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="621" />
-        <source>&lt;h3&gt;Uninstall BubezView&lt;/h3&gt;</source>
-        <translation>&lt;h3&gt;Désinstaller BubezView&lt;/h3&gt;</translation>
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="634" />
+        <source>BubezView, its installed extensions, and desktop menu entries will be removed from your account.</source>
+        <translation>BubezView, les extensions installées et les entrées du menu seront supprimés de votre compte.</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="625" />
-        <source>You are about to remove &lt;b&gt;BubezView&lt;/b&gt; from your user account.&lt;br&gt;&lt;br&gt;The following user-level components will be removed:&lt;br&gt;• User executables (&lt;code&gt;~/.local/bin/bubezview*&lt;/code&gt;)&lt;br&gt;• Extensions and modules (&lt;code&gt;~/.local/lib/bubezview/&lt;/code&gt;)&lt;br&gt;• Application menu entry (&lt;code&gt;bubezview.desktop&lt;/code&gt;)&lt;br&gt;• File manager context menu actions (Dolphin, Nautilus, Nemo)</source>
-        <translation>Vous êtes sur le point de supprimer &lt;b&gt;BubezView&lt;/b&gt; de votre compte utilisateur.&lt;br&gt;&lt;br&gt;Les composants utilisateur suivants seront supprimés :&lt;br&gt;• Exécutables utilisateur (&lt;code&gt;~/.local/bin/bubezview*&lt;/code&gt;)&lt;br&gt;• Extensions et modules (&lt;code&gt;~/.local/lib/bubezview/&lt;/code&gt;)&lt;br&gt;• Entrée du menu des applications (&lt;code&gt;bubezview.desktop&lt;/code&gt;)&lt;br&gt;• Actions du menu contextuel du gestionnaire de fichiers (Dolphin, Nautilus, Nemo)</translation>
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="683" />
+        <source>Clear thumbnail cache</source>
+        <translation>Vider le cache des miniatures</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="636" />
-        <source>Clear and remove thumbnail cache (~/.cache/Bubez)</source>
-        <translation>Vider et supprimer le cache des miniatures (~/.cache/Bubez)</translation>
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="684" />
+        <source>Frees cached preview thumbnails</source>
+        <translation>Libère les miniatures d'aperçu en cache</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="640" />
-        <source>Remove personal settings, history, and layout (~/.config/Bubez)</source>
-        <translation>Supprimer les paramètres personnels, l'historique et la disposition (~/.config/Bubez)</translation>
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="694" />
+        <source>Remove all personal settings and data</source>
+        <translation>Supprimer tous les paramètres et données personnels</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="644" />
-        <source>&lt;span style='color: #ef4444; font-weight: 500;'&gt;⚠️ The application will close once uninstallation completes.&lt;/span&gt;</source>
-        <translation>&lt;span style='color: #ef4444; font-weight: 500;'&gt;⚠️ L'application se fermera une fois la désinstallation terminée.&lt;/span&gt;</translation>
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="695" />
+        <source>Deletes preferences, history, and saved layouts</source>
+        <translation>Supprime les préférences, l'historique et les dispositions enregistrées</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="649" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="702" />
+        <source>BubezView will close automatically once uninstallation completes.</source>
+        <translation>BubezView se fermera automatiquement une fois la désinstallation terminée.</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="710" />
         <source>Cancel</source>
         <translation>Annuler</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="651" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="712" />
         <source>Uninstall Now</source>
         <translation>Désinstaller maintenant</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="727" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="790" />
         <source>Uninstall Completed</source>
         <translation>Désinstallation terminée</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="728" />
+        <location filename="../src/ui/settings/settings_extra_tab.cpp" line="791" />
         <source>&lt;b&gt;BubezView&lt;/b&gt; has been successfully removed from your system.&lt;br&gt;&lt;br&gt;Thank you for using BubezView! The application will now close.</source>
         <translation>&lt;b&gt;BubezView&lt;/b&gt; a été supprimé avec succès de votre système.&lt;br&gt;&lt;br&gt;Merci d'avoir utilisé BubezView ! L'application va maintenant se fermer.</translation>
     </message>
@@ -20215,162 +20037,183 @@ En-têtes manquants (%11) : %12
 <context>
     <name>SettingsPerformanceTab</name>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="86" />
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="271" />
-        <source>Custom (Compiler Wizard)</source>
-        <translation>Personnalisé (Assistant de compilation)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="102" />
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="105" />
-        <source>In-place recompilation is disabled in portable AppImage mode.</source>
-        <translation>La recompilation sur place est désactivée en mode AppImage portable.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="108" />
-        <source>📦 Portable AppImage mode: all bundled engines and Studio modules are precompiled and ready to use.</source>
-        <translation>📦 Mode AppImage portable : tous les moteurs et modules Studio inclus sont précompilés et prêts à l'emploi.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="117" />
-        <source>Compilation is disabled under System Packages profile.</source>
-        <translation>La compilation est désactivée avec le profil Paquets système.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="119" />
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="278" />
-        <source>Open the interactive Compiler Wizard to select fine-grained instructions and optimization flags.</source>
-        <translation>Ouvrez l'assistant de compilation interactif pour choisir précisément les instructions et drapeaux d'optimisation.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="126" />
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="171" />
         <source>🔒 Requires administrator permissions (sudo) to install distribution packages.</source>
         <translation>🔒 Nécessite les droits administrateur (sudo) pour installer les paquets de la distribution.</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="129" />
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="174" />
         <source>✨ Does not touch the system and does not ask for a password (all in your Home).</source>
         <translation>✨ Ne touche pas au système et ne demande pas de mot de passe (tout dans votre dossier personnel).</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="132" />
-        <source>⚡ Native compilation with advanced CPU instructions (-O3) — for powerful PCs only.</source>
-        <translation>⚡ Compilation native avec instructions CPU avancées (-O3) — pour PC puissants uniquement.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="136" />
-        <source>⚙️ Custom optimization flags and sources configured via the Compiler Wizard.</source>
-        <translation>⚙️ Drapeaux d'optimisation et sources personnalisés configurés via l'assistant de compilation.</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="254" />
-        <source>Component Optimization</source>
-        <translation>Optimisation des composants</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="267" />
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="357" />
         <source>System Packages (Requires sudo)</source>
         <translation>Paquets système (nécessite sudo)</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="268" />
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="358" />
         <source>Compile Missing (Home, zero password)</source>
         <translation>Compiler les manquants (Home, sans mot de passe)</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="269" />
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="359" />
         <source>Maximum Performance (Powerful PCs only)</source>
         <translation>Performances maximales (PC puissants uniquement)</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="276" />
-        <source>Wizard...</source>
-        <translation>Assistant...</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="285" />
-        <source>Select which components to optimize</source>
-        <translation>Sélectionner les composants à optimiser</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="301" />
-        <source>Responsiveness &amp;&amp; Hardware Cache</source>
-        <translation>Réactivité &amp;&amp; cache matériel</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="321" />
-        <source>Adjacent file pre-caching (256 MB RAM cache)</source>
-        <translation>Préchargement des fichiers adjacents (cache RAM de 256 MB)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="340" />
-        <source>Hardware GPU acceleration (OpenGL)</source>
-        <translation>Accélération matérielle GPU (OpenGL)</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="354" />
-        <source>Background Standby</source>
-        <translation>Veille en arrière-plan</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="367" />
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="533" />
         <source>Disabled</source>
         <translation>Désactivé</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="368" />
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="534" />
         <source>10 minutes</source>
         <translation>10 minutes</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="369" />
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="535" />
         <source>30 minutes</source>
         <translation>30 minutes</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="370" />
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="536" />
         <source>1 hour</source>
         <translation>1 heure</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="371" />
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="537" />
         <source>Keep alive</source>
         <translation>Maintenir actif</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="384" />
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="363" />
         <source>Reset Alerts</source>
         <translation>Réinitialiser les alertes</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="386" />
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="113" />
+        <source>Heavy computation for large images, PDFs, archives, and OCR (-O3).</source>
+        <translation>Calcul intensif pour les grandes images, PDF, archives et OCR (-O3).</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="115" />
+        <source>Snappier startup and lightweight everyday use (-O2).</source>
+        <translation>Démarrage plus rapide et utilisation quotidienne légère (-O2).</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="141" />
+        <source>📦 Features not available in AppImage mode (precompiled portable package).</source>
+        <translation>📦 Fonctions non disponibles en mode AppImage (paquet portable précompilé).</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="164" />
+        <source>Balanced compilation (-O2): smaller binary, faster startup, ideal for quick everyday use.</source>
+        <translation>Compilation équilibrée (-O2) : binaire plus léger, démarrage plus rapide, idéal au quotidien.</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="165" />
+        <source>Aggressive compilation (-O3): higher throughput for heavy files, large images, PDFs, and OCR.</source>
+        <translation>Compilation agressive (-O3) : débit supérieur pour les gros fichiers, images, PDF et OCR.</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="178" />
+        <source>⚡ Native compilation with advanced CPU instructions — for powerful PCs only.</source>
+        <translation>⚡ Compilation native avec instructions CPU avancées — uniquement pour PC puissants.</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="269" />
+        <source>AppImage Mode</source>
+        <translation>Mode AppImage</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="270" />
+        <source>These features are not available in AppImage mode.
+
+All engines and modules are already precompiled inside the portable AppImage package.</source>
+        <translation>Ces fonctionnalités ne sont pas disponibles en mode AppImage.
+
+Tous les moteurs et modules sont déjà précompilés dans le paquet portable AppImage.</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="342" />
+        <source>Build Strategy</source>
+        <translation>Stratégie de compilation</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="366" />
         <source>Re-enables any performance fallback notices that were previously silenced.</source>
         <translation>Réactive tous les avis de repli de performances précédemment ignorés.</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="392" />
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="374" />
         <source>Alerts Reset</source>
         <translation>Alertes réinitialisées</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="392" />
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="375" />
         <source>All performance optimization alerts have been re-enabled.</source>
         <translation>Toutes les alertes d'optimisation des performances ont été réactivées.</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="399" />
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="384" />
+        <source>Build profile</source>
+        <translation>Profil de compilation</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="400" />
+        <source>Responsive</source>
+        <translation>Réactive</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="405" />
+        <source>Maximum Power</source>
+        <translation>Puissance maximale</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="434" />
+        <source>Optimization mode</source>
+        <translation>Mode d'optimisation</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="454" />
+        <source>Features not available in AppImage mode. Click for details.</source>
+        <translation>Fonctions non disponibles en mode AppImage. Cliquez pour plus de détails.</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="463" />
+        <source>Responsiveness &amp;&amp; Memory</source>
+        <translation>Fluidité &amp;&amp; Mémoire</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="476" />
+        <source>Preloads neighboring files in RAM (256 MB cache) for instant prev/next navigation.</source>
+        <translation>Précharge les fichiers adjacents en RAM (cache 256 Mo) pour une navigation instantanée.</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="481" />
+        <source>Pre-caching (256 MB)</source>
+        <translation>Préchargement (256 Mo)</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="503" />
+        <source>Uses OpenGL hardware acceleration for smoother zooming, panning, and transitions.</source>
+        <translation>Utilise l'accélération matérielle OpenGL pour des zooms, déplacements et transitions plus fluides.</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="513" />
+        <source>GPU acceleration</source>
+        <translation>Accélération GPU</translation>
+    </message>
+    <message>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="551" />
         <source>Fast Restart</source>
         <translation>Redémarrage rapide</translation>
     </message>
     <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="415" />
-        <source>Compiler Wizard — CPU Architecture</source>
-        <translation>Assistant de compilation — Architecture CPU</translation>
-    </message>
-    <message>
-        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="416" />
-        <source>&lt;h3&gt;Feature Not Supported for this CPU&lt;/h3&gt;&lt;p&gt;The &lt;b&gt;Compiler Wizard&lt;/b&gt; requires a 64-bit processor supporting at least the &lt;b&gt;x86-64-v3&lt;/b&gt; microarchitecture tier (AVX2, FMA, BMI2) or higher.&lt;/p&gt;&lt;p&gt;Your current CPU tier: &lt;b&gt;x86-64-%1&lt;/b&gt;&lt;br&gt;Hardware Model: &lt;i&gt;%2&lt;/i&gt;&lt;/p&gt;&lt;p&gt;On older processors, fine-grained vector tuning can cause illegal instruction faults. Universal standard compilation (-O2) is used instead.&lt;/p&gt;</source>
-        <translation>&lt;h3&gt;Fonctionnalité non prise en charge pour ce CPU&lt;/h3&gt;&lt;p&gt;L'&lt;b&gt;Assistant de compilation&lt;/b&gt; nécessite un processeur 64 bits prenant en charge au moins le niveau de microarchitecture &lt;b&gt;x86-64-v3&lt;/b&gt; (AVX2, FMA, BMI2) ou supérieur.&lt;/p&gt;&lt;p&gt;Votre niveau CPU actuel : &lt;b&gt;x86-64-%1&lt;/b&gt;&lt;br&gt;Modèle matériel : &lt;i&gt;%2&lt;/i&gt;&lt;/p&gt;&lt;p&gt;Sur les processeurs plus anciens, l'optimisation vectorielle fine peut provoquer des erreurs d'instruction illégale. La compilation standard universelle (-O2) est utilisée à la place.&lt;/p&gt;</translation>
+        <location filename="../src/ui/settings/settings_performance_tab.cpp" line="554" />
+        <source>Keeps BubezView ready in RAM after closing for instant reopening.</source>
+        <translation>Garde BubezView prêt en RAM après la fermeture pour une réouverture instantanée.</translation>
     </message>
 </context>
 <context>
@@ -22224,37 +22067,37 @@ La lecture s'arrête à la fin de la piste en cours. Cliquez pour activer.</tran
 <context>
     <name>main</name>
     <message>
-        <location filename="../src/main.cpp" line="316" />
+        <location filename="../src/main.cpp" line="315" />
         <source>BubezView: Instant universal native file viewer in C++</source>
         <translation>BubezView : visionneuse de fichiers native universelle et instantanée en C++</translation>
     </message>
     <message>
-        <location filename="../src/main.cpp" line="322" />
+        <location filename="../src/main.cpp" line="321" />
         <source>Run as DBus previewer daemon for Nemo / Nautilus (org.nemo.Preview).</source>
         <translation>Exécuter comme démon d'aperçu DBus pour Nemo / Nautilus (org.nemo.Preview).</translation>
     </message>
     <message>
-        <location filename="../src/main.cpp" line="328" />
+        <location filename="../src/main.cpp" line="327" />
         <source>Capture a preview screenshot and save it to the specified file.</source>
         <translation>Capturer un écran d'aperçu et l'enregistrer dans le fichier spécifié.</translation>
     </message>
     <message>
-        <location filename="../src/main.cpp" line="335" />
+        <location filename="../src/main.cpp" line="334" />
         <source>Enable verbose debug and diagnostic console output.</source>
         <translation>Activer la sortie console de débogage et de diagnostic détaillée.</translation>
     </message>
     <message>
-        <location filename="../src/main.cpp" line="341" />
+        <location filename="../src/main.cpp" line="340" />
         <source>Force open the initial setup wizard.</source>
         <translation>Forcer l'ouverture de l'assistant de configuration initiale.</translation>
     </message>
     <message>
-        <location filename="../src/main.cpp" line="347" />
+        <location filename="../src/main.cpp" line="346" />
         <source>Generate snapshots of all settings tabs and exit.</source>
         <translation>Générer des captures de tous les onglets de paramètres et quitter.</translation>
     </message>
     <message>
-        <location filename="../src/main.cpp" line="352" />
+        <location filename="../src/main.cpp" line="351" />
         <source>File or folder to preview (optional)</source>
         <translation>Fichier ou dossier à prévisualiser (facultatif)</translation>
     </message>
