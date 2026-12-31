@@ -3111,12 +3111,31 @@ void BaseSkin::closeEvent(QCloseEvent *event)
     int keepAliveMin = settings.value("background_keep_alive_minutes", 0).toInt();
 
     if (keepAliveMin != 0) {
-        // Always clear active Zoom & Pan mode and drop stale folder/RAM caches before hiding to standby
-        // so reopening after external filesystem changes (new folders, edited files) always shows fresh content.
+        // Always clear active Zoom & Pan mode, release all open viewer file handles/workers,
+        // and drop stale folder/RAM caches before hiding to standby so removable drives can be
+        // safely unmounted and reopening always shows fresh content.
         toggleZoomTool(false);
         PreloadCacheManager::instance().clear();
         m_siblingFiles.clear();
         m_currentIndex = -1;
+        if (m_mediaViewer) {
+            m_mediaViewer->clear();
+        }
+        if (m_pdfViewer) {
+            m_pdfViewer->clear();
+        }
+        if (m_archiveViewer) {
+            m_archiveViewer->clear();
+        }
+        if (m_officeViewer) {
+            m_officeViewer->clear();
+        }
+        if (m_imageViewer) {
+            m_imageViewer->clear();
+        }
+        if (m_textViewer) {
+            m_textViewer->clear();
+        }
         if (m_folderViewer) {
             m_folderViewer->clear();
         }
